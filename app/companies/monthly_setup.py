@@ -4,7 +4,7 @@ from PyQt6.QtCore import QDate
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QDateEdit, QComboBox, QCheckBox
 from app.companies.checking_obligations import (MONTHLY_FORMS, VAT_PERIODS, default_forms, load,
                                                 profile, save)
-from app.integrations.enova.document_counts import DOCUMENT_TYPE_LABELS
+from app.integrations.enova.document_types import KNOWN_SYMBOLS, SYMBOL_LABELS, SYMBOL_MODE, legacy_group, selection
 
 
 class MonthlySetup(QWidget):
@@ -47,17 +47,12 @@ class MonthlySetup(QWidget):
         types_layout = QVBoxLayout(types_box)
         types_layout.addWidget(QLabel('Dokumenty z Enovy wliczane do liczby dokumentów za miesiąc:'))
         self.type_checks = {}
-        types_grid = QGridLayout()
-        for index, (key, label) in enumerate(DOCUMENT_TYPE_LABELS):
-            check = QCheckBox(label)
-            check.toggled.connect(self.changed)
-            self.type_checks[key] = check
-            types_grid.addWidget(check, index // 4, index % 4)
-        types_layout.addLayout(types_grid)
         self.types_all = QCheckBox('Wszystkie rodzaje (domyślnie)')
         self.types_all.setToolTip('Odznaczenie pozwala wybrać tylko wybrane rodzaje. Ustawienie działa od wybranego miesiąca.')
         self.types_all.toggled.connect(self._types_all_changed)
         types_layout.addWidget(self.types_all)
+        self.types_grid = QGridLayout()
+        types_layout.addLayout(self.types_grid)
         box.addWidget(types_box)
         note = QLabel('Zaznacz raporty dotyczące firmy. Tylko DRA: zaznacz DRA, odznacz RCA/RSA/RPA/RZA. '
                       'Ustawienia obowiązują od wybranego miesiąca do kolejnej zmiany. '
@@ -78,7 +73,8 @@ class MonthlySetup(QWidget):
 
     def show_month(self, *_):
         self.loading = True
-        value = profile({**self.saved,'periods': {**self.saved.get('periods', {}), **self.edits}}, self.period())
+        settings = {**self.saved, 'periods': {**self.saved.get('periods', {}), **self.edits}}
+        value = profile(settings, self.period())
         imported = value.get('_imported',{})
         detected = ', '.join(dict(MONTHLY_FORMS).get(key,key) for key in imported.get('forms',{}))
         if detected:
@@ -96,15 +92,27 @@ class MonthlySetup(QWidget):
             check.setChecked(cadence != 'none')
             if key in self.cadences:
                 self.cadences[key].setCurrentIndex(max(0, self.cadences[key].findData(cadence)))
-        # Rodzaje dokumentów: brak wpisu = wszystkie (tak jak dotychczas).
-        # Przy zmianie miesiąca używamy jego zapisanych ustawień, a nie bieżącej edycji.
-        chosen = (self.saved.get('periods', {}).get(self.period()) or self.edits.get(self.period()) or {}).get('document_types')
-        all_types = not chosen
+        self._add_type_options(settings)
+        chosen, exact = selection(settings, self.period())
+        all_types = chosen is None
         self.types_all.setChecked(all_types)
         for key, check in self.type_checks.items():
-            check.setChecked(all_types or key in chosen)
+            check.setChecked(all_types or (key if exact else legacy_group(key)) in chosen)
             check.setEnabled(not all_types)
         self.loading = False
+
+    def _add_type_options(self, settings):
+        saved_codes = {code for entry in settings['periods'].values()
+                       if entry.get('document_types_mode') == SYMBOL_MODE
+                       for code in entry.get('document_types') or ()}
+        symbols = KNOWN_SYMBOLS | set(settings.get('_enova_symbols', ())) | saved_codes
+        for key in sorted(symbols - self.type_checks.keys()):
+            index = len(self.type_checks)
+            check = QCheckBox({'SPU': 'SPU – Sprzedaż', 'ZR': 'ZR – Zakup'}.get(key, key))
+            check.setToolTip(SYMBOL_LABELS.get(key, key))
+            check.toggled.connect(self._type_changed)
+            self.type_checks[key] = check
+            self.types_grid.addWidget(check, index // 4, index % 4)
 
     def _types_all_changed(self, checked):
         for check in self.type_checks.values():
@@ -113,21 +121,28 @@ class MonthlySetup(QWidget):
                 check.blockSignals(True)
                 check.setChecked(True)
                 check.blockSignals(False)
-        self.changed()
+        self._type_changed()
 
-    def selected_types(self):
-        if self.types_all.isChecked():
-            return None  # wszystkie rodzaje
-        return [key for key, check in self.type_checks.items() if check.isChecked()]
+    def _type_changed(self, *_):
+        if self.loading:
+            return
+        self.changed()
+        self.edits[self.period()].update(
+            document_types=None if self.types_all.isChecked() else
+            [key for key, check in self.type_checks.items() if check.isChecked()],
+            document_types_mode=SYMBOL_MODE,
+        )
 
     def changed(self, *_):
         if self.loading:
             return
-        self.edits[self.period()] = {
+        month = self.period()
+        previous = self.edits.get(month) or self.saved.get('periods', {}).get(month) or {}
+        self.edits[month] = {
+            **{key: previous[key] for key in ('document_types', 'document_types_mode') if key in previous},
             'vat_period': self.vat.currentData(),
             'forms': {key: (self.cadences[key].currentData() if key in self.cadences else 'monthly')
                       if check.isChecked() else 'none' for key, check in self.checks.items()},
-            'document_types': self.selected_types(),
         }
 
     def persist(self, company_id, actor_id):

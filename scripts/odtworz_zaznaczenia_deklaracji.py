@@ -91,8 +91,7 @@ def monthly_selection(previous, monthly, declarations, jpk, stamp):
             'forms': {form: 'quarterly' for form in ('PIT', 'CIT')
                       if prior['forms'].get(form) == 'quarterly' and form in value['forms']},
         }
-        if 'document_types' in prior:
-            selected[month]['document_types'] = prior['document_types']
+        selected[month].update({key: prior[key] for key in ('document_types', 'document_types_mode') if key in prior})
     return {**previous, 'periods': selected, 'imported': imported}
 
 

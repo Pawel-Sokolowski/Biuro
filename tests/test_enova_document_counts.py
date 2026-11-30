@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import tempfile
 from pathlib import Path
 
-from app.integrations.enova.document_counts import (calculate_total, requested_months,
+from app.integrations.enova.document_counts import (billing_count, calculate_total, requested_months,
     validate_rows, run_import, fetch_counts, normalize_nip, sql_credentials)
 from app.db.dao_conn import get_conn
 from tests.base import DbTestCase
@@ -20,6 +20,18 @@ def row(month='2026-11', documents=10, bank=5, nip='1234567890'):
 
 
 class EnovaRulesTests(TestCase):
+    def test_individual_types_and_legacy_categories_use_the_same_rounding(self):
+        payload = {**row(documents=10, bank=3), 'sprzedaz': 4, 'zakup': 0,
+                   'rodzaje': {'SPU': 1, 'SPT': 3, 'AMO': 2, 'SPEC': 4},
+                   'pozycje_kasowe': 7, 'pozycje_rkew': 5}
+        count, = validate_rows([payload], SOURCE, ['2026-11'])
+        self.assertEqual(billing_count(count, 'KH', 3, None, True).total, 13)
+        self.assertEqual(billing_count(count, 'KH', 3, ['SPU', 'RKEW', 'WBEW'], True).total, 4)
+        self.assertEqual(billing_count(count, 'KH', 3, ['RKVE'], True).total, 1)
+        self.assertEqual(billing_count(count, 'KH', 3, ['SPU'], False).total, 4)
+        self.assertEqual(billing_count(count, 'KH', 3, [], True).total, 0)
+        self.assertEqual(sum(count.report_breakdown.values()), count.total)
+
     def test_kpir_ryczalt_and_kh_rules(self):
         self.assertEqual(calculate_total('KPIR', 45, 0), 45)
         self.assertEqual(calculate_total('RYCZALT', 27, 0), 27)
@@ -113,6 +125,43 @@ class EnovaImportTests(DbTestCase):
         self.assertEqual(result[0]['counts'], {'2026-11': 55})
         self.assertEqual(fetched.call_args.args[1]['accounting_type'], 'KPIR')
         self.assertTrue(fetched.call_args.args[1]['count_query'].endswith('monthly-documents.sql'))
+
+    def test_individual_types_persist_across_months_and_invalidate_the_daily_count(self):
+        from app.companies.checking_obligations import load, save
+        from app.db.checking_storage import read_snapshot
+
+        rows = [{**row(documents=5, bank=0), 'rodzaje': {'AMO': 2, 'WŁASNY': 3}}]
+        self.assertTrue(self.run_job(rows)[0]['ok'])
+        self.assertEqual(self.state()[0], 5)
+        self.assertIn('WŁASNY', load(self.company)['_enova_symbols'])
+
+        for chosen, expected in ((['AMO'], 2), (['WŁASNY'], 3), ([], 0), (None, 5)):
+            save(self.company, {'2026-10': {'vat_period': 'auto', 'forms': {}, 'document_types': chosen,
+                                             'document_types_mode': 'symbols'}}, None)
+            result, = self.run_job(rows)
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['counts'], {'2026-11': expected})
+            self.assertEqual(self.state()[0], expected)
+        with get_conn() as conn:
+            snapshot = read_snapshot(conn, 'enova_snapshot', self.company, '2026-11')
+        self.assertEqual(snapshot['by_type'], rows[0]['rodzaje'])
+
+    def test_company_editor_lists_discovered_and_standard_symbols_for_selection(self):
+        from PyQt6.QtCore import QDate
+        from app.companies.monthly_setup import MonthlySetup
+
+        page = MonthlySetup(self.company, defer_load=True)
+        self.addCleanup(page.close)
+        page.saved = {'_enova_symbols': ['WŁASNY'], 'periods': {'2026-10': {
+            'vat_period': 'auto', 'forms': {}, 'document_types': ['AMO'], 'document_types_mode': 'symbols',
+        }}}
+        page.month.setDate(QDate(2026, 11, 1))
+        page.show_month()
+        self.assertTrue({'AMO', 'PKE', 'RKEW', 'WBEW', 'WŁASNY'} <= page.type_checks.keys())
+        self.assertTrue(page.type_checks['AMO'].isChecked())
+        self.assertFalse(page.type_checks['WŁASNY'].isChecked())
+        page.type_checks['WŁASNY'].setChecked(True)
+        self.assertEqual(page.edits['2026-11']['document_types'], ['AMO', 'WŁASNY'])
 
     def test_ryczalt_import_updates_the_same_month_when_the_vat_status_changes(self):
         def read(_config, source, months):

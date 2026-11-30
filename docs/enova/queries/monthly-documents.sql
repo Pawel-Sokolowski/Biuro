@@ -121,19 +121,19 @@ Totals AS (
 ),
 Reports AS (
     SELECT d.MonthStart,d.Dokument,d.DokumentType,
-        MAX(CASE WHEN d.Symbol = N'WBEW' THEN 1 ELSE 0 END) AS Bank
+        MAX(CASE WHEN d.Symbol = N'WBEW' THEN 2 WHEN d.Symbol = N'RKEW' THEN 1 ELSE 0 END) AS ReportKind
     FROM Classified d CROSS JOIN Parameters p
     WHERE (p.Ledger = N'KH' AND d.Symbol = N'WBEW')
        OR (p.Ledger IN (N'KH',N'KPIR') AND (d.Symbol = N'RKEW' OR (d.Symbol = N'RKVE' AND d.DokumentType = N'RaportyESP')))
     GROUP BY d.MonthStart,d.Dokument,d.DokumentType
 ),
 ReportCounts AS (
-    SELECT r.MonthStart, r.Bank, COUNT_BIG(z.ID) AS Positions,
+    SELECT r.MonthStart, r.ReportKind, COUNT_BIG(z.ID) AS Positions,
            MAX(CASE WHEN source.ID IS NULL THEN 1 ELSE 0 END) AS Broken
     FROM Reports r
     LEFT JOIN dbo.RaportyESP source ON r.DokumentType = N'RaportyESP' AND source.ID = r.Dokument
     LEFT JOIN dbo.Zaplaty z ON z.Raport = source.ID AND z.RaportType = N'RaportyESP'
-    GROUP BY r.MonthStart,r.Bank
+    GROUP BY r.MonthStart,r.ReportKind
 ),
 CashSettlements AS (
     -- Standard RKVE can be a single VAT cash settlement with no report behind it.
@@ -150,12 +150,15 @@ BrokenAssets AS (
 SELECT c.nip, CONVERT(char(7), m.MonthStart, 120) AS miesiac, COALESCE(t.Breakdown,N'{}') AS rodzaje,
        CASE WHEN asset.MonthStart IS NOT NULL THEN NULL ELSE COALESCE(t.Quantity,0) END AS dokumenty,
        CASE WHEN bank.Broken = 1 THEN NULL ELSE COALESCE(bank.Positions,0) END AS pozycje_bankowe,
-       CASE WHEN cash.Broken = 1 THEN NULL ELSE COALESCE(cash.Positions,0) + COALESCE(rkve.Positions,0) END AS pozycje_kasowe,
+       CASE WHEN cash.Broken = 1 OR vat_cash.Broken = 1 THEN NULL
+            ELSE COALESCE(cash.Positions,0) + COALESCE(vat_cash.Positions,0) + COALESCE(rkve.Positions,0) END AS pozycje_kasowe,
+       COALESCE(cash.Positions,0) AS pozycje_rkew,
        COALESCE(t.Sales,0) AS sprzedaz, COALESCE(t.Purchases,0) AS zakup
 FROM Months m CROSS JOIN Company c CROSS JOIN Parameters p
 LEFT JOIN Totals t ON t.MonthStart = m.MonthStart
-LEFT JOIN ReportCounts bank ON bank.MonthStart = m.MonthStart AND bank.Bank = 1
-LEFT JOIN ReportCounts cash ON cash.MonthStart = m.MonthStart AND cash.Bank = 0
+LEFT JOIN ReportCounts bank ON bank.MonthStart = m.MonthStart AND bank.ReportKind = 2
+LEFT JOIN ReportCounts cash ON cash.MonthStart = m.MonthStart AND cash.ReportKind = 1
+LEFT JOIN ReportCounts vat_cash ON vat_cash.MonthStart = m.MonthStart AND vat_cash.ReportKind = 0
 LEFT JOIN CashSettlements rkve ON rkve.MonthStart = m.MonthStart
 LEFT JOIN BrokenAssets asset ON asset.MonthStart = m.MonthStart
 WHERE p.Ledger IN (N'KPIR', N'KH', N'RYCZALT') AND (p.Ledger <> N'RYCZALT' OR p.WithVat IS NOT NULL)

@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from app.accounting.report_types import form_key
 from app.db.checking_storage import read_snapshot, save_snapshot
 from app.db.dao_conn import get_conn
+from app.integrations.enova.document_types import LEGACY_GROUPS, SYMBOL_MODE, symbol, valid_symbol
 
 from app.utils.months import month_bounds
 
@@ -20,20 +21,6 @@ MONTHLY_FORMS = (('JPKVAT', 'JPK_VAT'), ('VATUE', 'VAT-UE'),
                  ('ZCNA', 'ZUS ZCNA — zgłoszenia rodzin'))
 VAT_PERIODS = (('auto', 'Według statusu VAT — miesięcznie'), ('monthly', 'VAT miesięczny'),
                ('quarterly', 'VAT kwartalny'), ('none', 'Nie dotyczy'))
-
-
-def document_types(value):
-    """Rodzaje dokumentów Enovy wliczane do liczby dokumentów za miesiąc.
-
-    Brak wpisu albo ``None`` znaczy „wszystkie rodzaje” — tak było dotąd i tak
-    zostaje domyślnie. Zapisujemy tylko wtedy, gdy użytkownik coś wyłączy.
-    """
-    from app.integrations.enova.document_counts import DOCUMENT_TYPE_LABELS
-    known = [key for key, _ in DOCUMENT_TYPE_LABELS]
-    if not value:
-        return None
-    chosen = [key for key in value if key in known]
-    return chosen if len(chosen) < len(known) else None
 
 
 # Skróty używane przez importy (Enova, Płatnik) — jeden słownik, żeby „ZUS DRA”
@@ -57,7 +44,22 @@ def load(company_id):
     if not company_id:
         return {}
     with get_conn() as conn:
-        return read_snapshot(conn, 'checking_obligations', company_id) or {}
+        settings = read_snapshot(conn, 'checking_obligations', company_id) or {}
+        rows = conn.execute("""
+            SELECT DISTINCT code
+            FROM company_checking_snapshots s
+            CROSS JOIN LATERAL (VALUES (s.payload->'by_type'), (s.payload->'report_types'),
+                (s.payload#>'{accounting_details,by_type}'), (s.payload#>'{documents,accounting}')) AS details(counts)
+            CROSS JOIN LATERAL jsonb_object_keys(
+                CASE WHEN jsonb_typeof(counts) = 'object' THEN counts ELSE '{}'::jsonb END
+            ) AS types(code)
+            WHERE s.company_id=%s AND s.source IN ('enova_snapshot', 'enova_checking')
+        """, (company_id,)).fetchall()
+        names = read_snapshot(conn, 'enova_document_types', company_id) or {}
+    symbols = {value for row in rows if valid_symbol(value := symbol(row['code']))}
+    if symbols or names:
+        return {**settings, '_enova_symbols': sorted(symbols | names.keys()), '_enova_symbol_names': names}
+    return settings
 
 
 def profile(value, month):
@@ -165,10 +167,13 @@ def save(company_id, edits, actor_id):
         if any(value['forms'].get(key) == 'quarterly' for key in dict(MONTHLY_FORMS) if key not in ('PIT', 'CIT')):
             raise ValueError('Raporty ZUS, VAT-UE i ewidencja JPK są miesięczne.')
         if 'document_types' in value:
-            from app.integrations.enova.document_counts import DOCUMENT_TYPE_LABELS
-            allowed = {key for key, _ in DOCUMENT_TYPE_LABELS}
-            if value['document_types'] is not None and (
-                    not isinstance(value['document_types'], list) or set(value['document_types']) - allowed):
+            chosen = value['document_types']
+            mode = value.get('document_types_mode')
+            if mode not in (None, SYMBOL_MODE) or (chosen is not None and (
+                not isinstance(chosen, list) or not all(
+                    valid_symbol(code) and (mode == SYMBOL_MODE or code in LEGACY_GROUPS) for code in chosen
+                )
+            )):
                 raise ValueError('Nieprawidłowe rodzaje dokumentów do liczby dokumentów.')
     with get_conn() as conn:
         if not conn.execute('SELECT id FROM firmy WHERE id=%s', (company_id,)).fetchone():

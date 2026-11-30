@@ -1,10 +1,11 @@
 """Independent checking snapshots; never update workflow stages or invoice counters."""
 from app.remote.boundary import endpoint as office_endpoint
 from datetime import date, datetime, timedelta
-from pathlib import Path
 import json
 from zoneinfo import ZoneInfo
-from app.integrations.enova.document_counts import fetch_counts, normalize_nip, resolve_source, validate_rows, whole_count, requested_months
+from app.integrations.enova.document_counts import (
+    fetch_counts, normalize_nip, requested_months, resolve_source, store_document_type_names, validate_rows, whole_count,
+)
 from app.integrations.enova.counting_rules import load_rules, effective_divisor
 from app.integrations.enova.jpk import STATUSES, filing_timestamp
 from app.utils.months import previous_month, month_bounds
@@ -22,17 +23,15 @@ class CheckingBusy(ValueError):
 
 def checking_source(source, company):
     from app.companies.cennik_keys import company_accounting_type
-    kind = company_accounting_type(company) or source.get('accounting_type')
-    if not kind:
-        return {**source, 'accounting_type': 'KH',
-                'count_query': str(Path(__file__).resolve().parents[3] / 'docs/enova/queries/checking.sql')}
-    return resolve_source({**source, 'count_query': None}, company)
+    kind = company_accounting_type(company) or source.get('accounting_type') or 'KH'
+    return resolve_source({**source, 'accounting_type': kind, 'count_query': None}, company)
 
 
-def _store_accounting_breakdown(snapshot, count):
+def _store_accounting_breakdown(snapshot, count, divisor):
     snapshot.setdefault('documents', {})['accounting'] = count.report_breakdown
     if count.report_types is not None:
         snapshot['accounting_details'] = {'by_type': count.by_type, 'bank_transactions': count.bank_transactions,
+                                          'bank_divisor': divisor,
                                           'cash_transactions': count.cash_transactions}
     else:
         snapshot.pop('accounting_details', None)
@@ -69,14 +68,16 @@ def import_document_year(config, year, *, actor_id, progress=None):
                 with conn.transaction():
                     company = find_company(conn, normalize_nip(source['nip']))
                     report_source = checking_source(source,company)
+                    divisor = effective_divisor(rules, company['id'])
                     counts = validate_rows(_counts(config, report_source, months, 'counts', force=True), report_source,
-                                           months, effective_divisor(rules, company['id']))
+                                           months, divisor)
                     if any(count.report_breakdown is None for count in counts):
                         raise ValueError('Brak podziału na rodzaje dokumentów w odczycie sprawdzania.')
+                    store_document_type_names(conn, company['id'], counts)
                     stamp = datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()
                     for count in counts:
                         snapshot = read_snapshot(conn, 'enova_checking', company['id'], count.month, lock=True) or {}
-                        _store_accounting_breakdown(snapshot, count)
+                        _store_accounting_breakdown(snapshot, count, divisor)
                         snapshot.update(database=database, accounting_imported_at=stamp)
                         snapshot.setdefault('imported_at', stamp)
                         save_snapshot(conn, 'enova_checking', company['id'], count.month, snapshot)
@@ -277,12 +278,13 @@ def sync_checking(conn, config, source, company, day, *, divisor, apply, months=
         from app.integrations.enova.jpk import import_jpk
         import_jpk(conn, config, source, company_id, months, day, apply=apply, force=True)
     if apply:
+        store_document_type_names(conn, company_id, counts)
         stamp = datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()
         for count in counts:
             value = {'documents': {'payroll': payroll[count.month] if payroll is not None else None},
                      'declarations': declarations[count.month] if declarations is not None else None,
                      'imported_at': stamp, 'database': source['database']}
-            _store_accounting_breakdown(value, count)
+            _store_accounting_breakdown(value, count, divisor)
             save_snapshot(conn, 'enova_checking', company_id, count.month, value)
         if hr_error:
             previous = read_snapshot(conn, 'enova_hr', company_id) or {}

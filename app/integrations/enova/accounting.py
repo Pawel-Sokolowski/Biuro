@@ -8,12 +8,11 @@ from app.db.dao_conn import get_conn
 from app.security.authorization import allowed_tabs, assigned_company_ids
 from app.companies.cennik_keys import company_accounting_type
 from app.integrations.enova.checking import history_months
+from app.integrations.enova.document_types import PURCHASE_SYMBOLS, SALES_SYMBOLS
 
 
 SUBSTITUTION_KEYS = {'accounting': 'ksiegowosc', 'payroll': 'kadry'}
 SIMPLE_DOCUMENT_TYPES = ('SPU', 'ZR', 'DW')
-SALES_SYMBOLS = {'SPU', 'SPR', 'SPD', 'SPT', 'SPUUE', 'SPTUE', 'SPUEX', 'SPTEX', 'VME'}
-PURCHASE_SYMBOLS = {'ZR', 'ZP', 'ZT', 'ZUE', 'ZŚT', 'ZST'}
 
 
 def simple_accounting(row):

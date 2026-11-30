@@ -3,7 +3,7 @@ from __future__ import annotations
 from app.remote.boundary import endpoint as office_endpoint
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from app.db.dao_conn import get_conn
 from app.integrations.enova.counting_rules import load_rules, effective_divisor, validate_divisor
+from app.integrations.enova.document_types import WEIGHTED_SYMBOLS, legacy_group, selection, symbol, valid_symbol
 from app.integrations.enova.query_defaults import ADAPTER_REVISION, DOCUMENTS_QUERY, bundled_directory
 from app.utils.months import month_bounds, previous_month
 from app.utils.nip import normalize_nip as normalize_nip
@@ -29,42 +30,42 @@ class MonthlyCount:
     by_type: dict | None = None
     cash_transactions: int = 0
     report_types: dict | None = None
+    cash_rkew: int = 0
+    sales_purchases: tuple[int, int] | None = None
+    type_names: dict | None = None
 
     @property
     def report_breakdown(self):
         return self.by_type if self.report_types is None else self.report_types
 
 
-# Rodzaje dokumentów, które użytkownik może włączyć/wyłączyć do liczby dokumentów.
-# Klucze są zgodne z podziałem `rodzaje` z Enovy (SPU = sprzedaż, ZR = zakup).
-DOCUMENT_TYPE_LABELS = (
-    ('SPU', 'Sprzedaż'),
-    ('ZR', 'Zakup'),
-    ('BANK', 'Bank'),
-    ('POZ', 'Pozostałe'),
-)
-
-
-def counted_documents(by_type, included=None):
-    """Suma dokumentów z podziału na rodzaje, z pominięciem wyłączonych rodzajów.
-
-    ``included`` to zbiór rodzajów do wliczenia; ``None`` oznacza wszystkie
-    (dotychczasowe zachowanie). Nieznane rodzaje są zawsze wliczane, żeby zmiana
-    słownika w Enovie nie zaniżała liczby bez wiedzy użytkownika.
-    """
-    if by_type is None or included is None:
-        return None
-    included = {str(key).upper() for key in included}
-    if not included:
-        return None
-    total = 0
-    for kind, count in by_type.items():
-        key = str(kind).upper()
-        # Nieznany rodzaj liczymy zawsze — inaczej zmiana słownika w Enovie
-        # po cichu zaniżałaby liczbę dokumentów.
-        if key in included or key not in {known for known, _ in DOCUMENT_TYPE_LABELS}:
-            total += count
-    return total
+def billing_count(count, kind, divisor, chosen, exact):
+    """Apply the effective billing rules while keeping the report breakdown."""
+    if chosen is None:
+        return count
+    included = set(chosen)
+    if exact:
+        bank = count.bank_transactions if 'WBEW' in included else 0
+        cash = (count.cash_rkew if 'RKEW' in included else 0)
+        cash += (count.cash_transactions - count.cash_rkew if 'RKVE' in included else 0)
+        if count.by_type is None and count.documents and included - WEIGHTED_SYMBOLS:
+            raise ValueError('Odczyt Enovy nie zawiera podziału na wybrane symbole dokumentów.')
+        documents = sum(n for code, n in (count.by_type or {}).items() if symbol(code) in included)
+    else:
+        bank = count.bank_transactions if 'BANK' in included else 0
+        cash = count.cash_transactions if 'POZ' in included else 0
+        groups = included - {'BANK'}
+        if groups == {'SPU', 'ZR', 'POZ'}:
+            documents = count.documents
+        elif count.sales_purchases is not None:
+            sales, purchases = count.sales_purchases
+            totals = {'SPU': sales, 'ZR': purchases, 'POZ': count.documents - sales - purchases}
+            documents = sum(totals[key] for key in groups)
+        else:
+            if count.by_type is None and count.documents and groups:
+                raise ValueError('Odczyt Enovy nie zawiera podziału na wybrane kategorie dokumentów.')
+            documents = sum(n for code, n in (count.by_type or {}).items() if legacy_group(symbol(code)) in groups)
+    return replace(count, total=calculate_total(kind, documents, bank, divisor, cash_transactions=cash))
 
 
 def sources_by_nip(sources):
@@ -131,6 +132,9 @@ def validate_rows(rows, source, months, bank_divisor=3):
         documents = whole_count(row['dokumenty'])
         bank = whole_count(row['pozycje_bankowe'])
         cash = whole_count(row.get('pozycje_kasowe', 0))
+        cash_rkew = whole_count(row.get('pozycje_rkew', 0))
+        if cash_rkew > cash:
+            raise ValueError('Pozycje RKEW przekraczają sumę pozycji kasowych.')
         breakdown = row.get('rodzaje')
         if isinstance(breakdown, str):
             breakdown = json.loads(breakdown)
@@ -140,21 +144,32 @@ def validate_rows(rows, source, months, bank_divisor=3):
             breakdown = {str(k): whole_count(v) for k, v in breakdown.items()}
             if sum(breakdown.values()) != documents:
                 raise ValueError('Podział dokumentów nie odpowiada sumie.')
+            if kind == 'KH':
+                for code in tuple(breakdown):
+                    if symbol(code) == 'WBEW':
+                        documents -= breakdown.pop(code)
         total = calculate_total(kind, documents, bank, bank_divisor, cash_transactions=cash)
-        report_types = None
+        report_types = sales_purchases = None
         if 'sprzedaz' in row or 'zakup' in row:
             sales = whole_count(row.get('sprzedaz'))
             purchases = whole_count(row.get('zakup'))
             if sales + purchases > documents:
                 raise ValueError('Sprzedaż i zakupy przekraczają sumę dokumentów.')
+            sales_purchases = sales, purchases
             if kind in ('KPIR', 'RYCZALT'):
                 report_types = {'SPU': sales, 'ZR': purchases, 'DW': total - sales - purchases}
-            elif breakdown is not None:
-                report_types = dict(breakdown)
-                # Allocate the rounded contribution without rounding the month twice.
-                bank_count = calculate_total(kind, 0, bank, bank_divisor)
-                report_types.update(WBEW=bank_count, RKVE=total - documents - bank_count)
-        found[month] = MonthlyCount(month, documents, bank, total, breakdown, cash, report_types)
+        if kind == 'KH' and breakdown is not None:
+            report_types = dict(breakdown)
+            # Keep a single rounded monthly total across bank and cash positions.
+            bank_count = calculate_total(kind, 0, bank, bank_divisor)
+            bank_and_rkew = calculate_total(kind, 0, bank, bank_divisor, cash_transactions=cash_rkew)
+            report_types['WBEW'] = bank_count
+            if cash or sales_purchases is not None:
+                report_types['RKVE'] = report_types.get('RKVE', 0) + total - documents - bank_and_rkew
+            if cash_rkew:
+                report_types['RKEW'] = report_types.get('RKEW', 0) + bank_and_rkew - bank_count
+        found[month] = MonthlyCount(month, documents, bank, total, breakdown, cash, report_types,
+                                    cash_rkew, sales_purchases, row.get('type_names'))
     if set(found) != set(months):
         missing = ', '.join(month for month in months if month not in found)
         raise ValueError(f"Baza {source.get('database','Enova')}: odczytano {len(found)}/{len(months)} miesięcy. "
@@ -242,6 +257,24 @@ def _bind_company_identity(cursor,source):
     cursor.execute("EXEC sys.sp_set_session_context @key=N'biuro_company_nip', @value=?",expected)
 
 
+def _document_type_names(cursor):
+    cursor.execute("SELECT COL_LENGTH('dbo.DefDokumentow', 'Nazwa')")
+    label_column = 'Nazwa' if cursor.fetchone()[0] is not None else 'NULL'
+    cursor.execute(f'SELECT TOP (10000) Symbol, {label_column} FROM dbo.DefDokumentow '
+                   'WHERE Symbol IS NOT NULL ORDER BY ID DESC')
+    names = {}
+    for code, name in cursor.fetchall():
+        key, label = symbol(str(code)), ' '.join(str(name or '').split())[:240]
+        if valid_symbol(key) and not names.get(key):
+            names[key] = label if symbol(label) != key else ''
+    return names
+
+
+def store_document_type_names(conn, company_id, counts):
+    if counts and counts[0].type_names:
+        save_snapshot(conn, 'enova_document_types', company_id, '', counts[0].type_names)
+
+
 def fetch_counts(config, source, months, *, result_kind="counts"):
     """SQL Server credentials must be SELECT-only; readonly is also requested from ODBC."""
     from app.integrations.enova.odbc_support import load_odbc, resolve_driver
@@ -287,7 +320,7 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
             'hr_events': {'nip', 'event_id', 'employee_id', 'employee_name', 'event_type', 'due_date', 'status'},
         }
         required = contracts[result_kind]
-        optional = ({'rodzaje', 'pozycje_kasowe', 'sprzedaz', 'zakup'} if result_kind == 'counts' else
+        optional = ({'rodzaje', 'pozycje_kasowe', 'pozycje_rkew', 'sprzedaz', 'zakup'} if result_kind == 'counts' else
                     {'employee_id', 'employee_name', 'source_system', 'raw_status', 'form_variant', 'created_at'} if result_kind == 'declarations' else
                     {'document_number', 'detail', 'employment_end'} if result_kind == 'hr_events' else
                     {'raw_status', 'form_variant', 'sent_at', 'upo_at'} if result_kind == 'jpk' else set())
@@ -300,7 +333,18 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
         if not rows and result_kind=='counts' and bundled:
             raise ValueError(f"Baza {source['database']}: zapytanie nie zwróciło wymaganych miesięcy "
                              'mimo ustalonego powiązania firmy. Nie zapisano zer; sprawdź adapter i okres importu.')
-        return [dict(zip(columns, row)) for row in rows]
+        data = [dict(zip(columns, row)) for row in rows]
+        if data and result_kind == 'counts' and bundled:
+            try:
+                names = _document_type_names(cursor)
+            except pyodbc.Error:
+                import logging
+                logging.getLogger(__name__).warning('enova_document_type_names_unavailable')
+                names = {}
+            if names:
+                for row in data:
+                    row['type_names'] = names
+        return data
     finally:
         import logging
         duration = perf_counter() - connected
@@ -395,6 +439,7 @@ def apply_counts(conn, company, source, counts, *, bank_divisor=3):
         save_snapshot(conn, 'enova_snapshot', company['id'], count.month, snapshot)
         changes.append({'month': count.month, 'before': previous[0] if previous else None,
                         'after': current if protected else count.total, 'manual_preserved': protected, 'documents': count.documents, 'bank_transactions': count.bank_transactions})
+    store_document_type_names(conn, company['id'], counts)
     details = {'company_id': company['id'], 'database': source['database'],
                'accounting_type': source['accounting_type'], 'bank_divisor': bank_divisor, 'changes': changes}
     conn.execute("INSERT INTO import_history(import_type,source_path,updated_count,completed_at,status,details) "
@@ -407,7 +452,7 @@ def count_check_key(company_id, month):
     return f'enova_document_count_checked_{company_id}_{month}'
 
 
-def _eligible_months(conn, company_id, months, signature, *, apply):
+def _eligible_months(conn, company_id, months, signatures, *, apply):
     rows = conn.execute(
         "SELECT s.miesiac, a.wartosc FROM statusy_miesieczne s LEFT JOIN app_settings a "
         "ON a.klucz = 'enova_document_count_checked_' || s.firma_id::text || '_' || s.miesiac "
@@ -420,7 +465,7 @@ def _eligible_months(conn, company_id, months, signature, *, apply):
         except (ValueError, TypeError):
             checked = None
         # Preview respects etap but never consumes the daily successful-check marker.
-        if not apply or checked != signature:
+        if not apply or checked != signatures[row['miesiac']]:
             eligible.append(row['miesiac'])
     return eligible
 
@@ -475,6 +520,10 @@ def run_import(config, *, apply=False, today=None, fetch=None, months=None, stop
                     signature = {'day': run_day.isoformat(), 'database': source['database'], 'bank_divisor': divisor,
                                  'accounting_type': source['accounting_type'], 'vat_czynny': source.get('vat_czynny'),
                                  'adapter_revision': ADAPTER_REVISION, 'query': str(source['count_query']), 'server': config.get('server')}
+                    settings = read_snapshot(conn, 'checking_obligations', company['id'])
+                    selections = {month: selection(settings, month) for month in monthly_months}
+                    signatures = {month: {**signature, 'document_types': chosen, 'exact_types': exact}
+                                  for month, (chosen, exact) in selections.items()}
                     jpk_result = jpk_error = None
                     if source.get('jpk_query'):
                         from app.integrations.enova.jpk import import_jpk
@@ -483,7 +532,7 @@ def run_import(config, *, apply=False, today=None, fetch=None, months=None, stop
                                 jpk_result = import_jpk(conn, config, source, company['id'], months, run_day, apply=apply)
                         except Exception as exc:
                             jpk_error = str(exc) if isinstance(exc, (ValueError, FileNotFoundError)) else type(exc).__name__
-                    eligible = _eligible_months(conn, company['id'], monthly_months, signature, apply=apply)
+                    eligible = _eligible_months(conn, company['id'], monthly_months, signatures, apply=apply)
                     counts = []
                     # Batch adjacent months, preserving the adapter's two date bounds.
                     for batch in month_batches(eligible):
@@ -494,7 +543,9 @@ def run_import(config, *, apply=False, today=None, fetch=None, months=None, stop
                             "AND miesiac=ANY(%s) AND etap='Wysłane wyniki' ORDER BY miesiac",
                             (company['id'],batch)).fetchall()]
                         for ready_batch in month_batches(ready_months):
-                            counts.extend(validate_rows(fetch(config,source,ready_batch),source,ready_batch,divisor))
+                            rows = validate_rows(fetch(config, source, ready_batch), source, ready_batch, divisor)
+                            counts.extend(billing_count(count, source['accounting_type'], divisor, *selections[count.month])
+                                          for count in rows)
                     changes = []
                     if apply:
                         # Recheck once after the remote read and lock the accepted rows through the write.
@@ -508,7 +559,7 @@ def run_import(config, *, apply=False, today=None, fetch=None, months=None, stop
                             for count in counts:
                                 conn.execute('INSERT INTO app_settings(klucz,wartosc) VALUES (%s,%s) '
                                              'ON CONFLICT(klucz) DO UPDATE SET wartosc=EXCLUDED.wartosc',
-                                             (count_check_key(company['id'], count.month), json.dumps(signature)))
+                                             (count_check_key(company['id'], count.month), json.dumps(signatures[count.month])))
                     results.append({'database': source['database'], 'company_id': company['id'],
                                     'mode': ('applied' if apply else 'preview') if counts else 'skipped',
                                     'skipped_months': [month for month in months if month not in {c.month for c in counts}],

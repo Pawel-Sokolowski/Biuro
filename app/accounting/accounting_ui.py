@@ -789,6 +789,8 @@ class AccountingPage(QWidget):
             report, counts = decoded(row.get('checking')), documents(row, department)
             simple = row['id'] in simple_ids
             historical = previous_active_types(row, self.period) if department == 'accounting' else set()
+            snapshot = decoded(row.get('snapshot')) if department == 'accounting' else {}
+            metrics = report.get('accounting_details', {}) if report.get('documents', {}).get('accounting') is not None else snapshot
             cells = [
                 _item(company_display_name(row)),
                 _item(row.get('nip')),
@@ -804,10 +806,12 @@ class AccountingPage(QWidget):
                 if value == 0 and kind in historical:
                     paint_state(item, 'error')
                     item.setToolTip('Brak dokumentów tego rodzaju w wybranym miesiącu; występowały w tej firmie w poprzednim miesiącu.\nRodzaj: ' + kind)
+                if kind == 'WBEW' and value is not None and {'bank_divisor', 'bank_transactions'} <= metrics.keys():
+                    item.setToolTip(f'{item.toolTip()}\nPozycje bankowe: {metrics["bank_transactions"]}\n'
+                                    f'Dzielnik: {metrics["bank_divisor"]}')
                 cells.append(item)
             detail = ''
             if simple:
-                snapshot = decoded(row.get('snapshot'))
                 breakdown = report.get('accounting_details', {}).get('by_type') if report else snapshot.get('by_type')
                 if breakdown:
                     detail = '\n'.join(f'{symbol} — {DOCUMENT_NAMES.get(symbol, symbol)}: {amount}'

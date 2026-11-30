@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
 from app.integrations.platnik import gui_filing as filing, gui_menu_text, gui_pin
+from app.integrations.platnik.gui_company_receipts import column_rows
 
 
 GROUP_SEND = 'Kreator grupowego wysyłania zestawów do ZUS'
@@ -22,38 +23,13 @@ def window(title='', *, classname='TfKreatorWysylki', handle=1, enabled=True):
 
 
 class FilingTests(TestCase):
-    def test_bulk_receipt_selects_all_even_if_the_wizard_already_has_a_selection(self):
-        selection = window(f'{GROUP_RECEIPT} - krok 2 / 6')
-        with patch.object(filing, 'filing_config', return_value={'executable': EXE}), \
-             patch.object(filing, 'find_wizard', return_value=(selection, *filing.identify(selection))), \
-             patch.object(filing, 'select_all_receipt_sets', return_value=True) as select:
-            session, message = filing.start('receipt', all_sets=True)
-        select.assert_called_once_with(selection)
-        self.assertIsNone(message)
-        self.assertTrue(session.bulk_receipts)
-
-    def test_bulk_receipt_picker_confirms_only_after_the_select_all_button(self):
-        selection = window(f'{GROUP_RECEIPT} - krok 2 / 6')
-        picker = window('Lista zestawów', classname='TfListaZestawow', handle=2)
-        select, ok, ready = Mock(), Mock(), Mock()
-        with patch.object(filing, '_receipt_picker', return_value=picker), \
-             patch.object(filing, '_standard_receipt_list', return_value=None), \
-             patch.object(filing, 'dialog_button', side_effect=[select, ok, ready]), \
-             patch.object(filing, 'press_button') as press:
-            self.assertTrue(filing.select_all_receipt_sets(selection))
-        self.assertEqual(press.call_args_list, [call(picker, select), call(picker, ok)])
-
-    def test_bulk_receipt_never_confirms_an_unverified_partial_selection(self):
-        selection = window(f'{GROUP_RECEIPT} - krok 2 / 6')
-        picker = window('Lista zestawów', classname='TfListaZestawow', handle=2)
-        with patch.object(filing, '_receipt_picker', return_value=picker), \
-             patch.object(filing, '_standard_receipt_list', return_value=None), \
-             patch.object(filing, 'dialog_button', return_value=None), \
-             patch.object(filing, 'matching_controls', return_value=[]), \
-             patch.object(filing, '_select_all_from_grid', return_value=False), \
-             patch.object(filing, 'press_button') as press, self.assertRaises(filing.ReadError):
-            filing.select_all_receipt_sets(selection)
-        press.assert_not_called()
+    def test_receipt_set_number_is_read_only_from_the_number_column(self):
+        lines = [
+            [('Numer', (100, 202, 28, 10)), ('Nazwa', (154, 202, 25, 10))],
+            [('22', (108, 219, 14, 10)), ('123', (154, 219, 12, 10))],
+            [('123', (108, 238, 21, 10)), ('Dokumenty', (154, 238, 43, 10))],
+        ]
+        self.assertEqual(column_rows(lines, {'numer'}, 200), [('22', (115, 224)), ('123', (118, 243))])
 
     def test_ocr_matches_the_group_receipt_command_and_rejects_send(self):
         lines = [

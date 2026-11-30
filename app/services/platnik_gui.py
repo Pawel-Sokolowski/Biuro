@@ -111,3 +111,11 @@ def read_checks(actor_id, month):
         checks.append({'company_id': row['company_id'], 'nip': row['nip'],
                        'state': state, 'error_code': error, 'findings': findings})
     return checks
+
+
+@office_endpoint('app.services.platnik_gui.receipt_plan')
+def receipt_plan(actor_id):
+    from app.integrations.platnik.receipt_plan import pending_receipts
+
+    payers, _ = _requested_payers(actor_id, None)
+    return pending_receipts(payers)

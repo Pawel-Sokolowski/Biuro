@@ -30,12 +30,14 @@ Składki ZUS (miesięcznie) → kolejka PostgreSQL → agent Windows → Płatni
    przez kreator Płatnika. Jeśli Płatnik wyświetli komunikat wymagający decyzji,
    obsłuż go w Płatniku i kliknij **Wznów otwarty kreator**. Ponowne żądanie
    PIN-u na tym samym etapie wymaga sprawdzenia przez operatora.
-4. W Płatniku pozostaw aktywny kontekst podmiotu upoważnionego. W Biuro kliknij
-   **Pobierz potwierdzenia wszystkich firm**. Agent steruje kursorem i w kreatorze
-   **Pobierz za wielu płatników** zaznacza wszystkie dostępne zestawy. Pobiera
-   i rejestruje potwierdzenia, a następnie zamyka kreator. Biuro odczytuje
-   przez SQL statusy i UPO dla wszystkich firm dostępnych dla użytkownika.
-   Jeśli ZUS udostępni potwierdzenie później, można ponowić pobieranie.
+4. Pozostaw zalogowanego Płatnika na komputerze kadr. Kliknij w Biuro
+   **Pobierz potwierdzenia wszystkich firm**. Biuro odczytuje przez SQL listę
+   wysłanych zestawów z identyfikatorem przesyłki i bez daty potwierdzenia.
+   Agent steruje kursorem, wybiera kolejnych płatników w rejestrze, sprawdza
+   ich NIP i otwiera zestawy w widoku **Zestawy wysłane**. Kreator Płatnika
+   pobiera i rejestruje potwierdzenie dla każdego zestawu. Na końcu Biuro odświeża
+   statusy i UPO przez SQL. Jeśli ZUS udostępni potwierdzenie później, można ponowić
+   pobieranie.
 
 Wysyłka dotyczy zestawów zaznaczonych w Płatniku. Zaznaczenie firm w Biuro
 określa zakres odczytu uruchomionego przyciskiem **Pobierz wyniki do Biuro

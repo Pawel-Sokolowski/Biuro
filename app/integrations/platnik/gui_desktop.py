@@ -314,11 +314,11 @@ def dialog_button(wrapper, *captions):
     return controls[0] if controls else None
 
 
-def advance_wizard(app, step, button, *, message=None):
+def advance_wizard(app, step, button, *, message=None, timeout=15, press=None):
     if not interactive_desktop():
         raise ReadError('DesktopUnavailable')
     dialog = app.window(title_re=WIZARD.format(step=step))
-    dialog.wait('exists visible enabled', timeout=15)
+    dialog.wait('exists visible enabled', timeout=timeout)
     wrapper = dialog.wrapper_object()
     if message:
         shown = any(message in label(control.window_text())
@@ -338,6 +338,12 @@ def advance_wizard(app, step, button, *, message=None):
                                 break
             if not shown:
                 raise ReadError('ReadFailed')
+    if press is not None:
+        control = dialog_button(wrapper, button)
+        if control is None:
+            raise ReadError('ProfileMismatch')
+        press(wrapper, control)
+        return
     controls = [control for control in wrapper.descendants(class_name='Button')
                 if menu_label(control.window_text()) == label(button)
                 and control.is_visible() and control.is_enabled()]

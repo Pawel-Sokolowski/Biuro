@@ -3,6 +3,7 @@ from app.remote.boundary import endpoint as office_endpoint
 from datetime import date, datetime, timedelta
 import json
 from zoneinfo import ZoneInfo
+from app.companies.company_names import company_display_name
 from app.integrations.enova.document_counts import (
     fetch_counts, normalize_nip, requested_months, resolve_source, store_document_type_names, validate_rows, whole_count,
 )
@@ -85,7 +86,7 @@ def import_document_year(config, year, *, actor_id, progress=None):
                                'counts': {count.month: count.total for count in counts}}
                     log_import(conn, 'enova_document_year', source=database, updated=len(months),
                                details=details)
-                    results.append({'database': database, 'company': company['nazwa'], 'ok': True, **details})
+                    results.append({'database': database, 'company': company_display_name(company), 'ok': True, **details})
             except Exception as exc:
                 from app.integrations.enova.odbc_support import describe_sql_error
                 # Reuse redaction rather than leaking connection strings from an ODBC error.

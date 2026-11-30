@@ -46,6 +46,37 @@ class CompanyDisplayNamesTests(DbTestCase):
         self.addCleanup(dialog.close)
         self.assertEqual(dialog.company.itemText(dialog.company.findData(self.company_id)), self.short)
 
+    def test_year_end_rows_use_the_current_short_name_for_an_existing_snapshot(self):
+        from app.db.dao_conn import get_conn
+        from app.db.dao_year_end import list_year_end
+
+        list_year_end(2025)
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET nazwa_skrocona=%s WHERE id=%s", ('Nowy skrót', self.company_id))
+        company = next(row for row in list_year_end(2025) if row['id'] == self.company_id)
+        self.assertEqual(company_display_name(company), 'Nowy skrót')
+        self.assertEqual(company['nazwa'], self.full)
+
+    def test_rws_worksheet_resolves_company_names_from_an_older_service(self):
+        from app.accounting.holiday_ui import ContributionHolidays
+
+        company = {'id': self.company_id, 'nazwa': self.full}
+        row = {'firma_id': self.company_id, 'firma': self.full, 'statuses': []}
+        payload = {'companies': [company], 'rows': [row], 'source_rows': [row], 'configured': True}
+        view = ContributionHolidays(1)
+        self.addCleanup(view.close)
+        with patch('app.accounting.holiday_ui.read_tracking_year', return_value=payload), \
+             patch('app.remote.state.client', return_value=object()), \
+             patch('app.db.dao_companies.list_companies', return_value=[
+                 {**company, 'nazwa_skrocona': self.short},
+             ]) as lookup:
+            view.loaded(view._read_year((2026,)))
+        lookup.assert_called_once_with(1)
+        self.assertEqual(view.table.item(0, 0).text(), self.short)
+        self.assertEqual(view.payload['source_rows'][0]['firma'], self.short)
+        view.set_company_filter(self.full)
+        self.assertEqual(view.table.rowCount(), 1)
+
     def test_invoice_search_uses_short_name_but_document_keeps_legal_name(self):
         from app.invoices.manual_invoice_dialog import ManualInvoiceDialog
         dialog = ManualInvoiceDialog()

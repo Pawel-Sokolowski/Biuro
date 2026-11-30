@@ -1,4 +1,5 @@
 """Helpers for consistent company display names."""
+import logging
 import re
 
 
@@ -38,8 +39,36 @@ def short_company_display_name(company):
 
 def company_display_name(company):
     """Use the stored short name in navigation; keep legal names for documents."""
-    for field in ("nazwa_wyswietlana", "nazwa_skrocona", "nazwa"):
+    for field in ("nazwa_wyswietlana", "nazwa_skrocona", "nazwa", "nazwa_podstawowa", "nazwa_pelna"):
         value = str(company.get(field) or "").strip()
         if value:
             return value
     return ""
+
+
+def resolve_report_company_names(companies, actor_id):
+    """Fill name fields omitted by older HTTPS report endpoints."""
+    from app.remote.state import client
+
+    fields = {"nazwa_wyswietlana", "nazwa_skrocona", "nazwa_podstawowa"}
+    missing = {company["id"] for company in companies if not fields.intersection(company)}
+    if not missing or client() is None:
+        return companies
+
+    from app.db.dao_companies import list_companies
+
+    try:
+        current = {company["id"]: company for company in list_companies(actor_id) if company["id"] in missing}
+    except (OSError, ValueError):
+        logging.getLogger(__name__).warning("office_report_company_names_unavailable")
+        return companies
+    result = []
+    for company in companies:
+        reference = current.get(company["id"])
+        if reference:
+            company = {**company,
+                       "nazwa_wyswietlana": company_display_name(reference),
+                       "nazwa_skrocona": reference.get("nazwa_skrocona"),
+                       "nazwa_pelna": company.get("nazwa_pelna") or reference.get("nazwa")}
+        result.append(company)
+    return result

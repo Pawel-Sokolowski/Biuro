@@ -44,7 +44,7 @@ class EzlaSettings(QWidget):
         form.addRow('Przerwa po błędzie ZUS', self.error_pause)
         layout.addLayout(form)
         from app.remote.screen_data import company_identities
-        self.companies = company_identities()
+        self.companies = company_identities(short_names=True)
         all_companies = QCheckBox('Zaznacz wszystkie firmy')
         layout.addWidget(all_companies)
         self.table = QTableWidget(len(self.companies), 3)

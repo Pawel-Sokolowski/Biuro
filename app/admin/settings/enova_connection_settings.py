@@ -92,7 +92,7 @@ class EnovaConnectionSettings(QWidget):
         note.setWordWrap(True)
         layout.addWidget(note)
         from app.remote.screen_data import company_identities
-        self.companies = company_identities()
+        self.companies = company_identities(short_names=True)
         sources = {s['nip']: s['database'] for s in config['sources']}
         self.table = QTableWidget(len(self.companies), 3)
         self.table.setHorizontalHeaderLabels(['Firma', 'NIP', 'Baza Enova'])

@@ -1,6 +1,7 @@
 """Read-only shared worker status; no credentials or report contents in the snapshot."""
 from app.remote.boundary import endpoint as office_endpoint
 import json
+from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
 from app.db.dao_app_settings import get_setting
 
@@ -48,9 +49,9 @@ def snapshot(actor_id):
     if not isinstance(config.get('companies'), list):
         config['companies'] = []
     with get_conn() as conn:
-        rows = conn.execute('''SELECT f.id,f.nazwa,f.nip,s.payload::text AS wartosc FROM firmy f
+        rows = conn.execute(f'''SELECT f.id,{company_label_sql('f')} AS nazwa,f.nip,s.payload::text AS wartosc FROM firmy f
             LEFT JOIN company_checking_snapshots s ON s.source='ezla_sync' AND s.company_id=f.id AND s.period=''
-            ORDER BY lower(f.nazwa)''').fetchall()
+            ORDER BY nazwa,f.id''').fetchall()
         retries = conn.execute("""
             SELECT DISTINCT ON (company_id) company_id,period,attempts,next_attempt_at,last_error
             FROM enova_stage_requests WHERE last_error IS NOT NULL

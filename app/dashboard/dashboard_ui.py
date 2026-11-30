@@ -179,7 +179,8 @@ class DashboardPage(QWidget):
             stamp = when.strftime("%Y-%m-%d %H:%M") if when else "brak udanej kopii"
             if when and db.get("data_bazy"):
                 stamp = f"baza z {db['data_bazy'].strftime('%Y-%m-%d')} (zapisano {stamp})"
-            label = db["nazwa"] + (f" ({db['firma']})" if db["firma"] and db["firma"] != db["nazwa"] else "")
+            company_name = db.get("firma_wyswietlana") or db["firma"]
+            label = db["nazwa"] + (f" ({company_name})" if company_name and company_name != db["nazwa"] else "")
             entries.append((db["nazwa"], f"{label} — {stamp}", db["stan"]))
         def render_backup(item, entry):
             item.setText(entry[1])

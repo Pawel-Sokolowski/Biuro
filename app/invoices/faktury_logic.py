@@ -9,6 +9,8 @@ from app.invoices.positions import decimal_value, money, normalize_position, tot
 from typing import List, Dict, Any, Optional, Callable
 from datetime import datetime
 
+from app.companies.company_names import company_display_name
+from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
 from app.db.dao_invoices import (
     InvoiceLockedError,
@@ -91,7 +93,7 @@ class FakturyLogic:
     def _get_company(self, firma_id: int) -> Optional[dict]:
         conn = get_conn()
         cur = conn.cursor()
-        cur.execute("SELECT * FROM firmy WHERE id = %s", (firma_id,))
+        cur.execute(f"SELECT f.*, {company_label_sql('f')} AS nazwa_wyswietlana FROM firmy f WHERE f.id = %s", (firma_id,))
         row = cur.fetchone()
         conn.close()
         if not row:
@@ -501,10 +503,10 @@ class FakturyLogic:
 
         conn = get_conn()
         cur = conn.cursor()
+        query = f"SELECT f.*, {company_label_sql('f')} AS nazwa_wyswietlana FROM firmy f"
         if only_active:
-            cur.execute("SELECT * FROM firmy WHERE status = 'Aktywne' OR status IS NULL")
-        else:
-            cur.execute("SELECT * FROM firmy")
+            query += " WHERE f.status = 'Aktywne' OR f.status IS NULL"
+        cur.execute(query)
         rows = cur.fetchall()
         # Read shared pricing once for this batch, with no cache across jobs.
         pricing = conn.execute('SELECT * FROM cenniki').fetchall()
@@ -527,7 +529,7 @@ class FakturyLogic:
         for index, r in enumerate(rows, 1):
             fid = r["id"]
             if progress:
-                progress(index, len(rows), r.get("nazwa_skrocona") or r.get("nazwa") or str(fid))
+                progress(index, len(rows), company_display_name(r) or str(fid))
 
             try:
                 company = self._get_company(fid)
@@ -643,7 +645,7 @@ class FakturyLogic:
 
     def _skip_description(self, firma_id: int, miesiac: str, reason: Optional[str] = None) -> str:
         company = self._get_company(firma_id) or {}
-        name = company.get("nazwa") or company.get("nazwa_skrocona") or f"Firma {firma_id}"
+        name = company_display_name(company) or f"Firma {firma_id}"
         if reason:
             return f"{name} - {reason}"
         try:

@@ -395,6 +395,7 @@ def read_year(actor_id, year):
         snapshot = decoded_snapshot(company.get('platnik_annual'))
         entries = [entry for entry in snapshot.get('declarations', []) if form_key(entry['form']) in applicable]
         result.append({'id': company['id'], 'nazwa': company_display_name(company),
+                       'nazwa_wyswietlana': company['nazwa_wyswietlana'], 'nazwa_skrocona': company['nazwa_skrocona'],
                        'nazwa_pelna': company['nazwa'], 'nip': company['nip'],
                        'forms': applicable, 'declarations': entries, 'imported_at': snapshot.get('imported_at')})
     return {'year': year, 'companies': result}

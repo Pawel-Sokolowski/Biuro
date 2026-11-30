@@ -169,10 +169,13 @@ def _read_text(path: Path) -> str:
 
 
 def _company_rows() -> list:
+    from app.db.company_labels import company_label_sql
     from app.db.dao_conn import get_conn
     conn = get_conn()
     try:
-        return [dict(r) for r in conn.execute("SELECT id, nazwa, nazwa_skrocona, nazwa_saldeo FROM firmy")]
+        return [dict(r) for r in conn.execute(
+            f"SELECT f.id,f.nazwa,f.nazwa_skrocona,f.nazwa_saldeo,{company_label_sql('f')} AS nazwa_wyswietlana FROM firmy f"
+        )]
     finally:
         conn.close()
 
@@ -281,6 +284,7 @@ def get_backup_status(now: Optional[datetime] = None, from_mail: bool = False) -
         max_age = DEFAULT_MAX_AGE_HOURS
     age = _age_hours(last, now)
     companies = _company_rows()
+    labels = {company["nazwa"]: company["nazwa_wyswietlana"] for company in companies}
     bazy = []
     for name, info in parsed["databases"].items():
         when = info["last_success"]
@@ -291,8 +295,9 @@ def get_backup_status(now: Optional[datetime] = None, from_mail: bool = False) -
             state = "nieaktualna"
         else:
             state = "ok"
+        company_name = match_company(name, companies)
         bazy.append({
-            "nazwa": name, "firma": match_company(name, companies),
+            "nazwa": name, "firma": company_name, "firma_wyswietlana": labels.get(company_name),
             "ostatnia_kopia": when, "wiek_godzin": db_age, "stan": state,
             "data_bazy": info.get("file_date"),
         })

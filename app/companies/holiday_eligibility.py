@@ -10,6 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from app.companies.company_names import company_display_name
 from app.db.dao_conn import get_conn
 from app.security.authorization import allowed_tabs, assigned_company_ids
 from app.utils.crypto import encrypt_password, decrypt_password
@@ -247,7 +248,7 @@ def worksheet_assessments(companies, period, notes, annual_rca):
             assessments.append({'name': person['name'], 'status': status, 'reasons': reasons,
                                 'rca_sent': status == 'used' and _confirmed_rca(_payer_rca(rca, nip))})
         if not assessments:
-            assessments.append({'name': company['nazwa'], 'status': 'review', 'rca_sent': False,
+            assessments.append({'name': company_display_name(company), 'status': 'review', 'rca_sent': False,
                                 'reasons': ['Uzupełnij dane wspólników spółki cywilnej.']})
         result[company_id] = assessments
     return result
@@ -339,7 +340,7 @@ def read_conditions(actor_id, company_id, month):
         person['revision'] = profile.get('revision',0)
         person['status'],person['reasons'] = assess_person(
             person, profile, rows, period, notes, annual_rca, known_code=person['suggested_code'])
-    return {'context':period,'people':people,'company_name':company['nazwa']}
+    return {'context':period,'people':people,'company_name':company_display_name(company)}
 
 
 @office_endpoint('app.companies.holiday_eligibility.save_conditions')

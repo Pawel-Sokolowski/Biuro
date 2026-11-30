@@ -14,7 +14,7 @@ from app.integrations.enova.accounting import (list_accounting, decoded, documen
 from app.integrations.enova.jpk import STATUSES
 from app.companies.cennik_keys import company_accounting_type
 from app.companies.identities import is_civil
-from app.companies.company_names import company_display_name, short_company_display_name
+from app.companies.company_names import company_display_name, resolve_report_company_names, short_company_display_name
 from app.integrations.enova.document_counts import normalize_nip
 from app.utils.background import CommandRunner, TaskRunner
 from app.utils.table_sorting import SortableItem, apply_header_sort
@@ -436,7 +436,7 @@ class AccountingPage(QWidget):
             self.contribution_table.setRowCount(0)
         if self.contributions_selected():
             self._read_platnik_gui_checks()
-        self.reader.submit(lambda: list_accounting(self.actor_id, month),
+        self.reader.submit(lambda: resolve_report_company_names(list_accounting(self.actor_id, month), self.actor_id),
                            lambda rows: self.render(rows, month), self.failed, key=month)
         if self._ezla_selected():
             self._refresh_ezla(month)

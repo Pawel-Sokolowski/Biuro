@@ -10,7 +10,8 @@ from typing import Any, Callable, Dict, Optional
 
 from app.companies.address_parsing import split_street_address
 from app.companies.company_lookup import lookup_company_by_nip, _kind
-from app.companies.company_names import sole_proprietor_short_name
+from app.companies.company_names import company_display_name, sole_proprietor_short_name
+from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
 
 
@@ -153,7 +154,7 @@ def enrich_all_companies(
     try:
         rows = [
             dict(r) for r in conn.execute(
-                "SELECT id, nip, nazwa, forma_dzialalnosci FROM firmy ORDER BY id"
+                f"SELECT f.id,f.nip,{company_label_sql('f')} AS nazwa,f.forma_dzialalnosci FROM firmy f ORDER BY f.id"
             ).fetchall()
         ]
     finally:
@@ -170,7 +171,7 @@ def enrich_all_companies(
             break
 
         company_id = company["id"]
-        name = str(company.get("nazwa") or f"ID {company_id}")
+        name = company_display_name(company) or f"ID {company_id}"
         nip = "".join(ch for ch in str(company.get("nip") or "") if ch.isdigit())
         try:
             if len(nip) != 10:

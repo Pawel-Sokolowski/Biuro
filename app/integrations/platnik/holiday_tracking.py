@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from app.companies.company_names import company_display_name
 from app.companies.holiday_eligibility import (
     context, default_relief_month, rca_holidays, worksheet_assessments, worksheet_label,
 )
@@ -58,7 +59,7 @@ def read_tracking_year(actor_id, year, month=None):
         if row.get('firma_id') is not None:
             grouped.setdefault(row['firma_id'], []).append(row)
     rows = []
-    for company in sorted(companies, key=lambda c: c['nazwa'].casefold()):
+    for company in sorted(companies, key=lambda c: company_display_name(c).casefold()):
         sources = grouped.get(company['id'], [])
         rca = rca_by_company.get(company['id'], [])
         rca_months = {item['month'] for item in rca if item['sent']}
@@ -81,7 +82,7 @@ def read_tracking_year(actor_id, year, month=None):
         values = {field: fields[field]['value'] if fields.get(field, {}).get('value') is not None
                   else source_values[field] for field in WORKSHEET_FIELDS}
         values['moze_skorzystac'] = source_values['moze_skorzystac']
-        rows.append({**values, 'firma': company['nazwa'], 'firma_id': company['id'],
+        rows.append({**values, 'firma': company_display_name(company), 'firma_id': company['id'],
                      'nip': company['nip'], 'source_values': source_values,
                      'sources': sources, 'notes': fields, 'rca_holidays': rca, 'eligibility': eligibility,
                      'statuses': sorted({s.get('status_zrodlowy') or '?' for s in sources})})

@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
 
+from app.companies.company_names import company_display_name
+from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
 from app.integrations.enova.counting_rules import load_rules, effective_divisor, validate_divisor
 from app.integrations.enova.document_types import WEIGHTED_SYMBOLS, legacy_group, selection, symbol, valid_symbol
@@ -357,8 +359,9 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
 
 def find_company(conn, nip):
     from app.db.query_index_schema import NORMALIZED_COMPANY_NIP
-    rows = conn.execute(f"""SELECT id,nazwa,forma_opodatkowania,forma_dzialalnosci,status_vat,vat_czynny
-        FROM firmy WHERE {NORMALIZED_COMPANY_NIP} IN (%s, %s)""", (nip, 'PL' + nip)).fetchall()
+    rows = conn.execute(f"""SELECT f.id,f.nazwa,{company_label_sql('f')} AS nazwa_wyswietlana,
+        f.forma_opodatkowania,f.forma_dzialalnosci,f.status_vat,f.vat_czynny FROM firmy f
+        WHERE {NORMALIZED_COMPANY_NIP} IN (%s, %s)""", (nip, 'PL' + nip)).fetchall()
     if len(rows) != 1:
         raise ValueError('NIP musi wskazywać dokładnie jedną firmę w Biuro.')
     return dict(rows[0])
@@ -380,7 +383,7 @@ def resolve_source(source, company):
     if not kind:
         from app.companies.cennik_keys import supported_forma_labels
         raise ValueError(
-            f"Uzupełnij formę opodatkowania firmy {company.get('nazwa') or company.get('id')} w Biuro "
+            f"Uzupełnij formę opodatkowania firmy {company_display_name(company) or company.get('id')} w Biuro "
             f"(obsługiwane: {', '.join(supported_forma_labels())}; puste pole nie wystarcza).")
     resolved['accounting_type'] = kind
     if not source.get('count_query'):
@@ -396,7 +399,7 @@ def resolve_source(source, company):
             elif not status and company.get('vat_czynny') in (0, 1):
                 resolved['vat_czynny'] = bool(company['vat_czynny'])
             elif type(source.get('vat_czynny')) is not bool:
-                raise ValueError(f"Uzupełnij status VAT firmy {company.get('nazwa') or company.get('id')} w Biuro.")
+                raise ValueError(f"Uzupełnij status VAT firmy {company_display_name(company) or company.get('id')} w Biuro.")
         resolved['count_query'] = str(bundled_directory() / DOCUMENTS_QUERY)
     elif source.get('accounting_type') and source['accounting_type'] != kind:
         raise ValueError('Typ starego count_query jest niezgodny z formą opodatkowania w Biuro. Usuń stare accounting_type/count_query lub popraw mapowanie.')

@@ -10,6 +10,7 @@ from PyQt6.QtCore import QThread, pyqtSignal, Qt
 
 from app.admin.global_settings_logic import GlobalSettingsLogic
 from app.companies.company_form import CompanyForm
+from app.companies.company_names import company_display_name
 from app.security.authorization import is_administrator
 from app.utils.saldeo_contractors_import import import_saldeo_contractors
 from app.companies.registry_enrichment import enrich_all_companies
@@ -253,7 +254,7 @@ class CompaniesSettings(QWidget):
                     return default
 
             fid = get_field(f, "id", "")
-            nazwa = str(get_field(f, "nazwa_skrocona", "") or "").strip() or get_field(f, "nazwa", "")
+            nazwa = company_display_name({key: get_field(f, key) for key in ("nazwa_wyswietlana", "nazwa_skrocona", "nazwa")})
             nip = get_field(f, "nip", "")
             miasto = get_field(f, "miasto", "")
 

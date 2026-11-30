@@ -120,7 +120,7 @@ def list_year_end(year: int) -> List[Dict]:
         _ensure_year_snapshots(conn, year)
         snapshot_name = "COALESCE(NULLIF(TRIM(s.company_json::jsonb->>'nazwa_skrocona'), ''), TRIM(s.company_json::jsonb->>'nazwa'))"
         companies = [dict(json.loads(r['company_json']), nazwa_wyswietlana=r['nazwa_wyswietlana']) for r in conn.execute(
-            f"SELECT s.company_json, {company_label_sql('f', snapshot_name)} AS nazwa_wyswietlana "
+            f"SELECT s.company_json, COALESCE({company_label_sql('f')}, {snapshot_name}) AS nazwa_wyswietlana "
             "FROM year_end_snapshots s LEFT JOIN firmy f ON f.id = s.firma_id WHERE s.rok=%s ORDER BY s.firma_id", (year,)
         )]
         owners = {}

@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QSpinBox,QLi
     QDialog,QDialogButtonBox,QPlainTextEdit,QMessageBox)
 from app.integrations.platnik.holiday_tracking import read_tracking_year,save_field,WorksheetConflict
 from app.companies.holiday_eligibility import default_relief_month, ELIGIBILITY_LABELS
+from app.companies.company_names import company_display_name, resolve_report_company_names
 from app.remote.state import client
 from app.utils.background import TaskRunner,CommandRunner
 from app.utils.month_names import MONTHS_PL, display_months
@@ -125,10 +126,21 @@ class ContributionHolidays(QWidget):
             self.table.setRowCount(0)
         self.status.setText(f'Odczytywanie zapisu za rok {year}…')
         args = (year, month) if self.has_eligibility else (year,)
-        self.reader.submit(lambda: read_tracking_year(self.actor_id, *args), self.loaded, self.failed)
+        self.reader.submit(lambda: self._read_year(args), self.loaded, self.failed)
+
+    def _read_year(self, args):
+        payload = read_tracking_year(self.actor_id, *args)
+        companies = resolve_report_company_names(payload.get('companies', []), self.actor_id)
+        return {**payload, 'companies': companies}
 
     def loaded(self,payload):
-        self.payload = payload
+        names = {company['id']: company_display_name(company) for company in payload.get('companies', [])}
+        self.payload = {**payload}
+        for key in ('rows', 'source_rows'):
+            self.payload[key] = [
+                {**row, 'firma': names.get(row.get('firma_id')) or row.get('firma')}
+                for row in payload.get(key, [])
+            ]
         self.loaded_year = self.year.value()
         self.loaded_month = payload.get('eligibility_month')
         self.filter_rows()
@@ -154,10 +166,17 @@ class ContributionHolidays(QWidget):
     def filter_rows(self,*_):
         rows = list(self.payload.get('rows',[]))
         query = self.search.text().strip().casefold()
-        fields = ('firma', 'nip', *(field for field, _ in WORKSHEET_COLUMNS))
-        rows = [row for row in rows if query in ' '.join(str(self._worksheet_value(row, field) or '') for field in fields).casefold()
-                and self.company_query in (str(row.get('firma',''))+' '+str(row.get('nip',''))).casefold()
-                and (not self.active.isChecked() or 'A' in row.get('statuses',[]))]
+        full_names = {company['id']: company.get('nazwa_pelna') or company.get('nazwa') or ''
+                      for company in self.payload.get('companies', [])}
+        only_active = self.active.isChecked()
+
+        def matches(row):
+            company = f"{row.get('firma', '')} {row.get('nip', '')} {full_names.get(row.get('firma_id'), '')}".casefold()
+            values = ' '.join(str(self._worksheet_value(row, field) or '') for field, _ in WORKSHEET_COLUMNS)
+            return (self.company_query in company and query in f'{company} {values.casefold()}'
+                    and (not only_active or 'A' in row.get('statuses', [])))
+
+        rows = [row for row in rows if matches(row)]
         self.displayed_rows = rows
         self.table.setRowCount(len(rows))
         for index,row in enumerate(rows):

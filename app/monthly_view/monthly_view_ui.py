@@ -38,6 +38,7 @@ from PyQt6.QtWidgets import (
 
 from app.monthly_view.monthly_view_logic import MonthlyViewLogic
 from app.admin.global_settings_logic import GlobalSettingsLogic
+from app.companies.company_names import company_display_name, resolve_report_company_names
 from app.db.dao_global_settings import get_extra_services
 from app.db.dao_services import record_monthly_extra_service
 from app.db.dao_tasks import list_tasks_for_timer
@@ -62,7 +63,7 @@ class SubstitutionDialog(QDialog):
     def __init__(self, row: Dict[str, Any], employees: List, parent=None):
         super().__init__(parent)
         self.row = row
-        self.setWindowTitle(f"Zastępstwo — {row.get('nazwa', '')}")
+        self.setWindowTitle(f"Zastępstwo — {company_display_name(row)}")
         layout = QFormLayout(self)
         self.role = QComboBox()
         self.role.addItem("Księgowość", "ksiegowosc")
@@ -931,7 +932,10 @@ class MonthlyViewPage(QWidget):
                 self.activity_label.setText('Nie udało się odświeżyć widoku miesięcznego.')
                 self.activity_label.setToolTip(str(exc))
 
-        self._monthly_reads.submit(lambda: logic.get_monthly_rows(*request), loaded, failed, key=request)
+        self._monthly_reads.submit(
+            lambda: resolve_report_company_names(logic.get_monthly_rows(*request), self.pracownik_id),
+            loaded, failed, key=request,
+        )
 
     def _render_tables(self):
         rows_prepared: List[Dict[str, Any]] = []

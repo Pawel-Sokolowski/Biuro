@@ -6,6 +6,7 @@ import logging
 import uuid
 
 from app.companies.identities import is_civil, payer_nips
+from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn, get_coordination_conn
 from app.integrations.enova.document_counts import normalize_nip
 from app.integrations.platnik.holidays import KEY as CONNECTION_SETTING, connect, load, sql_operation
@@ -72,7 +73,8 @@ def catalogue(config, nips, *, include_owners=False):
 
 
 def _company_scopes(conn):
-    rows = conn.execute('SELECT id,nip,nazwa,forma_dzialalnosci FROM firmy ORDER BY lower(nazwa),id').fetchall()
+    rows = conn.execute(f"""SELECT f.id,f.nip,{company_label_sql('f')} AS nazwa,f.forma_dzialalnosci
+        FROM firmy f ORDER BY nazwa,f.id""").fetchall()
     civil_ids = [row['id'] for row in rows if is_civil(row)]
     partners = defaultdict(list)
     if civil_ids:

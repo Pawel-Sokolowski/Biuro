@@ -247,12 +247,14 @@ def read_year(actor_id,year):
     value = json.loads(get_setting(f'platnik_holidays_{int(year)}') or '{}')
     ids = list(assigned_company_ids(actor_id))
     with get_conn() as conn:
-        companies = conn.execute(f"""SELECT f.id,{company_label_sql('f')} AS nazwa,
-            f.nazwa AS nazwa_pelna,f.nip,f.forma_dzialalnosci FROM firmy f WHERE f.id=ANY(%s)""", (ids,)).fetchall()
+        companies = conn.execute(f"""SELECT f.id,{company_label_sql('f')} AS nazwa_wyswietlana,
+            f.nazwa_skrocona,f.nazwa AS nazwa_pelna,f.nip,f.forma_dzialalnosci
+            FROM firmy f WHERE f.id=ANY(%s)""", (ids,)).fetchall()
+    companies = [dict(row, nazwa=row['nazwa_wyswietlana']) for row in companies]
     mapping = {}
     for row in companies:
         try:
-            mapping.setdefault(normalize_nip(row['nip']),[]).append(dict(row))
+            mapping.setdefault(normalize_nip(row['nip']),[]).append(row)
         except ValueError:
             pass
     rows = json.loads(decrypt_password(value['rows_enc'])) if value.get('rows_enc') else []
@@ -263,7 +265,7 @@ def read_year(actor_id,year):
             visible.append({**row,'firma':matches[0]['nazwa'],'firma_id':matches[0]['id']})
         elif is_administrator(actor_id):
             visible.append({**row,'firma':'Do przypisania: '+(row['nip'] or ('Płatnik #'+str(row.get('source_payer_id') or '—')))})
-    return {'rows':visible,'companies':[dict(row) for row in companies],
+    return {'rows':visible,'companies':companies,
             'imported_at':value.get('imported_at'),'scope_nips':value.get('scope_nips'),'configured':bool(load()['enabled']),
             'status':json.loads(get_setting(f'platnik_holidays_status_{int(year)}') or '{}')}
 

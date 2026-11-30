@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSpinBox,
 from app.utils.table_sorting import SortableItem, apply_header_sort
 from app.integrations.platnik.declarations import read_year
 from app.accounting.report_types import form_key
-from app.companies.company_names import short_company_display_name
+from app.companies.company_names import company_display_name, resolve_report_company_names
 from app.utils.background import TaskRunner
 
 
@@ -55,10 +55,15 @@ class AnnualZusPanel(QWidget):
         self.payload = {'companies': []}
         self.table.setRowCount(0)
         self.status.setText('Odczytywanie zapisu raportów rocznych…')
+
+        def read():
+            payload = read_year(self.actor_id, year)
+            return {**payload, 'companies': resolve_report_company_names(payload['companies'], self.actor_id)}
+
         def done(value):
             self.payload = value
             self.render()
-        self.reader.submit(lambda: read_year(self.actor_id, year), done, self.failed)
+        self.reader.submit(read, done, self.failed)
 
     def failed(self, _):
         self.status.setText('Nie udało się odczytać raportów. Sprawdź dostęp i wspólny klucz szyfrowania.')
@@ -66,7 +71,7 @@ class AnnualZusPanel(QWidget):
     def render(self):
         records = []
         for company in self.companies():
-            company_name = short_company_display_name(company)
+            company_name = company_display_name(company)
             search_text = f"{company_name} {company.get('nazwa_pelna', '')} {company.get('nip') or ''}".casefold()
             if self.query not in search_text:
                 continue

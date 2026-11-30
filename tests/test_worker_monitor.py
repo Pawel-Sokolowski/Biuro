@@ -11,6 +11,21 @@ _app = QApplication.instance() or QApplication(['worker-monitor'])
 
 
 class WorkerMonitorTests(TestCase):
+    def test_worker_settings_opens_with_an_older_server_response(self):
+        from app.admin.settings.worker_settings import WorkerSettings
+        from app.services.worker_settings import DEFAULTS
+
+        older_settings = {key: value for key, value in DEFAULTS.items() if not key.startswith('enova_weekly')}
+        with patch('app.security.authorization.is_administrator', return_value=True), \
+             patch('app.admin.settings.worker_settings.load_settings', return_value=older_settings):
+            panel = WorkerSettings(1)
+            try:
+                panel.reload_saved()
+                self.assertEqual(panel.enova_weekly.isChecked(), DEFAULTS['enova_weekly'])
+                self.assertEqual(panel.enova_weekly_time.time().toString('HH:mm'), DEFAULTS['enova_weekly_time'])
+            finally:
+                panel.close()
+
     def test_panel_shows_status_log_progress_pause_and_company_error(self):
         now = datetime.now(ZoneInfo('Europe/Warsaw'))
         with patch('app.security.authorization.is_administrator', return_value=True):

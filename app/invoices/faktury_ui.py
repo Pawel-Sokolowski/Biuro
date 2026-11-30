@@ -1583,6 +1583,8 @@ class FakturyPage(QWidget):
                 self.positions_table.setCurrentCell(row, 0)
                 self.positions_table.setFocus()
         except (TypeError, ValueError, InvoiceLockedError) as exc:
+            logger.warning('invoice_draft_append_failed invoice_id=%s error_type=%s',
+                           self._shown_draft_id, type(exc).__name__)
             QMessageBox.warning(self, "Pozycja faktury", str(exc))
 
     def _add_inline_service(self):

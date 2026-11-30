@@ -1,7 +1,7 @@
 from PyQt6.QtCore import QTime
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QFormLayout, QLabel, QCheckBox,
     QSpinBox, QTimeEdit, QPushButton, QMessageBox)
-from app.services.worker_settings import ENOVA_INTERVAL, load_settings, save_settings
+from app.services.worker_settings import DEFAULTS, ENOVA_INTERVAL, load_settings, save_settings
 
 
 class WorkerSettings(QWidget):
@@ -11,7 +11,7 @@ class WorkerSettings(QWidget):
         if not is_administrator(actor_id):
             raise PermissionError('Brak uprawnień do workera.')
         self.actor_id = actor_id
-        settings = load_settings()
+        settings = {**DEFAULTS, **load_settings()}
         layout = QVBoxLayout(self)
         note = QLabel('Worker działa na jednym serwerze, bez otwartego okna Biuro. '
                       'Używa wspólnej bazy i wspólnego klucza szyfrowania. '
@@ -73,7 +73,7 @@ class WorkerSettings(QWidget):
         self.refresh()
 
     def form_settings(self):
-        settings = load_settings()
+        settings = {**DEFAULTS, **load_settings()}
         settings['enabled'] = self.enabled.isChecked()
         settings['enova_time'] = self.enova_time.time().toString('HH:mm')
         settings['enova_weekly'] = self.enova_weekly.isChecked()
@@ -95,7 +95,7 @@ class WorkerSettings(QWidget):
     def reload_saved(self):
         if self.is_dirty():
             return
-        settings = load_settings()
+        settings = {**DEFAULTS, **load_settings()}
         self.enabled.setChecked(settings['enabled'])
         self.enova_time.setTime(QTime.fromString(settings['enova_time'],'HH:mm'))
         self.enova_weekly.setChecked(settings['enova_weekly'])

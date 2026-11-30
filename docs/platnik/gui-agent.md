@@ -30,16 +30,19 @@ Składki ZUS (miesięcznie) → kolejka PostgreSQL → agent Windows → Płatni
    przez kreator Płatnika. Jeśli Płatnik wyświetli komunikat wymagający decyzji,
    obsłuż go w Płatniku i kliknij **Wznów otwarty kreator**. Ponowne żądanie
    PIN-u na tym samym etapie wymaga sprawdzenia przez operatora.
-4. Po wysyłce sprawdź wynik w Płatniku. Kliknij w Biuro **Pobierz i zarejestruj
-   potwierdzenia**, aby otworzyć kreator. Polecenie w Płatniku to **Narzędzia →
-   Pobierz za wielu płatników**. Wybierz wysłane zestawy, zatwierdź listę
-   i ponownie kliknij przycisk w Biuro. Po zamknięciu kreatora przez agenta
-   Biuro odczyta statusy i UPO przez skonfigurowane połączenie SQL. Jeśli ZUS
-   udostępni potwierdzenie później, uruchom pobieranie potwierdzeń ponownie.
+4. W Płatniku pozostaw aktywny kontekst podmiotu upoważnionego. W Biuro kliknij
+   **Pobierz potwierdzenia wszystkich firm**. Agent steruje kursorem i w kreatorze
+   **Pobierz za wielu płatników** zaznacza wszystkie dostępne zestawy. Pobiera
+   i rejestruje potwierdzenia, a następnie zamyka kreator. Biuro odczytuje
+   przez SQL statusy i UPO dla wszystkich firm dostępnych dla użytkownika.
+   Jeśli ZUS udostępni potwierdzenie później, można ponowić pobieranie.
 
 Wysyłka dotyczy zestawów zaznaczonych w Płatniku. Zaznaczenie firm w Biuro
-określa zakres odczytu SQL. Do obsługi kreatorów wystarcza działające okno
-Płatnika. Profil tabeli jest potrzebny w osobnym trybie odczytu rejestru.
+określa zakres odczytu uruchomionego przyciskiem **Pobierz wyniki do Biuro
+przez SQL**. Agent potrzebuje aktywnego pulpitu Windows. Jeżeli menu Płatnika
+jest rysowane przez aplikację, agent rozpoznaje etykiety lokalnie za pomocą
+modelu języka polskiego dołączonego do Biuro. Profil tabeli jest potrzebny
+w osobnym trybie odczytu rejestru.
 [Instrukcja ZUS, rozdziały 5.6.14.1 i 5.6.14.2](https://pobierz.zus.pl/dystrybucja/a1_10_02_002/dokumentacja/Dok_Uzytk_A1_10.02.002_wersja_7.8.pdf)
 
 ### Odczyt po wysyłce

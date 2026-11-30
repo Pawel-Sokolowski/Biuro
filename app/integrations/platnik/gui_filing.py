@@ -20,6 +20,9 @@ WIZARD_TITLE = re.compile(
 NEXT = ('Dalej >', 'Dalej')
 MAIN_WINDOW_CLASS = '05381030-963D-4779-BECA-0D7D49268EDB'
 GROUP_MENU = {'send': 'Wyślij za wielu płatników', 'receipt': 'Pobierz za wielu płatników'}
+POPUP_CLASSES = ('TdxBarSubMenuControl', '#32768')
+SELECT_ALL = ('Zaznacz wszystkie', 'Zaznacz wszystko', 'Zaznacz wszystkie zestawy', 'Wybierz wszystkie zestawy')
+SELECT_ALL_CHECKS = (*SELECT_ALL, 'Zaznacz wszystkie / Usuń zaznaczenie')
 
 
 @dataclass(frozen=True)
@@ -131,7 +134,7 @@ def find_wizard(executable):
 
 
 def wait_for_wizard(executable, *, minimum_step):
-    deadline = monotonic() + 6
+    deadline = monotonic() + 15
     while monotonic() < deadline:
         if (candidate := find_wizard(executable)) and candidate[2] >= minimum_step:
             return candidate
@@ -139,7 +142,7 @@ def wait_for_wizard(executable, *, minimum_step):
     return None
 
 
-def click_accessible(window, control, *, child=None):
+def click_accessible(window, control, *, child=None, button='left'):
     """Click the current screen position of a verified control in the Płatnik process."""
     import win32gui
     import win32process
@@ -161,7 +164,7 @@ def click_accessible(window, control, *, child=None):
         hit = UIAElementInfo.from_point(point.x, point.y)
         if control.element_info not in (hit, hit.parent):
             raise ReadError('ScreenUnavailable', detail='Wybierz polecenie z menu Płatnika i spróbuj ponownie.')
-    click(coords=(point.x, point.y))
+    click(coords=(point.x, point.y), button=button)
 
 
 def open_group_wizard(config, mode):
@@ -180,31 +183,41 @@ def open_group_wizard(config, mode):
             opened = False
         except Exception:
             opened = False
+        if not opened and mode == 'receipt':
+            opened = open_drawn_receipt_menu(window, command)
         if not opened:
             with suppress(Exception):
                 window.set_focus()
+            if mode == 'receipt':
+                raise ReadError('ScreenUnavailable', detail='Nie udało się włączyć polecenia „Pobierz za wielu płatników”. '
+                                'Sprawdź aktywny kontekst płatnika i komunikaty Płatnika.') from None
             raise ReadError('ScreenUnavailable', detail=(
                 f'Otwórz w Płatniku Narzędzia → {command}, potem kliknij ponownie przycisk w Biuro.'
             )) from None
 
 
-def open_accessible_menu(window, command):
-    def matching_items(root, caption):
-        return [item for item in accessible_window(root).descendants(control_type='MenuItem')
-                if menu_label(item.window_text()) == menu_label(caption) and item.is_visible() and item.is_enabled()]
+def matching_controls(root, control_type, captions):
+    wanted = {menu_label(text) for text in captions}
+    return [item for item in accessible_window(root).descendants(control_type=control_type)
+            if menu_label(item.window_text()) in wanted and item.is_visible() and item.is_enabled()]
 
-    headings = matching_items(window, 'Narzędzia')
+
+def menu_popups(pid):
+    return [entry for entry in desktop_windows()
+            if entry.process_id() == pid and entry.element_info.class_name in POPUP_CLASSES]
+
+
+def open_accessible_menu(window, command):
+    headings = matching_controls(window, 'MenuItem', ('Narzędzia',))
     if len(headings) != 1:
         return False
     click_accessible(window, headings[0])
     deadline = monotonic() + 2
     while monotonic() < deadline:
-        roots = [window] + [entry for entry in desktop_windows()
-                             if entry.process_id() == window.process_id()
-                             and entry.element_info.class_name in ('TdxBarSubMenuControl', '#32768')]
+        roots = [window, *menu_popups(window.process_id())]
         items = []
         for root in roots:
-            for item in matching_items(root, command):
+            for item in matching_controls(root, 'MenuItem', (command,)):
                 if not any(existing.element_info == item.element_info for existing in items):
                     items.append(item)
         if len(items) == 1:
@@ -214,7 +227,130 @@ def open_accessible_menu(window, command):
     return False
 
 
-def start(mode):
+def open_drawn_receipt_menu(window, command):
+    from app.integrations.platnik.gui_menu_text import click_caption
+
+    pid = window.process_id()
+    if (popups := menu_popups(pid)) and click_caption(pid, popups, (command,)):
+        return True
+    window.set_focus()
+    toolbars = window.descendants(class_name='TdxBarControl')
+    if not click_caption(pid, toolbars, ('Narzędzia',), entire_line=False):
+        return False
+    deadline = monotonic() + 2
+    while monotonic() < deadline:
+        if popups := menu_popups(pid):
+            return click_caption(pid, popups, (command,))
+        sleep(0.15)
+    return False
+
+
+def _receipt_picker(window):
+    if window.is_enabled():
+        picker = dialog_button(window, 'Wybierz zestawy', 'a_wybierz_zestaw')
+        if picker is None:
+            raise ReadError('ScreenUnavailable', detail='Nie ma aktywnego przycisku „Wybierz zestawy” w kreatorze potwierdzeń.')
+        press_button(window, picker)
+    deadline = monotonic() + 45
+    while monotonic() < deadline:
+        if not window.is_enabled():
+            matches = [entry for entry in desktop_windows()
+                       if entry.process_id() == window.process_id() and entry.is_enabled()
+                       and menu_label(entry.window_text()) == 'lista zestawów']
+            if len(matches) == 1:
+                return matches[0]
+        sleep(0.2)
+    raise ReadError('ScreenUnavailable', detail='Kreator potwierdzeń nie otworzył okna „Lista zestawów”.')
+
+
+def _select_all_from_grid(picker):
+    import win32gui
+    from app.integrations.platnik.gui_menu_text import click_caption
+
+    grids = [control for classname in ('TdxDBGrid', 'TdxGrid', 'TcxGrid', 'TcxGridSite')
+             for control in picker.descendants(class_name=classname) if control.is_visible() and control.is_enabled()]
+    # Some grids contain a site window. Use the innermost grid that receives input.
+    grids = [grid for grid in grids if not any(win32gui.IsChild(grid.handle, other.handle) for other in grids)]
+    if len(grids) != 1:
+        return False
+    grid, = grids
+    pid = picker.process_id()
+    click_accessible(picker, grid, child=grid.handle, button='right')
+    deadline = monotonic() + 2
+    while monotonic() < deadline:
+        if popups := menu_popups(pid):
+            items = []
+            for popup in popups:
+                with suppress(Exception):
+                    items.extend(matching_controls(popup, 'MenuItem', SELECT_ALL))
+            if len(items) == 1:
+                with suppress(ReadError):
+                    click_accessible(picker, items[0])
+                    return True
+            return click_caption(pid, popups, SELECT_ALL)
+        sleep(0.15)
+    return False
+
+
+def _standard_receipt_list(picker):
+    lists = [control for control in picker.descendants(class_name='SysListView32')
+             if control.is_visible() and control.is_enabled()]
+    return lists[0] if len(lists) == 1 else None
+
+
+def _select_all_list_items(control):
+    from pywinauto.win32defines import LVM_GETEXTENDEDLISTVIEWSTYLE, LVS_EX_CHECKBOXES, LVS_SINGLESEL
+
+    count = control.item_count()
+    checks = control.send_message(LVM_GETEXTENDEDLISTVIEWSTYLE) & LVS_EX_CHECKBOXES
+    if checks:
+        for index in range(count):
+            item = control.get_item(index)
+            if not item.is_checked():
+                item.check()
+        return all(control.get_item(index).is_checked() for index in range(count))
+    if count > 1 and control.style() & LVS_SINGLESEL:
+        return False
+    for index in range(count):
+        control.get_item(index).select()
+    return control.get_selected_count() == count
+
+
+def select_all_receipt_sets(wizard_window):
+    picker = _receipt_picker(wizard_window)
+    picker.set_focus()
+    standard_list = _standard_receipt_list(picker)
+    if standard_list is not None and standard_list.item_count() == 0:
+        for window in (picker, wizard_window):
+            cancel = dialog_button(window, 'Anuluj')
+            if cancel is None:
+                break
+            press_button(window, cancel)
+        return False
+    if button := dialog_button(picker, *SELECT_ALL):
+        press_button(picker, button)
+    elif len(checks := matching_controls(picker, 'CheckBox', SELECT_ALL_CHECKS)) == 1:
+        check, = checks
+        if check.get_toggle_state() != 1:
+            click_accessible(picker, check, child=check.handle or None)
+        if check.get_toggle_state() != 1:
+            raise ReadError('ScreenUnavailable', detail='Płatnik nie zaznaczył wszystkich zestawów do pobrania.')
+    elif not (_select_all_list_items(standard_list) if standard_list is not None else _select_all_from_grid(picker)):
+        raise ReadError('ScreenUnavailable', detail='Na liście zestawów nie znaleziono dostępnego polecenia „Zaznacz wszystkie”.')
+    if (confirm := dialog_button(picker, 'OK')) is None:
+        raise ReadError('ScreenUnavailable', detail='Płatnik nie udostępnił przycisku „OK” po zaznaczeniu zestawów.')
+    press_button(picker, confirm)
+    deadline = monotonic() + 15
+    while monotonic() < deadline:
+        if wizard_window.is_enabled() and dialog_button(wizard_window, *NEXT):
+            return True
+        sleep(0.2)
+    raise ReadError('ScreenUnavailable', detail='Płatnik nie przyjął listy zestawów do pobrania.')
+
+
+def start(mode, *, all_sets=False):
+    if all_sets and mode != 'receipt':
+        raise ValueError('Wybór wszystkich zestawów jest dostępny przy pobieraniu potwierdzeń.')
     config = filing_config()
     executable = config['executable']
     candidate = find_wizard(executable)
@@ -227,9 +363,13 @@ def start(mode):
     window, wizard, step = candidate
     if wizard.mode != mode:
         raise ValueError('W Płatniku jest otwarty kreator innej operacji. Wybierz odpowiadający mu przycisk w Biuro.')
+    if all_sets and wizard.first != 2:
+        raise ValueError('Pobieranie wszystkich potwierdzeń wymaga kreatora grupowego. Zamknij kreator pojedynczego zestawu.')
     if wizard.first == 2 and step == 1:
         button = dialog_button(window, *NEXT) if window.is_enabled() else None
         if button is None:
+            if all_sets:
+                raise ReadError('ScreenUnavailable', detail='Płatnik zablokował krok powitalny kreatora grupowego pobierania.')
             raise ReadError('ScreenUnavailable', detail='W Płatniku kliknij „Dalej” w ekranie powitalnym i ponów w Biuro.')
         press_button(window, button)
         candidate = wait_for_wizard(executable, minimum_step=2)
@@ -237,6 +377,12 @@ def start(mode):
             raise ReadError('ScreenUnavailable', detail='Sprawdź ekran wyboru zestawów w Płatniku i ponów w Biuro.')
         window, wizard, step = candidate
         opened = True
+    if all_sets:
+        if step != wizard.first:
+            raise ValueError('Płatnik ma już rozpoczęte pobieranie. Zamknij ten kreator przed nowym pobraniem dla wszystkich firm.')
+        if not select_all_receipt_sets(window):
+            return None, 'Płatnik nie ma zestawów do pobrania potwierdzeń.'
+        return FilingSession(executable, window.process_id(), window.handle, wizard, step, bulk_receipts=True), None
     if step != wizard.first:
         raise ValueError('W Płatniku wybierz zestawy w odpowiednim kreatorze. Zatrzymaj się, gdy przycisk „Dalej” jest aktywny.')
     ready = window.is_enabled() and dialog_button(window, *NEXT)
@@ -306,6 +452,7 @@ class FilingSession:
     step: int
     invoked: set = field(default_factory=set)
     pin_steps: set = field(default_factory=set)
+    bulk_receipts: bool = False
 
     def _action(self, window, key, *captions):
         if key not in self.invoked and (button := dialog_button(window, *captions)):

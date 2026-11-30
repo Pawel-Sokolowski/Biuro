@@ -650,18 +650,20 @@ class AccountingPage(QWidget):
 
     def _open_platnik_filing(self):
         from app.accounting.platnik_filing_ui import PlatnikFilingDialog
+        from app.db.dao_companies import list_companies
         from app.remote.state import client
-        from app.security.authorization import assigned_company_ids
         from app.services.checking_refresh import run_now
 
         company_ids = self.selected_company_ids() or None
         connection = client()
         sql_supported = connection is None or 'checking_run_now' in connection.server_features
 
-        def sync_results():
+        def sync_results(*, all_companies=False):
             if not sql_supported:
                 raise ValueError('Zaktualizuj usługę Biuro na serwerze i zaloguj się ponownie, aby pobrać wyniki SQL.')
-            ids = company_ids or sorted(assigned_company_ids(self.actor_id))
+            ids = company_ids if company_ids and not all_companies else [
+                company['id'] for company in list_companies(self.actor_id)
+            ]
             if not ids:
                 raise ValueError('Brak dostępnych firm do pobrania wyników SQL.')
             month = datetime.now(ZoneInfo('Europe/Warsaw')).strftime('%Y-%m')

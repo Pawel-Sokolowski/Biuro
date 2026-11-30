@@ -80,9 +80,15 @@ def run():
             raise RuntimeError('Missing bundled dependencies')
         if os.name == 'nt':
             from winrt.windows.ui.notifications import ToastNotificationManager
+            from app.integrations.platnik.gui_menu_text import menu_ocr
+
             if not ToastNotificationManager:
                 raise RuntimeError('WinRT import failed')
             result['checks'].append('winrt')
+            with menu_ocr() as engine:
+                if engine.GetInitLanguagesAsString() != 'pol':
+                    raise RuntimeError('Płatnik menu OCR language model failed to load')
+            result['checks'].append('platnik_menu_ocr')
         result['ok'] = True
         return 0
     except Exception:

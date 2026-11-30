@@ -15,7 +15,7 @@ class AlembicDeploymentTests(unittest.TestCase):
         from alembic.config import Config
         from app.config import get_schema
         from app.db.dao_companies import save_company
-        from app.db.dao_invoices import create_manual_invoice, get_invoice_by_id
+        from app.db.dao_invoices import create_manual_invoice, get_invoice_by_id, get_invoice_positions, update_invoice_draft
         from app.db.dao_kontrahenci import save_kontrahent
         from app.db.schema import schema_is_current, upgrade_database
         from tests.base import create_test_schema, drop_test_schema
@@ -30,6 +30,13 @@ class AlembicDeploymentTests(unittest.TestCase):
                 # Fresh bootstraps already have this column. Installed databases may not.
                 conn.execute('ALTER TABLE faktury DROP COLUMN IF EXISTS opis_dodatkowy')
             self.assertFalse(schema_is_current())
+            legacy_buyer = save_kontrahent({'typ': 'osoba_fizyczna', 'nazwa': 'Kontrahent szkicu'})
+            position = {'nazwa': 'Usługa', 'ilosc': 1, 'cena_netto': 10, 'vat': 23}
+            dates = ('2026-11-27', '2026-11-27', '2026-12-04')
+            legacy_draft = create_manual_invoice('kontrahent', legacy_buyer, [position], *dates)
+            update_invoice_draft(legacy_draft, [position, {**position, 'nazwa': 'Nowa pozycja'}],
+                                 data_wystawienia=dates[0], data_sprzedazy=dates[1], termin_platnosci=dates[2])
+            self.assertEqual([item['nazwa'] for item in get_invoice_positions(legacy_draft)], ['Usługa', 'Nowa pozycja'])
             upgrade_database()
             self.assertTrue(schema_is_current())
             buyers = [

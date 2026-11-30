@@ -599,12 +599,13 @@ def create_manual_invoice(
         columns = ["firma_id", "kontrahent_id", "reczna", "miesiac", "kwota_netto", "kwota_brutto",
                    "data_wystawienia", "data_sprzedazy", "termin_platnosci", "pozycje_json", "status", "rodzaj"]
         columns.append("podstawa_zwolnienia")
-        columns.append("opis_dodatkowy")
-        columns.extend(buyer_data)
         values = [firma_id, kontrahent_id, 1, miesiac, netto, brutto, data_wystawienia,
                   data_sprzedazy, termin_platnosci, json.dumps(normalized, ensure_ascii=False), "robocza", rodzaj]
         values.append(podstawa_zwolnienia.strip())
-        values.append((opis_dodatkowy or "").strip() or None)
+        if description := (opis_dodatkowy or "").strip():
+            columns.append("opis_dodatkowy")
+            values.append(description)
+        columns.extend(buyer_data)
         values.extend(buyer_data.values())
         marks = ", ".join("%s" for _ in columns)
         cur = conn.execute(f"INSERT INTO faktury ({', '.join(columns)}) VALUES ({marks}) RETURNING id", values)
@@ -1188,12 +1189,17 @@ def update_invoice_draft(
         if locked['revision'] != expected_revision:
             raise InvoiceConflictError('Faktura została zmieniona przez innego pracownika. Twoje zmiany pozostają w edytorze. Porównaj je z aktualną fakturą przed ponownym zapisem.')
         invoice = dict(locked)
+        description = (opis_dodatkowy if opis_dodatkowy is not None else invoice.get("opis_dodatkowy") or "").strip() or None
+        write_description = "opis_dodatkowy" in invoice
+        if description and not write_description:
+            raise ValueError("Baza Biuro wymaga migracji, aby zapisać dodatkowy opis faktury.")
+        description_sql = "opis_dodatkowy = %s," if write_description else ""
         updated = conn.execute(
-            """
+            f"""
             UPDATE faktury
             SET pozycje_json = %s, kwota_netto = %s, kwota_brutto = %s, numer = %s,
                 data_wystawienia = %s, data_sprzedazy = %s, termin_platnosci = %s,
-                przyczyna_korekty = %s, podstawa_zwolnienia = %s, opis_dodatkowy = %s,
+                przyczyna_korekty = %s, podstawa_zwolnienia = %s, {description_sql}
                 updated_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS')
             WHERE id = %s AND COALESCE(eksportowana, 0) = 0 RETURNING id
             """,
@@ -1202,7 +1208,7 @@ def update_invoice_draft(
                 data_wystawienia, data_sprzedazy, termin_platnosci,
                 przyczyna_korekty if invoice.get("rodzaj") == "korekta" else invoice.get("przyczyna_korekty"),
                 podstawa_zwolnienia if podstawa_zwolnienia is not None else invoice.get("podstawa_zwolnienia"),
-                (opis_dodatkowy if opis_dodatkowy is not None else invoice.get("opis_dodatkowy") or "").strip() or None,
+                *((description,) if write_description else ()),
                 invoice_id,
             ),
         )

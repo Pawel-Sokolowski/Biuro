@@ -3,7 +3,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QTableWidget, QTableWidgetItem,
     QPushButton, QHeaderView, QMessageBox, QHBoxLayout, QDialog,
     QVBoxLayout as QVBoxLayoutDialog, QFileDialog, QListWidget,
-    QListWidgetItem, QLineEdit, QFormLayout, QProgressDialog
+    QListWidgetItem, QLineEdit, QFormLayout, QProgressDialog, QComboBox, QDialogButtonBox
 )
 from PyQt6.QtGui import QFont
 from PyQt6.QtCore import QThread, pyqtSignal, Qt
@@ -12,6 +12,7 @@ from app.admin.global_settings_logic import GlobalSettingsLogic
 from app.companies.company_form import CompanyForm
 from app.companies.company_names import company_display_name
 from app.security.authorization import is_administrator
+from app.utils.background import TaskRunner
 from app.utils.saldeo_contractors_import import import_saldeo_contractors
 from app.companies.registry_enrichment import enrich_all_companies
 from app.utils.importers import (
@@ -79,10 +80,14 @@ class RegistryEnrichmentWorker(QThread):
 # COMPANIES SETTINGS — PANEL ADMINA
 # ============================================================
 class CompaniesSettings(QWidget):
+    _saldeo_email_progress = pyqtSignal(int, int)
+
     def __init__(self, parent=None, pracownik_id=None):
         super().__init__(parent)
         self.logic = GlobalSettingsLogic()
         self.pracownik_id = pracownik_id
+        self._saldeo_email_jobs = TaskRunner(self)
+        self._saldeo_email_progress.connect(self._update_saldeo_email_progress)
 
         layout = QVBoxLayout(self)
 
@@ -138,6 +143,8 @@ class CompaniesSettings(QWidget):
             btn_saldeo_rescan.setToolTip("Jednorazowo przegląda maile z rozliczeniami i uzupełnia „Wysłane wyniki”")
             btn_saldeo_rescan.clicked.connect(self._rescan_saldeo_emails)
             btn_row.addWidget(btn_saldeo_rescan)
+            self._saldeo_email_button = QPushButton("Uzupełnij e-maile z Saldeo")
+            self._saldeo_email_button.clicked.connect(self._preview_saldeo_client_emails)
         btn_roles = QPushButton("Importuj przypisania księgowych/kadrowych")
         btn_roles.clicked.connect(self._import_role_assignments)
         btn_row.addWidget(btn_roles)
@@ -148,6 +155,8 @@ class CompaniesSettings(QWidget):
 
         btn_row.addStretch()
         layout.addLayout(btn_row)
+        if hasattr(self, "_saldeo_email_button"):
+            layout.addWidget(self._saldeo_email_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         # Osobna akcja dla istniejących klientów, nie jest importem Excel.
         registry_row = QHBoxLayout()
@@ -411,6 +420,81 @@ class CompaniesSettings(QWidget):
             summary += "\n\nOstrzeżenia:\n" + "\n".join(result["warnings"][:15])
         QMessageBox.information(self, "Import Saldeo", summary)
         self._refresh()
+
+    def _preview_saldeo_client_emails(self):
+        from app.utils.saldeo_client_emails import preview_client_emails
+
+        self._saldeo_email_button.setEnabled(False)
+        self._saldeo_email_button.setText("Odczytywanie wiadomości Saldeo…")
+        actor_id = self.pracownik_id
+        self._saldeo_email_jobs.submit(lambda: preview_client_emails(actor_id, on_progress=self._saldeo_email_progress.emit),
+                                       self._show_saldeo_client_emails, self._saldeo_email_error)
+
+    def _update_saldeo_email_progress(self, current, total):
+        self._saldeo_email_button.setText(f"Odczytywanie wiadomości Saldeo… {current}/{total}")
+
+    def _reset_saldeo_email_button(self):
+        self._saldeo_email_button.setText("Uzupełnij e-maile z Saldeo")
+        self._saldeo_email_button.setEnabled(True)
+
+    def _saldeo_email_error(self, error):
+        self._reset_saldeo_email_button()
+        QMessageBox.warning(self, "Adresy z Saldeo", str(error))
+
+    def _show_saldeo_client_emails(self, result):
+        from app.utils.saldeo_client_emails import apply_client_emails
+
+        self._reset_saldeo_email_button()
+        rows = result["rows"]
+        unreadable = result["unreadable"]
+        note = f" Wiadomości bez dostępnych nagłówków: {unreadable}." if unreadable else ""
+        if not rows:
+            QMessageBox.information(self, "Adresy z Saldeo", "Brak adresów do uzupełnienia." + note)
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Uzupełnij e-maile z Saldeo")
+        dialog.resize(700, 460)
+        layout = QVBoxLayout(dialog)
+        label = QLabel("Zapis uzupełnia puste adresy kontaktowe. Faktury użyją ich, jeśli firma "
+                       "nie ma osobnego adresu do faktur." + note)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+        table = QTableWidget(len(rows), 2)
+        table.setHorizontalHeaderLabels(["Firma", "Adres kontaktowy"])
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(table)
+        address_boxes = []
+        for index, row in enumerate(rows):
+            table.setItem(index, 0, QTableWidgetItem(row["name"]))
+            box = QComboBox()
+            box.addItem("Pomiń", None)
+            for address in row["addresses"]:
+                box.addItem(address, address)
+            if len(row["addresses"]) == 1:
+                box.setCurrentIndex(1)
+            table.setCellWidget(index, 1, box)
+            address_boxes.append(box)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        selections = [
+            {"company_id": row["company_id"], "saldeo_name": row["saldeo_name"], "address": box.currentData()}
+            for row, box in zip(rows, address_boxes) if box.currentData()
+        ]
+        if selections:
+            self._saldeo_email_button.setEnabled(False)
+            actor_id = self.pracownik_id
+            self._saldeo_email_jobs.submit(lambda: apply_client_emails(selections, actor_id),
+                                           self._saldeo_emails_saved, self._saldeo_email_error)
+
+    def _saldeo_emails_saved(self, updated):
+        self._reset_saldeo_email_button()
+        self._refresh()
+        QMessageBox.information(self, "Adresy z Saldeo", f"Uzupełniono adresy firm: {updated}.")
 
     def _rescan_saldeo_emails(self):
         from app.utils.saldeo_status import rescan_saldeo_emails

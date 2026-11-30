@@ -1,4 +1,5 @@
 from datetime import date
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from PyQt6.QtWidgets import QApplication
@@ -165,6 +166,24 @@ class CheckingIntegrationTests(DbTestCase):
         self.assertEqual(page.table.rowCount(), 1)
         self.assertEqual(page.table.item(0, 0).text(), 'B')
         page.close()
+
+    def test_platnik_actions_are_available_from_the_default_payroll_report(self):
+        from app.accounting.accounting_ui import AccountingPage
+
+        older_server = SimpleNamespace(server_features=())
+        with patch('app.accounting.accounting_ui.sys', SimpleNamespace(platform='win32')), \
+             patch('app.remote.state.client', return_value=older_server), \
+             patch('app.accounting.platnik_filing_ui.PlatnikFilingDialog') as dialog:
+            page = AccountingPage(self.admin, department='payroll')
+            self.addCleanup(page.close)
+            self.assertEqual(page.report_selectors['payroll'].currentData(), 'documents')
+            self.assertTrue(page.platnik_gui_button.isVisibleTo(page))
+            self.assertTrue(page.platnik_filing_button.isVisibleTo(page))
+            self.assertEqual(page.rows, [])
+            page.platnik_gui_button.click()
+            self.assertIn('aktualizacji usługi Biuro', page.platnik_gui_note.text())
+            page.platnik_filing_button.click()
+            dialog.return_value.exec.assert_called_once()
 
     def test_checking_disambiguates_only_civil_companies_with_duplicate_short_names(self):
         from PyQt6.QtCore import Qt

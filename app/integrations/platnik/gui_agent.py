@@ -327,6 +327,13 @@ def _serve_read_job(path):
         print(json.dumps(outcome, ensure_ascii=True), file=destination, flush=True)
 
 
+def _console_message(message):
+    stream = sys.stdout
+    if stream is not None:
+        encoding = stream.encoding or 'utf-8'
+        print(message.encode(encoding, errors='replace').decode(encoding), file=stream)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', nargs='?',
@@ -342,7 +349,7 @@ def main(argv=None):
         raise SystemExit('Agent Płatnika wymaga Windows.')
     if args.mode in (None, 'run'):
         # Old startup tasks passed no mode or the old continuous mode.
-        print('Uruchom zakończenie dnia w Biuro → Kadry → Sprawdzanie z komputera kadr.')
+        _console_message('Otwórz Biuro → Kadry → Sprawdzanie na komputerze kadr i uruchom agenta Płatnika.')
         return
     path = (args.config or default_profile()).resolve()
     if args.mode == 'read-job':
@@ -364,15 +371,15 @@ def main(argv=None):
         if args.mode == 'describe':
             print(json.dumps(describe(main_window(config)), ensure_ascii=True, indent=2))
         elif args.mode == 'capture-walkthrough':
-            output, count = capture_wizard_walkthrough(config, args.output)
-            print(f'Zapisano {count} stanów kreatora do: {output}')
+            output, count = capture_wizard_walkthrough(config, args.output, report=_console_message)
+            _console_message(f'Zapisano {count} stanów kreatora do: {output}')
         elif args.mode == 'probe':
             import pywinauto  # noqa: F401  Loaded on the agent VM to check the Windows runtime.
             check_queue_access(config)
-            print('Połączenie z kolejką działa. Pulpit: ' + ('aktywny.' if interactive_desktop() else 'niedostępny.'))
+            _console_message('Połączenie z kolejką działa. Pulpit: ' + ('aktywny.' if interactive_desktop() else 'niedostępny.'))
         else:
             result = run_pending(path, once=args.mode == 'once')
-            print(f"Zakończono: {result['completed']}. Błędy: {result['failed']}.")
+            _console_message(f"Zakończono: {result['completed']}. Błędy: {result['failed']}.")
             if result['interrupted']:
                 raise ReadError(result['interrupted'])
     except ReadError as exc:

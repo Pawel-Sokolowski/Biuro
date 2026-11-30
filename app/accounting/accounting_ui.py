@@ -6,7 +6,7 @@ from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QLineEdit, QComboBox, QTabWidget,
-    QAbstractItemView, QCheckBox, QMessageBox, QStackedWidget)
+    QAbstractItemView, QCheckBox, QStackedWidget)
 from app.monthly_view.month_picker import MonthPicker
 from app.integrations.enova.accounting import (list_accounting, decoded, documents,
                                                 declaration_entries, declarations, simple_accounting,
@@ -18,6 +18,7 @@ from app.companies.company_names import company_display_name, short_company_disp
 from app.integrations.enova.document_counts import normalize_nip
 from app.utils.background import CommandRunner, TaskRunner
 from app.utils.table_sorting import SortableItem, apply_header_sort
+from app.widgets.flow_layout import FlowLayout
 from app.integrations.platnik.gui_evidence import display_check
 from app.accounting.insights import comparison, declaration_issue, hr_status, needs_attention, previous_active_types, HR_LABELS
 from app.preferences.state_colors import paint as paint_state
@@ -189,6 +190,8 @@ class AccountingPage(QWidget):
             report_bar.addWidget(report_selector)
             report_bar.addStretch()
             section_layout.addLayout(report_bar)
+            if department == 'payroll':
+                self._add_platnik_actions(section_layout)
             stack = QStackedWidget()
             section_layout.addWidget(stack)
             self.report_selectors[department] = report_selector
@@ -228,21 +231,12 @@ class AccountingPage(QWidget):
                 self.contribution_scope.addItem('Właściciel lub wspólnik', 'owner')
                 self.contribution_scope.currentIndexChanged.connect(self.filter_rows)
                 filters.addWidget(self.contribution_scope)
-                self.platnik_gui_button = QPushButton('Płatnik — koniec dnia…')
-                self.platnik_gui_button.setToolTip(
-                    'Uruchom z komputera kadr po zakończeniu pracy w Płatniku.')
-                self.platnik_gui_button.clicked.connect(self._start_platnik_day)
-                filters.addWidget(self.platnik_gui_button)
                 filters.addStretch()
                 panel_layout.addLayout(filters)
                 note = QLabel('Kwoty w PLN z deklaracji Płatnika. „—” oznacza brak kwoty w odczycie lub na formularzu. '
                               'Aby uzupełnić starsze miesiące, pobierz formularze ZUS ponownie.')
                 note.setWordWrap(True)
                 panel_layout.addWidget(note)
-                self.platnik_gui_note = QLabel()
-                self.platnik_gui_note.setTextFormat(Qt.TextFormat.PlainText)
-                self.platnik_gui_note.setWordWrap(True)
-                panel_layout.addWidget(self.platnik_gui_note)
                 self.contribution_table = self._new_table()
                 panel_layout.addWidget(self.contribution_table)
                 self._add_report(department, 'Składki ZUS (miesięcznie)', 'contributions', panel)
@@ -312,6 +306,29 @@ class AccountingPage(QWidget):
         if selector.findData(key) >= 0:
             return
         selector.addItem(label, key)
+
+    def _add_platnik_actions(self, layout):
+        self.platnik_gui_note = QLabel()
+        self.platnik_gui_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.platnik_gui_note.setWordWrap(True)
+        self.platnik_gui_note.hide()
+
+        if sys.platform == 'win32':
+            actions = FlowLayout()
+            self.platnik_gui_button = QPushButton('Uruchom agenta Płatnika (GUI)')
+            self.platnik_gui_button.setToolTip('Odczytaj rejestr w Płatniku uruchomionym na tym komputerze.')
+            self.platnik_gui_button.clicked.connect(self._run_platnik_gui_read)
+            actions.addWidget(self.platnik_gui_button)
+            self.platnik_filing_button = QPushButton('Wyślij i pobierz UPO…')
+            self.platnik_filing_button.setToolTip('Otwórz obsługę wysyłki, potwierdzeń i PIN-u certyfikatu.')
+            self.platnik_filing_button.clicked.connect(self._open_platnik_filing)
+            actions.addWidget(self.platnik_filing_button)
+            layout.addLayout(actions)
+        layout.addWidget(self.platnik_gui_note)
+
+    def _platnik_status(self, message):
+        self.platnik_gui_note.setText(message)
+        self.platnik_gui_note.setVisible(bool(message))
 
     def _selected_form(self, department):
         key = self.report_selectors[department].currentData() or ''
@@ -612,9 +629,6 @@ class AccountingPage(QWidget):
             return
         from app.services.platnik_gui import read_checks
         month = self.month.monthText()
-        if self.platnik_gui_month != month:
-            self.platnik_gui_note.clear()
-
         def loaded(rows):
             if self.month.monthText() != month or not self.contributions_selected():
                 return
@@ -630,87 +644,84 @@ class AccountingPage(QWidget):
 
         def failed(_error):
             if self.month.monthText() == month and self.contributions_selected():
-                self.platnik_gui_note.setText('Nie udało się pobrać stanu zadań agenta Płatnika.')
+                self._platnik_status('Nie udało się pobrać stanu zadań agenta Płatnika.')
 
         self.platnik_gui_reader.submit(lambda: read_checks(self.actor_id, month), loaded, failed, key=month)
 
-    def _start_platnik_day(self):
+    def _open_platnik_filing(self):
+        from app.accounting.platnik_filing_ui import PlatnikFilingDialog
+        from app.db.dao_companies import list_companies
+        from app.remote.state import client
+        from app.services.checking_refresh import run_now
+
         company_ids = self.selected_company_ids() or None
-        sql_ids = company_ids or [company['id'] for company in self.rows]
-        if not sql_ids:
-            self.platnik_gui_note.setText('Najpierw odśwież listę firm.')
-            return
-        box = QMessageBox(self)
-        box.setWindowTitle('Płatnik — koniec dnia')
-        box.setText('Sprawdź wysyłki i potwierdzenia za bieżący oraz poprzedni miesiąc.')
-        box.setInformativeText(
-            'Wybierz zestawy w Płatniku, aby obsłużyć wysyłkę i potwierdzenia. '
-            'Jeśli potwierdzenia są już zarejestrowane, pobierz ich wyniki przez SQL. '
-            'Odczyt rejestru przez agenta GUI wymaga sprawdzonego profilu na tym komputerze.'
-        )
-        sql = box.addButton('Pobierz wyniki przez SQL', QMessageBox.ButtonRole.AcceptRole)
-        gui = None
-        filing = None
-        if sys.platform == 'win32':
-            filing = box.addButton('Wyślij i pobierz UPO…', QMessageBox.ButtonRole.AcceptRole)
-        if sys.platform == 'win32' and self.platnik_daily_supported:
-            gui = box.addButton('Uruchom agenta GUI', QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(sql)
-        box.exec()
-        choice = box.clickedButton()
-        if choice is sql or (filing is not None and choice is filing):
-            from app.services.checking_refresh import run_now
+        connection = client()
+        sql_supported = connection is None or 'checking_run_now' in connection.server_features
+
+        def sync_results(*, all_companies=False):
+            if not sql_supported:
+                raise ValueError('Zaktualizuj usługę Biuro na serwerze i zaloguj się ponownie, aby pobrać wyniki SQL.')
+            ids = company_ids if company_ids and not all_companies else [
+                company['id'] for company in list_companies(self.actor_id)
+            ]
+            if not ids:
+                raise ValueError('Brak dostępnych firm do pobrania wyników SQL.')
             month = datetime.now(ZoneInfo('Europe/Warsaw')).strftime('%Y-%m')
+            return run_now(self.actor_id, 'platnik_declarations', ids, month)
 
-            def sync_results():
-                return run_now(self.actor_id, 'platnik_declarations', sql_ids, month)
+        dialog = PlatnikFilingDialog(sync_results, self._platnik_day_sql_done, self)
+        dialog.exec()
+        dialog.deleteLater()
 
-            if choice is sql:
-                self._run_platnik_day(sync_results, self._platnik_day_sql_done)
-            else:
-                from app.accounting.platnik_filing_ui import PlatnikFilingDialog
-                dialog = PlatnikFilingDialog(sync_results, self._platnik_day_sql_done, self)
-                dialog.exec()
-                dialog.deleteLater()
-        elif gui is not None and choice is gui:
-            from app.integrations.platnik.gui_agent import diagnose, local_queue_target, run_pending
-            from app.services.platnik_gui import request_daily_checks
-
-            def process():
-                diagnose()
-                target = local_queue_target()
-                queued = request_daily_checks(self.actor_id, company_ids, target)
-                return {**queued, **run_pending(target=target)}
-
-            self._run_platnik_day(process, self._platnik_day_gui_done)
-
-    def _run_platnik_day(self, work, done):
+    def _run_platnik_gui_read(self):
+        if not self.platnik_daily_supported:
+            self._platnik_status('Odczyt rejestru wymaga aktualizacji usługi Biuro na serwerze. Zaktualizuj usługę i zaloguj się ponownie.')
+            return
+        from app.integrations.platnik.gui_agent import diagnose, local_queue_target, run_pending
         from app.integrations.platnik.gui_evidence import ERRORS, ReadError
+        from app.integrations.platnik.gui_filing import automation
+        from app.services.platnik_gui import request_daily_checks
+
+        company_ids = self.selected_company_ids() or None
+
+        def process():
+            with automation():
+                diagnose()
+            target = local_queue_target()
+            queued = request_daily_checks(self.actor_id, company_ids, target)
+            return {**queued, **run_pending(target=target)}
 
         self.platnik_gui_button.setEnabled(False)
-        self.platnik_gui_note.setText('Trwa odczyt z Płatnika…')
+        self.platnik_filing_button.setEnabled(False)
+        self._platnik_status('Trwa odczyt z Płatnika…')
 
         def finished(result):
             self.platnik_gui_button.setEnabled(True)
-            done(result)
+            self.platnik_filing_button.setEnabled(True)
+            self._platnik_day_gui_done(result)
 
         def failed(error):
             self.platnik_gui_button.setEnabled(True)
+            self.platnik_filing_button.setEnabled(True)
             if isinstance(error, ReadError):
                 message = error.detail or ERRORS[error.code]
+            elif isinstance(error, FileNotFoundError):
+                message = 'Zapisz lokalny profil w Ustawieniach → Płatnik — połączenie → Profil agenta.'
             elif isinstance(error, (ValueError, PermissionError)):
                 message = str(error)
             else:
                 message = 'Odczyt nie powiódł się. Sprawdź profil Płatnika i połączenie z bazą.'
-            self.platnik_gui_note.setText(message)
+            self._platnik_status(message)
 
-        self.platnik_gui_writer.submit(work, finished, failed)
+        try:
+            self.platnik_gui_writer.submit(process, finished, failed)
+        except Exception as error:
+            failed(error)
 
     def _platnik_day_sql_done(self, result):
         from app.accounting.refresh_ui import STATES
 
-        self.platnik_gui_note.setText('Płatnik SQL — ' + STATES[result['state']])
+        self._platnik_status('Płatnik SQL — ' + STATES[result['state']])
         self.refresh_controls.loaded(result)
 
     def _platnik_day_gui_done(self, result):
@@ -723,7 +734,7 @@ class AccountingPage(QWidget):
             message += ' ' + ERRORS[result['interrupted']]
         elif result['queued'] > result['completed'] + result['failed']:
             message += ' Część zleceń nadal czeka w kolejce.'
-        self.platnik_gui_note.setText(message)
+        self._platnik_status(message)
         self._read_platnik_gui_checks()
 
     @staticmethod

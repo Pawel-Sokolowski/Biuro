@@ -1,5 +1,5 @@
 from contextlib import nullcontext
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -232,10 +232,14 @@ class AgentProcessTests(TestCase):
     def test_legacy_autostart_modes_leave_the_queue_untouched(self):
         from app.integrations.platnik.gui_agent import main
 
-        with patch('app.integrations.platnik.gui_agent.sys.platform', 'win32'), \
+        with TextIOWrapper(BytesIO(), encoding='cp1252') as console, \
+             patch('app.integrations.platnik.gui_agent.sys.platform', 'win32'), \
+             patch('app.integrations.platnik.gui_agent.sys.stdout', console), \
              patch('app.integrations.platnik.gui_agent.run_pending') as process:
             main([])
             main(['run'])
+            console.flush()
+            self.assertIn(b'Kadry', console.buffer.getvalue())
         process.assert_not_called()
 
     def test_reader_uses_redirected_windows_handles_when_no_console_exists(self):

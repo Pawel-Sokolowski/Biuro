@@ -15,27 +15,34 @@ Składki ZUS (miesięcznie) → kolejka PostgreSQL → agent Windows → Płatni
 
 ### Wysyłka i potwierdzenia
 
-1. Na komputerze kadr zapisz PIN przez **Ustawienia → Płatnik → PIN
-   certyfikatu Płatnika…**. To poświadczenie bieżącego konta Windows.
+1. Na komputerze kadr zapisz PIN przez **Ustawienia → Płatnik — połączenie →
+   PIN certyfikatu Płatnika…**. Możesz też użyć **PIN certyfikatu…** w oknie
+   wysyłki. To poświadczenie bieżącego konta Windows.
    Przy wymianie certyfikatu zapisz PIN nowego certyfikatu lub usuń wpis.
-2. W Biuro wybierz **Kadry → Sprawdzanie → Składki ZUS (miesięcznie) →
-   Płatnik — koniec dnia… → Wyślij i pobierz UPO…**.
-3. W Płatniku otwórz **Narzędzia → Wyślij za wielu płatników**, przejdź do
-   wyboru zestawów i wskaż dokumenty. Po zatwierdzeniu listy, kiedy przycisk
-   **Dalej** jest aktywny, kliknij w Biuro **Wyślij wybrane zestawy do ZUS**.
+2. Na komputerze z Płatnikiem wybierz w Biuro **Kadry → Sprawdzanie →
+   Wyślij i pobierz UPO…**.
+3. W Biuro kliknij **Wyślij wybrane zestawy do ZUS**, aby otworzyć kreator i
+   przejść do wyboru. Gdy Biuro poprosi o ręczne otwarcie menu, wybierz
+   w Płatniku **Narzędzia → Wyślij za wielu płatników** i kliknij ponownie
+   w Biuro. Wskaż dokumenty w Płatniku i zatwierdź listę. Kiedy przycisk
+   **Dalej** stanie się aktywny, kliknij ponownie **Wyślij wybrane zestawy do ZUS**.
    Agent kontynuuje sprawdzanie, podpisanie i przekazanie wskazanych zestawów
    przez kreator Płatnika. Jeśli Płatnik wyświetli komunikat wymagający decyzji,
    obsłuż go w Płatniku i kliknij **Wznów otwarty kreator**. Ponowne żądanie
    PIN-u na tym samym etapie wymaga sprawdzenia przez operatora.
-4. Po wysyłce sprawdź wynik w Płatniku. Otwórz **Narzędzia → Pobierz za wielu
-   płatników**, wybierz wysłane zestawy i zatwierdź listę. W Biuro kliknij
-   **Pobierz i zarejestruj potwierdzenia**. Po zamknięciu kreatora przez agenta
-   Biuro odczyta statusy i UPO przez skonfigurowane połączenie SQL. Jeśli ZUS
-   udostępni potwierdzenie później, uruchom pobieranie potwierdzeń ponownie.
+4. W Płatniku pozostaw aktywny kontekst podmiotu upoważnionego. W Biuro kliknij
+   **Pobierz potwierdzenia wszystkich firm**. Agent steruje kursorem i w kreatorze
+   **Pobierz za wielu płatników** zaznacza wszystkie dostępne zestawy. Pobiera
+   i rejestruje potwierdzenia, a następnie zamyka kreator. Biuro odczytuje
+   przez SQL statusy i UPO dla wszystkich firm dostępnych dla użytkownika.
+   Jeśli ZUS udostępni potwierdzenie później, można ponowić pobieranie.
 
 Wysyłka dotyczy zestawów zaznaczonych w Płatniku. Zaznaczenie firm w Biuro
-określa zakres odczytu SQL. Do obsługi kreatorów wystarcza działające okno
-Płatnika. Profil tabeli jest potrzebny w osobnym trybie odczytu rejestru.
+określa zakres odczytu uruchomionego przyciskiem **Pobierz wyniki do Biuro
+przez SQL**. Agent potrzebuje aktywnego pulpitu Windows. Jeżeli menu Płatnika
+jest rysowane przez aplikację, agent rozpoznaje etykiety lokalnie za pomocą
+modelu języka polskiego dołączonego do Biuro. Profil tabeli jest potrzebny
+w osobnym trybie odczytu rejestru.
 [Instrukcja ZUS, rozdziały 5.6.14.1 i 5.6.14.2](https://pobierz.zus.pl/dystrybucja/a1_10_02_002/dokumentacja/Dok_Uzytk_A1_10.02.002_wersja_7.8.pdf)
 
 ### Odczyt po wysyłce
@@ -45,15 +52,17 @@ Płatnika. Profil tabeli jest potrzebny w osobnym trybie odczytu rejestru.
 2. Dla wysłanych zestawów użyj **Narzędzia → Pobierz i rejestruj
    potwierdzenie**. Sprawdź wynik kreatora w Płatniku. Jeśli chcesz powierzyć
    ten krok agentowi, skonfiguruj i przetestuj osobny widok zestawów wysłanych.
-3. W Biuro otwórz **Kadry → Sprawdzanie → Składki ZUS (miesięcznie) →
-   Płatnik — koniec dnia…**. Uruchom raz pod koniec dnia. Odczyt obejmuje
+3. W Biuro otwórz **Kadry → Sprawdzanie → Uruchom agenta Płatnika (GUI)**.
+   Uruchom raz pod koniec dnia. Odczyt obejmuje
    bieżący i poprzedni miesiąc według czasu polskiego oraz zaznaczone firmy.
    Przy braku zaznaczenia obejmuje firmy dostępne w Biuro dla użytkownika.
-4. Po ręcznym zarejestrowaniu potwierdzeń wybierz **Pobierz wyniki przez SQL**.
+4. Po ręcznym zarejestrowaniu potwierdzeń możesz także wybrać **Pobierz
+   formularze ZUS z Płatnika…** w **Sprawdzaniu** albo **Pobierz wyniki do
+   Biuro przez SQL** w oknie wysyłki.
    Biuro odczyta statusy i UPO z bazy Płatnika używając zapisanego połączenia SQL.
-   Przy sprawdzonym profilu wybierz **Uruchom agenta GUI**, aby wykonać
-   lokalny odczyt na odblokowanym pulpicie. Wyniki GUI są w kolumnie
-   **Agent Płatnika**. Odczyt SQL aktualizuje raport deklaracji.
+
+W raporcie **Składki ZUS (miesięcznie)** kolumna **Agent Płatnika** pokazuje
+wyniki odczytu z pulpitu Windows. Odczyt SQL aktualizuje raport deklaracji.
 
 Agent kończy pracę po opróżnieniu kolejki. Ponowne uruchomienie tego samego
 dnia pozwala dokończyć zaległe lub nieudane odczyty. Wyniki GUI już zapisane
@@ -72,7 +81,7 @@ Główny `Biuro-Background-Worker` nadal obsługuje zadania serwerowe.
    schematu nadaje dostęp do dwóch funkcji kolejki. Login agenta powinien mieć
    możliwość połączenia z bazą oraz uprawnienia z poniższego skryptu.
 3. Na komputerze kadr administrator Biuro może wpisać adres, port, bazę
-   i dedykowany login PostgreSQL w **Ustawienia → Płatnik**. Dane muszą
+   i dedykowany login PostgreSQL w **Ustawienia → Płatnik — połączenie**. Dane muszą
    wskazywać tę samą bazę, z której korzysta zalogowane Biuro.
    Na koncie Windows agenta użyj usługi libpq
    `biuro_platnik_agent` w `%APPDATA%\postgresql\.pg_service.conf`.
@@ -135,7 +144,7 @@ spełnia profilu, agent zwraca błąd zamiast przypisywać status.
 
 ## Pobieranie potwierdzeń z ZUS
 
-Aby agent pobierał potwierdzenia podczas **Płatnik — koniec dnia…**,
+Aby agent pobierał potwierdzenia podczas **Uruchom agenta Płatnika (GUI)**,
 dodaj do lokalnego profilu sekcję `confirmation_download`.
 Profil bez tej sekcji działa w trybie odczytu. Sekcja opisuje tabelę
 **Zestawy wysłane**. Numer zestawu musi odpowiadać numerowi w tytule okna
@@ -178,7 +187,7 @@ przechwytywanie przez Ctrl+C. Plik zawiera metadane kontrolek i wzorce UIA.
 
 ## Test profilu i instalacji
 
-Na komputerze kadr wybierz w **Ustawienia → Płatnik** przycisk
+Na komputerze kadr wybierz w **Ustawienia → Płatnik — połączenie** przycisk
 **Test agenta GUI krok po kroku (bez importu)**. Sprawdza profil, dostęp do
 kolejki PostgreSQL, aktywny pulpit, okno Płatnika i widoki. Do sprawdzenia
 dostępu do komórek użyj też **Sprawdź odczyt tabeli** przy otwartym rejestrze.

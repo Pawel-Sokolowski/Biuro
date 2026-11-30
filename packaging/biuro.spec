@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_delvewheel_libs_directory
 
 # Hidden imports alone only produce warnings when a dependency is missing.
 # Stop the build instead of producing an executable without the bank parser.
@@ -71,6 +72,10 @@ binaries = []
 if sys.platform == "win32":
     import os
     import PyQt6
+    import tesserocr
+
+    datas, binaries = collect_delvewheel_libs_directory("tesserocr", datas=datas, binaries=binaries)
+    datas += copy_metadata("tesserocr")
     qt_bin = Path(PyQt6.__file__).resolve().parent / "Qt6" / "bin"
     system32 = Path(os.environ["SystemRoot"]) / "System32"
     for dll in ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",

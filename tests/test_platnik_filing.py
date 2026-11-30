@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
-from app.integrations.platnik import gui_filing as filing, gui_pin
+from app.integrations.platnik import gui_filing as filing, gui_menu_text, gui_pin
 
 
 GROUP_SEND = 'Kreator grupowego wysyłania zestawów do ZUS'
@@ -22,6 +22,77 @@ def window(title='', *, classname='TfKreatorWysylki', handle=1, enabled=True):
 
 
 class FilingTests(TestCase):
+    def test_bulk_receipt_selects_all_even_if_the_wizard_already_has_a_selection(self):
+        selection = window(f'{GROUP_RECEIPT} - krok 2 / 6')
+        with patch.object(filing, 'filing_config', return_value={'executable': EXE}), \
+             patch.object(filing, 'find_wizard', return_value=(selection, *filing.identify(selection))), \
+             patch.object(filing, 'select_all_receipt_sets', return_value=True) as select:
+            session, message = filing.start('receipt', all_sets=True)
+        select.assert_called_once_with(selection)
+        self.assertIsNone(message)
+        self.assertTrue(session.bulk_receipts)
+
+    def test_bulk_receipt_picker_confirms_only_after_the_select_all_button(self):
+        selection = window(f'{GROUP_RECEIPT} - krok 2 / 6')
+        picker = window('Lista zestawów', classname='TfListaZestawow', handle=2)
+        select, ok, ready = Mock(), Mock(), Mock()
+        with patch.object(filing, '_receipt_picker', return_value=picker), \
+             patch.object(filing, '_standard_receipt_list', return_value=None), \
+             patch.object(filing, 'dialog_button', side_effect=[select, ok, ready]), \
+             patch.object(filing, 'press_button') as press:
+            self.assertTrue(filing.select_all_receipt_sets(selection))
+        self.assertEqual(press.call_args_list, [call(picker, select), call(picker, ok)])
+
+    def test_bulk_receipt_never_confirms_an_unverified_partial_selection(self):
+        selection = window(f'{GROUP_RECEIPT} - krok 2 / 6')
+        picker = window('Lista zestawów', classname='TfListaZestawow', handle=2)
+        with patch.object(filing, '_receipt_picker', return_value=picker), \
+             patch.object(filing, '_standard_receipt_list', return_value=None), \
+             patch.object(filing, 'dialog_button', return_value=None), \
+             patch.object(filing, 'matching_controls', return_value=[]), \
+             patch.object(filing, '_select_all_from_grid', return_value=False), \
+             patch.object(filing, 'press_button') as press, self.assertRaises(filing.ReadError):
+            filing.select_all_receipt_sets(selection)
+        press.assert_not_called()
+
+    def test_ocr_matches_the_group_receipt_command_and_rejects_send(self):
+        lines = [
+            [('Wyslij', (5, 2, 20, 8)), ('za', (27, 2, 6, 8)),
+             ('wielu', (36, 2, 10, 8)), ('platnikow', (48, 2, 24, 8))],
+            [('Pobierz', (5, 12, 20, 8)), ('za', (27, 12, 6, 8)),
+             ('wielu', (36, 12, 10, 8)), ('platnikow', (48, 12, 24, 8))],
+        ]
+        self.assertEqual(list(gui_menu_text.caption_points(lines, (filing.GROUP_MENU['receipt'],),
+                                                          entire_line=True)), [(15, 16)])
+
+    def test_first_click_opens_group_wizard_and_set_picker_without_sending(self):
+        welcome = window(f'{GROUP_SEND} - krok 1 / 10')
+        selection = window(f'{GROUP_SEND} - krok 2 / 10')
+        next_button, picker = Mock(), Mock()
+        with patch.object(filing, 'filing_config', return_value={'executable': EXE}), \
+             patch.object(filing, 'find_wizard', return_value=None), \
+             patch.object(filing, 'open_group_wizard') as open_wizard, \
+             patch.object(filing, 'wait_for_wizard', side_effect=[(welcome, *filing.identify(welcome)),
+                                                                 (selection, *filing.identify(selection))]), \
+             patch.object(filing, 'dialog_button', side_effect=[next_button, None, picker]), \
+             patch.object(filing, 'press_button') as press:
+            session, message = filing.start('send')
+        self.assertIsNone(session)
+        self.assertIn('Wybierz zestawy', message)
+        open_wizard.assert_called_once_with({'executable': EXE}, 'send')
+        self.assertEqual(press.call_args_list, [call(welcome, next_button), call(selection, picker)])
+
+    def test_second_click_resumes_the_operator_selected_group(self):
+        selection = window(f'{GROUP_RECEIPT} - krok 2 / 6')
+        with patch.object(filing, 'filing_config', return_value={'executable': EXE}), \
+             patch.object(filing, 'find_wizard', return_value=(selection, *filing.identify(selection))), \
+             patch.object(filing, 'dialog_button', return_value=Mock()), \
+             patch.object(filing, 'open_group_wizard') as open_wizard:
+            session, message = filing.start('receipt')
+        open_wizard.assert_not_called()
+        self.assertIsNone(message)
+        self.assertEqual((session.handle, session.step, session.wizard.mode), (1, 2, 'receipt'))
+
     def test_selected_group_send_advances_once_and_uses_the_confirmed_signing_report(self):
         set_selection = window(f'{GROUP_SEND} - krok 2 / 10')
         signing = window(f'{GROUP_SEND} - krok 8 / 10')

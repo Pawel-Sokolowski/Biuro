@@ -20,6 +20,21 @@ def row(month='2026-11', documents=10, bank=5, nip='1234567890'):
 
 
 class EnovaRulesTests(TestCase):
+    def test_legacy_kh_breakdown_replaces_statement_headers_with_weighted_positions(self):
+        payload = {**row(documents=13, bank=15), 'rodzaje': {'SPU': 10, 'WBEW': 3}}
+        count, = validate_rows([payload], SOURCE, ['2026-11'])
+        self.assertEqual(count.by_type, {'SPU': 10})
+        self.assertEqual(count.report_breakdown, {'SPU': 10, 'WBEW': 5})
+        self.assertEqual(count.total, 15)
+
+    def test_checking_defaults_to_the_transaction_counting_query(self):
+        from app.integrations.enova.checking import checking_source
+        from app.integrations.enova.query_defaults import DOCUMENTS_QUERY
+
+        source = checking_source({'database': SOURCE['database'], 'nip': SOURCE['nip']}, {'id': 1})
+        self.assertEqual(source['accounting_type'], 'KH')
+        self.assertEqual(Path(source['count_query']).name, DOCUMENTS_QUERY)
+
     def test_individual_types_and_legacy_categories_use_the_same_rounding(self):
         payload = {**row(documents=10, bank=3), 'sprzedaz': 4, 'zakup': 0,
                    'rodzaje': {'SPU': 1, 'SPT': 3, 'AMO': 2, 'SPEC': 4},
@@ -152,7 +167,8 @@ class EnovaImportTests(DbTestCase):
 
         page = MonthlySetup(self.company, defer_load=True)
         self.addCleanup(page.close)
-        page.saved = {'_enova_symbols': ['WŁASNY'], 'periods': {'2026-10': {
+        page.saved = {'_enova_symbols': ['WŁASNY'], '_enova_symbol_names': {'WŁASNY': 'Nazwa z bazy firmy'},
+                      'periods': {'2026-10': {
             'vat_period': 'auto', 'forms': {}, 'document_types': ['AMO'], 'document_types_mode': 'symbols',
         }}}
         page.month.setDate(QDate(2026, 11, 1))
@@ -160,6 +176,8 @@ class EnovaImportTests(DbTestCase):
         self.assertTrue({'AMO', 'PKE', 'RKEW', 'WBEW', 'WŁASNY'} <= page.type_checks.keys())
         self.assertTrue(page.type_checks['AMO'].isChecked())
         self.assertFalse(page.type_checks['WŁASNY'].isChecked())
+        self.assertEqual(page.type_checks['WŁASNY'].text(), 'WŁASNY — Nazwa z bazy firmy')
+        self.assertIn('Amortyzacja', page.type_checks['AMO'].text())
         page.type_checks['WŁASNY'].setChecked(True)
         self.assertEqual(page.edits['2026-11']['document_types'], ['AMO', 'WŁASNY'])
 

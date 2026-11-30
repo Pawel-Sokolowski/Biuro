@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from app.db.dao_conn import get_conn
 from app.integrations.enova.counting_rules import load_rules, effective_divisor, validate_divisor
-from app.integrations.enova.document_types import WEIGHTED_SYMBOLS, legacy_group, selection, symbol
+from app.integrations.enova.document_types import WEIGHTED_SYMBOLS, legacy_group, selection, symbol, valid_symbol
 from app.integrations.enova.query_defaults import ADAPTER_REVISION, DOCUMENTS_QUERY, bundled_directory
 from app.utils.months import month_bounds, previous_month
 from app.utils.nip import normalize_nip as normalize_nip
@@ -32,6 +32,7 @@ class MonthlyCount:
     report_types: dict | None = None
     cash_rkew: int = 0
     sales_purchases: tuple[int, int] | None = None
+    type_names: dict | None = None
 
     @property
     def report_breakdown(self):
@@ -143,6 +144,10 @@ def validate_rows(rows, source, months, bank_divisor=3):
             breakdown = {str(k): whole_count(v) for k, v in breakdown.items()}
             if sum(breakdown.values()) != documents:
                 raise ValueError('Podział dokumentów nie odpowiada sumie.')
+            if kind == 'KH':
+                for code in tuple(breakdown):
+                    if symbol(code) == 'WBEW':
+                        documents -= breakdown.pop(code)
         total = calculate_total(kind, documents, bank, bank_divisor, cash_transactions=cash)
         report_types = sales_purchases = None
         if 'sprzedaz' in row or 'zakup' in row:
@@ -153,16 +158,18 @@ def validate_rows(rows, source, months, bank_divisor=3):
             sales_purchases = sales, purchases
             if kind in ('KPIR', 'RYCZALT'):
                 report_types = {'SPU': sales, 'ZR': purchases, 'DW': total - sales - purchases}
-            elif breakdown is not None:
-                report_types = dict(breakdown)
-                # Allocate the rounded contribution without rounding the month twice.
-                bank_count = calculate_total(kind, 0, bank, bank_divisor)
-                bank_and_rkew = calculate_total(kind, 0, bank, bank_divisor, cash_transactions=cash_rkew)
-                report_types.update(WBEW=bank_count, RKVE=total - documents - bank_and_rkew)
-                if cash_rkew:
-                    report_types['RKEW'] = bank_and_rkew - bank_count
+        if kind == 'KH' and breakdown is not None:
+            report_types = dict(breakdown)
+            # Keep a single rounded monthly total across bank and cash positions.
+            bank_count = calculate_total(kind, 0, bank, bank_divisor)
+            bank_and_rkew = calculate_total(kind, 0, bank, bank_divisor, cash_transactions=cash_rkew)
+            report_types['WBEW'] = bank_count
+            if cash or sales_purchases is not None:
+                report_types['RKVE'] = report_types.get('RKVE', 0) + total - documents - bank_and_rkew
+            if cash_rkew:
+                report_types['RKEW'] = report_types.get('RKEW', 0) + bank_and_rkew - bank_count
         found[month] = MonthlyCount(month, documents, bank, total, breakdown, cash, report_types,
-                                    cash_rkew, sales_purchases)
+                                    cash_rkew, sales_purchases, row.get('type_names'))
     if set(found) != set(months):
         missing = ', '.join(month for month in months if month not in found)
         raise ValueError(f"Baza {source.get('database','Enova')}: odczytano {len(found)}/{len(months)} miesięcy. "
@@ -250,6 +257,25 @@ def _bind_company_identity(cursor,source):
     cursor.execute("EXEC sys.sp_set_session_context @key=N'biuro_company_nip', @value=?",expected)
 
 
+def _document_type_names(cursor):
+    cursor.execute("SELECT COL_LENGTH('dbo.DefDokumentow', 'Nazwa')")
+    if cursor.fetchone()[0] is None:
+        return {}
+    cursor.execute('SELECT TOP (10000) Symbol, Nazwa FROM dbo.DefDokumentow '
+                   'WHERE Symbol IS NOT NULL AND Nazwa IS NOT NULL ORDER BY ID DESC')
+    names = {}
+    for code, name in cursor.fetchall():
+        key, label = symbol(str(code)), ' '.join(str(name).split())[:240]
+        if valid_symbol(key) and label and symbol(label) != key:
+            names.setdefault(key, label)
+    return names
+
+
+def store_document_type_names(conn, company_id, counts):
+    if counts and counts[0].type_names:
+        save_snapshot(conn, 'enova_document_types', company_id, '', counts[0].type_names)
+
+
 def fetch_counts(config, source, months, *, result_kind="counts"):
     """SQL Server credentials must be SELECT-only; readonly is also requested from ODBC."""
     from app.integrations.enova.odbc_support import load_odbc, resolve_driver
@@ -308,7 +334,13 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
         if not rows and result_kind=='counts' and bundled:
             raise ValueError(f"Baza {source['database']}: zapytanie nie zwróciło wymaganych miesięcy "
                              'mimo ustalonego powiązania firmy. Nie zapisano zer; sprawdź adapter i okres importu.')
-        return [dict(zip(columns, row)) for row in rows]
+        data = [dict(zip(columns, row)) for row in rows]
+        if data and result_kind == 'counts' and bundled:
+            names = _document_type_names(cursor)
+            if names:
+                for row in data:
+                    row['type_names'] = names
+        return data
     finally:
         import logging
         duration = perf_counter() - connected
@@ -403,6 +435,7 @@ def apply_counts(conn, company, source, counts, *, bank_divisor=3):
         save_snapshot(conn, 'enova_snapshot', company['id'], count.month, snapshot)
         changes.append({'month': count.month, 'before': previous[0] if previous else None,
                         'after': current if protected else count.total, 'manual_preserved': protected, 'documents': count.documents, 'bank_transactions': count.bank_transactions})
+    store_document_type_names(conn, company['id'], counts)
     details = {'company_id': company['id'], 'database': source['database'],
                'accounting_type': source['accounting_type'], 'bank_divisor': bank_divisor, 'changes': changes}
     conn.execute("INSERT INTO import_history(import_type,source_path,updated_count,completed_at,status,details) "

@@ -8,17 +8,26 @@ SYMBOL_MODE = 'symbols'
 
 SYMBOL_LABELS = {
     'SPU': 'Sprzedaż', 'ZR': 'Zakup', 'DW': 'Dokument wewnętrzny',
-    'AMO': 'Amortyzacja', 'DR': 'Dokument rozliczeniowy',
+    'AMO': 'Amortyzacja', 'BOE': 'Bilans otwarcia ewidencji', 'DR': 'Dokument rozliczeniowy',
+    'CIT': 'Rozliczenie podatku dochodowego od osób prawnych',
+    'CIT-8': 'Zeznanie roczne CIT-8', 'CIT-8E': 'Deklaracja ryczałtu od dochodów spółek',
+    'DRA': 'Deklaracja rozliczeniowa ZUS',
     'DWNNC': 'Dokument wewnętrzny – nabycie należny',
     'DWNNZ': 'Dokument wewnętrzny – nabycie naliczony',
     'LPEW': 'Lista płac – ewidencja', 'PKE': 'Polecenie księgowania',
     'RDEW': 'Raport dzienny ewidencji wewnętrznej',
-    'RKEW': 'Raport kasowy', 'RKVE': 'Rozliczenie VAT lub raport kasowy VAT',
+    'RKE': 'Raport kasowy', 'RKEW': 'Raport kasowy ewidencji', 'RKVE': 'Rozliczenie VAT lub raport kasowy VAT',
+    'RMKE': 'Rozliczenia międzyokresowe kosztów',
+    'SPD': 'Sprzedaż detaliczna', 'SPR': 'Sprzedaż', 'SPT': 'Sprzedaż towarów',
+    'SPUUE': 'Sprzedaż usług do UE', 'SPTUE': 'Sprzedaż towarów do UE',
+    'SPUEX': 'Eksport usług', 'SPTEX': 'Eksport towarów',
     'STE': 'Ewidencja środków trwałych', 'UE': 'Wypłaty umów cywilnoprawnych',
-    'WBEW': 'Wyciąg bankowy', 'ZP': 'Zakup pozostały', 'ZUE': 'Nabycie z UE',
+    'VAT': 'Deklaracja VAT', 'VME': 'Rozliczenie sprzedaży VAT',
+    'WBEW': 'Wyciąg bankowy (pozycje po przeliczeniu)', 'ZP': 'Zakup',
+    'ZT': 'Zakup towarów', 'ZUE': 'Nabycie z UE', 'ZŚT': 'Zakup środków trwałych', 'ZST': 'Zakup środków trwałych',
+    'BEZ DEFINICJI': 'Dokument bez przypisanej definicji',
 }
-KNOWN_SYMBOLS = (SALES_SYMBOLS | PURCHASE_SYMBOLS | WEIGHTED_SYMBOLS | SYMBOL_LABELS.keys()
-                 | {'BOE', 'CIT', 'CIT-8', 'CIT-8E', 'DRA', 'RKE', 'RMKE', 'VAT', 'BEZ DEFINICJI'})
+KNOWN_SYMBOLS = frozenset(SYMBOL_LABELS)
 
 
 def symbol(value):

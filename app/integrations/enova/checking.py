@@ -1,10 +1,11 @@
 """Independent checking snapshots; never update workflow stages or invoice counters."""
 from app.remote.boundary import endpoint as office_endpoint
 from datetime import date, datetime, timedelta
-from pathlib import Path
 import json
 from zoneinfo import ZoneInfo
-from app.integrations.enova.document_counts import fetch_counts, normalize_nip, resolve_source, validate_rows, whole_count, requested_months
+from app.integrations.enova.document_counts import (
+    fetch_counts, normalize_nip, requested_months, resolve_source, store_document_type_names, validate_rows, whole_count,
+)
 from app.integrations.enova.counting_rules import load_rules, effective_divisor
 from app.integrations.enova.jpk import STATUSES, filing_timestamp
 from app.utils.months import previous_month, month_bounds
@@ -22,11 +23,8 @@ class CheckingBusy(ValueError):
 
 def checking_source(source, company):
     from app.companies.cennik_keys import company_accounting_type
-    kind = company_accounting_type(company) or source.get('accounting_type')
-    if not kind:
-        return {**source, 'accounting_type': 'KH',
-                'count_query': str(Path(__file__).resolve().parents[3] / 'docs/enova/queries/checking.sql')}
-    return resolve_source({**source, 'count_query': None}, company)
+    kind = company_accounting_type(company) or source.get('accounting_type') or 'KH'
+    return resolve_source({**source, 'accounting_type': kind, 'count_query': None}, company)
 
 
 def _store_accounting_breakdown(snapshot, count):
@@ -73,6 +71,7 @@ def import_document_year(config, year, *, actor_id, progress=None):
                                            months, effective_divisor(rules, company['id']))
                     if any(count.report_breakdown is None for count in counts):
                         raise ValueError('Brak podziału na rodzaje dokumentów w odczycie sprawdzania.')
+                    store_document_type_names(conn, company['id'], counts)
                     stamp = datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()
                     for count in counts:
                         snapshot = read_snapshot(conn, 'enova_checking', company['id'], count.month, lock=True) or {}
@@ -277,6 +276,7 @@ def sync_checking(conn, config, source, company, day, *, divisor, apply, months=
         from app.integrations.enova.jpk import import_jpk
         import_jpk(conn, config, source, company_id, months, day, apply=apply, force=True)
     if apply:
+        store_document_type_names(conn, company_id, counts)
         stamp = datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()
         for count in counts:
             value = {'documents': {'payroll': payroll[count.month] if payroll is not None else None},

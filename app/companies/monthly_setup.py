@@ -1,7 +1,7 @@
 """Recurring filing selection beside the company's annual checklist."""
 from datetime import date
 from PyQt6.QtCore import QDate
-from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QDateEdit, QComboBox, QCheckBox
+from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QDateEdit, QComboBox, QCheckBox, QScrollArea
 from app.companies.checking_obligations import (MONTHLY_FORMS, VAT_PERIODS, default_forms, load,
                                                 profile, save)
 from app.integrations.enova.document_types import KNOWN_SYMBOLS, SYMBOL_LABELS, SYMBOL_MODE, legacy_group, selection
@@ -51,8 +51,13 @@ class MonthlySetup(QWidget):
         self.types_all.setToolTip('Odznaczenie pozwala wybrać tylko wybrane rodzaje. Ustawienie działa od wybranego miesiąca.')
         self.types_all.toggled.connect(self._types_all_changed)
         types_layout.addWidget(self.types_all)
-        self.types_grid = QGridLayout()
-        types_layout.addLayout(self.types_grid)
+        types_list = QWidget()
+        self.types_grid = QGridLayout(types_list)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(types_list)
+        scroll.setMinimumHeight(180)
+        types_layout.addWidget(scroll)
         box.addWidget(types_box)
         note = QLabel('Zaznacz raporty dotyczące firmy. Tylko DRA: zaznacz DRA, odznacz RCA/RSA/RPA/RZA. '
                       'Ustawienia obowiązują od wybranego miesiąca do kolejnej zmiany. '
@@ -106,13 +111,17 @@ class MonthlySetup(QWidget):
                        if entry.get('document_types_mode') == SYMBOL_MODE
                        for code in entry.get('document_types') or ()}
         symbols = KNOWN_SYMBOLS | set(settings.get('_enova_symbols', ())) | saved_codes
-        for key in sorted(symbols - self.type_checks.keys()):
-            index = len(self.type_checks)
-            check = QCheckBox({'SPU': 'SPU – Sprzedaż', 'ZR': 'ZR – Zakup'}.get(key, key))
-            check.setToolTip(SYMBOL_LABELS.get(key, key))
-            check.toggled.connect(self._type_changed)
-            self.type_checks[key] = check
-            self.types_grid.addWidget(check, index // 4, index % 4)
+        names = {**SYMBOL_LABELS, **settings.get('_enova_symbol_names', {})}
+        for index, key in enumerate(sorted(symbols)):
+            check = self.type_checks.get(key)
+            if check is None:
+                check = QCheckBox()
+                check.toggled.connect(self._type_changed)
+                self.type_checks[key] = check
+            label = names.get(key, 'Opis niedostępny w Enovie')
+            check.setText(f'{key} — {label}')
+            check.setToolTip(label)
+            self.types_grid.addWidget(check, index // 2, index % 2)
 
     def _types_all_changed(self, checked):
         for check in self.type_checks.values():

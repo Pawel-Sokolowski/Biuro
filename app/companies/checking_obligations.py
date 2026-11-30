@@ -55,8 +55,11 @@ def load(company_id):
             ) AS types(code)
             WHERE s.company_id=%s AND s.source IN ('enova_snapshot', 'enova_checking')
         """, (company_id,)).fetchall()
-    symbols = sorted({value for row in rows if valid_symbol(value := symbol(row['code']))})
-    return {**settings, '_enova_symbols': symbols} if symbols else settings
+        names = read_snapshot(conn, 'enova_document_types', company_id) or {}
+    symbols = {value for row in rows if valid_symbol(value := symbol(row['code']))}
+    if symbols or names:
+        return {**settings, '_enova_symbols': sorted(symbols | names.keys()), '_enova_symbol_names': names}
+    return settings
 
 
 def profile(value, month):

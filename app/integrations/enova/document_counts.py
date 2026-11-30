@@ -259,15 +259,14 @@ def _bind_company_identity(cursor,source):
 
 def _document_type_names(cursor):
     cursor.execute("SELECT COL_LENGTH('dbo.DefDokumentow', 'Nazwa')")
-    if cursor.fetchone()[0] is None:
-        return {}
-    cursor.execute('SELECT TOP (10000) Symbol, Nazwa FROM dbo.DefDokumentow '
-                   'WHERE Symbol IS NOT NULL AND Nazwa IS NOT NULL ORDER BY ID DESC')
+    label_column = 'Nazwa' if cursor.fetchone()[0] is not None else 'NULL'
+    cursor.execute(f'SELECT TOP (10000) Symbol, {label_column} FROM dbo.DefDokumentow '
+                   'WHERE Symbol IS NOT NULL ORDER BY ID DESC')
     names = {}
     for code, name in cursor.fetchall():
-        key, label = symbol(str(code)), ' '.join(str(name).split())[:240]
-        if valid_symbol(key) and label and symbol(label) != key:
-            names.setdefault(key, label)
+        key, label = symbol(str(code)), ' '.join(str(name or '').split())[:240]
+        if valid_symbol(key) and not names.get(key):
+            names[key] = label if symbol(label) != key else ''
     return names
 
 
@@ -336,7 +335,12 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
                              'mimo ustalonego powiązania firmy. Nie zapisano zer; sprawdź adapter i okres importu.')
         data = [dict(zip(columns, row)) for row in rows]
         if data and result_kind == 'counts' and bundled:
-            names = _document_type_names(cursor)
+            try:
+                names = _document_type_names(cursor)
+            except pyodbc.Error:
+                import logging
+                logging.getLogger(__name__).warning('enova_document_type_names_unavailable')
+                names = {}
             if names:
                 for row in data:
                     row['type_names'] = names

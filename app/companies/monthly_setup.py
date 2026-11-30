@@ -111,7 +111,7 @@ class MonthlySetup(QWidget):
                        if entry.get('document_types_mode') == SYMBOL_MODE
                        for code in entry.get('document_types') or ()}
         symbols = KNOWN_SYMBOLS | set(settings.get('_enova_symbols', ())) | saved_codes
-        names = {**SYMBOL_LABELS, **settings.get('_enova_symbol_names', {})}
+        names = {**SYMBOL_LABELS, **{key: label for key, label in settings.get('_enova_symbol_names', {}).items() if label}}
         for index, key in enumerate(sorted(symbols)):
             check = self.type_checks.get(key)
             if check is None:
@@ -119,7 +119,7 @@ class MonthlySetup(QWidget):
                 check.toggled.connect(self._type_changed)
                 self.type_checks[key] = check
             label = names.get(key, 'Opis niedostępny w Enovie')
-            check.setText(f'{key} — {label}')
+            check.setText(f'{key} — {label}'.replace('&', '&&'))
             check.setToolTip(label)
             self.types_grid.addWidget(check, index // 2, index % 2)
 

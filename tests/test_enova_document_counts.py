@@ -20,6 +20,14 @@ def row(month='2026-11', documents=10, bank=5, nip='1234567890'):
 
 
 class EnovaRulesTests(TestCase):
+    def test_source_definitions_include_custom_names_and_codes_without_names(self):
+        from app.integrations.enova.document_counts import _document_type_names
+
+        cursor = Mock()
+        cursor.fetchone.return_value = (60,)
+        cursor.fetchall.return_value = [('Własny', '  Dokument  specjalny '), ('STP', None), ('AMO', 'AMO')]
+        self.assertEqual(_document_type_names(cursor), {'WŁASNY': 'Dokument specjalny', 'STP': '', 'AMO': ''})
+
     def test_legacy_kh_breakdown_replaces_statement_headers_with_weighted_positions(self):
         payload = {**row(documents=13, bank=15), 'rodzaje': {'SPU': 10, 'WBEW': 3}}
         count, = validate_rows([payload], SOURCE, ['2026-11'])

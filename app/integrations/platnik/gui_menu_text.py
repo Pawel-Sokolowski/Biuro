@@ -57,42 +57,57 @@ def _capture_lines(bounds, engine):
     return lines, scale
 
 
-def click_caption(pid, controls, captions, *, entire_line=True):
+def control_has_point(control, point):
+    import win32gui
+    live = win32gui.WindowFromPoint(point)
+    return live == control.handle or bool(live and win32gui.IsChild(control.handle, live))
+
+
+def foreground_is(pid):
     import win32gui
     import win32process
-    from pywinauto.mouse import click
 
-    def hits(handle, point):
-        live = win32gui.WindowFromPoint(point)
-        return live == handle or bool(live and win32gui.IsChild(handle, live))
+    foreground = win32gui.GetForegroundWindow()
+    return bool(foreground and win32process.GetWindowThreadProcessId(foreground)[1] == pid)
 
-    def is_foreground():
-        foreground = win32gui.GetForegroundWindow()
-        return bool(foreground and win32process.GetWindowThreadProcessId(foreground)[1] == pid)
 
-    matches = set()
+def read_control(control, engine):
+    import win32gui
+
+    if not foreground_is(control.process_id()) or not win32gui.IsWindowVisible(control.handle):
+        return []
+    left, top, right, bottom = bounds = win32gui.GetWindowRect(control.handle)
+    if not (12 <= right - left <= 4096 and 10 <= bottom - top <= 1200):
+        return []
+    probes = ((x, y) for x in (left + 4, (left + right) // 2, right - 5)
+              for y in (top + 4, (top + bottom) // 2, bottom - 5))
+    if not all(control_has_point(control, point) for point in probes):
+        return []
+    lines, scale = _capture_lines(bounds, engine)
+    return [[(word, (left + x // scale, top + y // scale, max(1, w // scale), max(1, h // scale)))
+             for word, (x, y, w, h) in line] for line in lines]
+
+
+def click_on_control(control, point, *, double=False):
+    from pywinauto import mouse
+
+    if not foreground_is(control.process_id()) or not control_has_point(control, point):
+        raise ReadError('ScreenUnavailable', detail='Płatnik stracił fokus przed kliknięciem.')
+    action = mouse.double_click if double else mouse.click
+    action(coords=point)
+
+
+def click_caption(pid, controls, captions, *, entire_line=True):
+    matches = {}
     with menu_ocr() as engine:
         for control in controls:
-            handle = control.handle
-            if control.process_id() != pid or not is_foreground() or not win32gui.IsWindowVisible(handle):
+            if control.process_id() != pid:
                 continue
-            bounds = win32gui.GetWindowRect(handle)
-            left, top, right, bottom = bounds
-            if not (12 <= right - left <= 4096 and 10 <= bottom - top <= 1200):
-                continue
-            probes = ((x, y) for x in (left + 4, (left + right) // 2, right - 5)
-                      for y in (top + 4, (top + bottom) // 2, bottom - 5))
-            if not all(hits(handle, point) for point in probes):
-                continue
-            lines, scale = _capture_lines(bounds, engine)
-            for x, y in caption_points(lines, captions, entire_line=entire_line):
-                point = left + x // scale, top + y // scale
-                if hits(handle, point):
-                    matches.add((handle, point))
+            for point in caption_points(read_control(control, engine), captions, entire_line=entire_line):
+                if control_has_point(control, point):
+                    matches[(control.handle, point)] = control
     if len(matches) != 1:
         return False
-    handle, point = matches.pop()
-    if not is_foreground() or not hits(handle, point):
-        raise ReadError('ScreenUnavailable', detail='Płatnik stracił fokus podczas obsługi menu.')
-    click(coords=point)
+    (_, point), control = matches.popitem()
+    click_on_control(control, point)
     return True

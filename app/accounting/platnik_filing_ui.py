@@ -60,7 +60,7 @@ def open_pin_settings(parent):
 
 
 class PlatnikFilingDialog(QDialog):
-    def __init__(self, sync_results, show_result, parent=None):
+    def __init__(self, sync_results, show_result, parent=None, *, receipt_plan=None):
         super().__init__(parent)
         self.setWindowTitle('Płatnik — wysyłka i potwierdzenia')
         self.resize(540, 340)
@@ -68,9 +68,10 @@ class PlatnikFilingDialog(QDialog):
         self.session = None
         self.running = False
         self.sync_results, self.show_result = sync_results, show_result
+        self.receipt_plan = receipt_plan
         layout = QVBoxLayout(self)
         instructions = QLabel(
-            'Pobieranie dla wszystkich firm przechodzi przez kreator Płatnika i steruje kursorem do zakończenia. '
+            'Agent wybiera kolejno płatników i otwiera ich wysłane zestawy z oczekującym potwierdzeniem. '
             'Wysyłka wymaga wskazania zestawów i zatwierdzenia listy w Płatniku.'
         )
         instructions.setWordWrap(True)
@@ -80,7 +81,7 @@ class PlatnikFilingDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.send = self._button(layout, 'Wyślij wybrane zestawy do ZUS', lambda: self._start('send'))
-        self.receipts = self._button(layout, 'Pobierz potwierdzenia wszystkich firm', lambda: self._start('receipt'))
+        self.receipts = self._button(layout, 'Pobierz potwierdzenia wszystkich firm', self._download_receipts)
         self.resume = self._button(layout, 'Wznów otwarty kreator', self._resume)
         self.refresh = self._button(layout, 'Pobierz wyniki do Biuro przez SQL', lambda: self._sync())
         self.pin_settings = self._button(layout, 'PIN certyfikatu…', lambda: open_pin_settings(self))
@@ -103,6 +104,34 @@ class PlatnikFilingDialog(QDialog):
         if not self.running:
             super().reject()
 
+    def _download_receipts(self):
+        if self.session is not None:
+            self.status.setText('Najpierw zakończ otwarty kreator Płatnika.')
+            return
+        if self.receipt_plan is None:
+            self.status.setText('Zaktualizuj usługę Biuro na serwerze i zaloguj się ponownie.')
+            return
+
+        def work():
+            from app.integrations.platnik.gui_company_receipts import download_company_receipts
+
+            plan = self.receipt_plan()
+            with automation():
+                return download_company_receipts(plan)
+
+        def done(result):
+            text = f"Zarejestrowane potwierdzenia: {result['registered']} z {result['total']}."
+            if result['unavailable']:
+                text += f" Nie zarejestrowano po pobieraniu: {result['unavailable']}."
+            if result['error']:
+                text += ' ' + result['error']
+            if result['registered'] or result['error'] is None:
+                self._sync(all_companies=True, receipt_status=text)
+            else:
+                self.status.setText(text)
+
+        self._run(work, done, 'Płatnik — przełączam firmy i pobieram potwierdzenia. Agent steruje kursorem…')
+
     def _start(self, mode):
         if self.session is not None:
             self.status.setText('Najpierw wznów otwarty kreator lub zamknij go w Płatniku i wznów, aby zakończyć ten przebieg.')
@@ -110,7 +139,7 @@ class PlatnikFilingDialog(QDialog):
 
         def work():
             with automation():
-                session, message = start(mode, all_sets=mode == 'receipt')
+                session, message = start(mode)
                 return session, self._advance(session) if session else {'closed': False, 'message': message}
 
         message = ('Pobieram i rejestruję potwierdzenia w Płatniku. Kursor jest używany przez agenta…'
@@ -129,7 +158,7 @@ class PlatnikFilingDialog(QDialog):
     @staticmethod
     def _advance(session):
         try:
-            return session.advance(timeout=900 if session.bulk_receipts else 180)
+            return session.advance()
         except ReadError as error:
             return {'closed': False, 'message': error.detail or ERRORS[error.code]}
         except Exception:
@@ -144,15 +173,15 @@ class PlatnikFilingDialog(QDialog):
         elif not result['finished']:
             self.status.setText('Kreator został zamknięty. Sprawdź wynik w Płatniku.')
         elif session.wizard.mode == 'receipt':
-            self._sync(all_companies=session.bulk_receipts)
+            self._sync()
         else:
             self.status.setText('Kreator wysyłki zakończył się. Sprawdź raport w Płatniku.')
 
-    def _sync(self, *, all_companies=False):
+    def _sync(self, *, all_companies=False, receipt_status=''):
         def done(result):
             from app.accounting.refresh_ui import STATES
             self.show_result(result)
-            self.status.setText('Płatnik SQL — ' + STATES[result['state']])
+            self.status.setText(' '.join(filter(None, (receipt_status, 'Płatnik SQL — ' + STATES[result['state']]))))
 
         self._run(lambda: self.sync_results(all_companies=all_companies), done, 'Pobieram statusy wysyłek i UPO do Biuro…')
 

@@ -653,6 +653,7 @@ class AccountingPage(QWidget):
         from app.db.dao_companies import list_companies
         from app.remote.state import client
         from app.services.checking_refresh import run_now
+        from app.services.platnik_gui import receipt_plan
 
         company_ids = self.selected_company_ids() or None
         connection = client()
@@ -669,7 +670,9 @@ class AccountingPage(QWidget):
             month = datetime.now(ZoneInfo('Europe/Warsaw')).strftime('%Y-%m')
             return run_now(self.actor_id, 'platnik_declarations', ids, month)
 
-        dialog = PlatnikFilingDialog(sync_results, self._platnik_day_sql_done, self)
+        receipts_supported = connection is None or 'platnik_receipt_plan' in connection.server_features
+        dialog = PlatnikFilingDialog(sync_results, self._platnik_day_sql_done, self,
+                                     receipt_plan=(lambda: receipt_plan(self.actor_id)) if receipts_supported else None)
         dialog.exec()
         dialog.deleteLater()
 

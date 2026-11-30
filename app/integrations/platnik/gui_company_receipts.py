@@ -1,0 +1,217 @@
+"""Switch Płatnik's payer context and retrieve individual sent-set receipts."""
+from contextlib import suppress
+import re
+from time import monotonic, sleep
+
+from app.integrations.platnik.gui_desktop import SET_WINDOW, advance_wizard, dialog_button, main_window, post_menu
+from app.integrations.platnik.gui_evidence import ERRORS, ReadError, label
+from app.integrations.platnik.gui_filing import (
+    desktop_windows, filing_config, find_wizard, menu_popups, open_accessible_menu, press_button,
+)
+from app.integrations.platnik.gui_menu_text import (
+    click_caption, click_on_control, foreground_is, menu_ocr, read_control,
+)
+
+
+def _wait(find, detail, *, timeout=15):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        if value := find():
+            return value
+        sleep(0.2)
+    raise ReadError('ScreenUnavailable', detail=detail)
+
+
+def _window(pid, classname):
+    matches = [w for w in desktop_windows()
+               if w.process_id() == pid and w.element_info.class_name.casefold() == classname.casefold()]
+    if len(matches) > 1:
+        raise ReadError('ProfileMismatch')
+    return matches[0] if matches else None
+
+
+def _key(control, keys):
+    from pywinauto.keyboard import send_keys
+
+    if not control.is_enabled():
+        raise ReadError('ScreenUnavailable')
+    control.set_focus()
+    if not foreground_is(control.process_id()):
+        raise ReadError('ScreenUnavailable', detail='Płatnik stracił fokus.')
+    send_keys(keys)
+
+
+def _grid(window):
+    grids = [grid for grid in window.descendants(class_name='TdxDBGrid') if grid.is_visible() and grid.is_enabled()]
+    if len(grids) != 1:
+        raise ReadError('ScreenUnavailable', detail='Nie udało się rozpoznać tabeli w Płatniku.')
+    return grids[0]
+
+
+def column_rows(lines, header, top):
+    """Locate cells by the live column header and assemble split OCR words by row."""
+    words = [word for line in lines for word in line]
+    heads = [(text, box) for text, box in words
+             if label(text.strip('.:')) in header and top <= box[1] <= top + 50]
+    if len(heads) != 1:
+        return None
+    _, (left, y, width, height) = heads[0]
+    next_heading = min((x for _, (x, line_y, _, _) in words if x > left + width + 4
+                        and abs(line_y - y) <= max(4, height // 2)), default=left + max(width + 12, 85))
+    cells = [(text, box) for text, box in words
+             if left - 12 <= box[0] < next_heading - 2 and box[1] > y + height]
+    rows = []
+    for text, (x, pos_y, w, h) in sorted(cells, key=lambda item: (item[1][1] + item[1][3] // 2, item[1][0])):
+        point = (x + w // 2, pos_y + h // 2)
+        if not rows or abs(rows[-1][0][1] - point[1]) > max(4, h // 2):
+            rows.append((point, []))
+        rows[-1][1].append((x, text))
+    return [(label(' '.join(text for _, text in sorted(parts))), point) for point, parts in rows]
+
+
+def _find_row(grid, headings, value, engine):
+    _key(grid, '^{HOME}')
+    previous = None
+    for _ in range(100):
+        sleep(0.2)
+        rows = column_rows(read_control(grid, engine), headings, grid.rectangle().top)
+        if rows is None:
+            raise ReadError('ScreenUnavailable', detail='Nie rozpoznano nagłówka kolumny w tabeli Płatnika.')
+        points = [point for cell, point in rows if cell == label(value)]
+        if len(points) == 1:
+            return points[0]
+        if len(points) > 1 or rows == previous:
+            break
+        previous = rows
+        _key(grid, '{PGDN}')
+    raise ReadError('ScreenUnavailable', detail='Nie znaleziono jednoznacznego wiersza w tabeli Płatnika.')
+
+
+def _selected_nip(picker, expected, engine):
+    fields = [edit for kind in ('TdxDBEdit', 'TdxDBMaskEdit')
+              for edit in picker.descendants(class_name=kind) if edit.is_visible()]
+    for edit in fields:
+        def is_expected(raw):
+            return re.fullmatch(r'[\d -]+', raw) and re.sub(r'\D', '', raw) == expected
+
+        if is_expected(edit.window_text()):
+            return True
+        if is_expected(''.join(word for line in read_control(edit, engine) for word, _ in line)):
+            return True
+    return False
+
+
+def _context_loaded(main, symbol, engine):
+    if main.is_enabled():
+        return label(main.window_text()) == label(f'Płatnik - {symbol}')
+    notice = _window(main.process_id(), 'TfKomunikatBox')
+    if notice and notice.is_enabled():
+        text = label(' '.join(word for box in notice.descendants(class_name='TRichEdit')
+                              for line in read_control(box, engine) for word, _ in line))
+        if 'termin' in text and 'dokumentów korygujących' in text:
+            if button := dialog_button(notice, 'OK'):
+                press_button(notice, button)
+    return False
+
+
+def select_company(main, payer, engine):
+    _key(main, '{F8}')
+    picker = _wait(lambda: _window(main.process_id(), 'TfWybierzPlatnika'), 'Płatnik nie otworzył rejestru płatników.')
+    grid = _grid(picker)
+    point = _find_row(grid, {'symbol'}, payer['symbol'], engine)
+    click_on_control(grid, point)
+    if not _selected_nip(picker, payer['nip'], engine):
+        raise ReadError('ProfileMismatch', detail='Nie udało się potwierdzić NIP-u wybranego płatnika.')
+    click_on_control(grid, point, double=True)
+    _wait(lambda: _context_loaded(main, payer['symbol'], engine), 'Płatnik nie potwierdził zmiany kontekstu płatnika.')
+    _key(main, '{F7}')
+
+
+def _open_receipt_menu(details):
+    heading, command = 'Narzędzia', 'Pobierz i rejestruj potwierdzenie'
+    try:
+        post_menu(details, heading, command)
+        return
+    except Exception:
+        pass
+    with suppress(Exception):
+        if open_accessible_menu(details, command, heading=heading):
+            return
+    pid = details.process_id()
+    popups = menu_popups(pid)
+    if not popups:
+        details.set_focus()
+        if click_caption(pid, details.descendants(class_name='TdxBarControl'), (heading,), entire_line=False):
+            popups = _wait(lambda: menu_popups(pid), 'Płatnik nie otworzył menu Narzędzia zestawu.', timeout=4)
+    if not popups or not click_caption(pid, popups, (command,)):
+        raise ReadError('ScreenUnavailable', detail='Nie odnaleziono polecenia pobrania potwierdzenia dla zestawu.')
+
+
+def _download_set(main, executable, symbol, number, engine):
+    from pywinauto import Application
+    from pywinauto.timings import TimeoutError as WindowTimeout
+    from pywinauto.win32defines import WM_CLOSE
+
+    if not _context_loaded(main, symbol, engine) or _window(main.process_id(), 'TfZestaw'):
+        raise ReadError('ProfileMismatch', detail='Zmieniono kontekst płatnika lub otwarto inny zestaw.')
+    grid = _grid(main)
+    click_on_control(grid, _find_row(grid, {'numer', 'nr'}, number, engine), double=True)
+    details = _wait(lambda: _window(main.process_id(), 'TfZestaw'), 'Płatnik nie otworzył zestawu.')
+    title = re.fullmatch(SET_WINDOW, details.window_text().strip())
+    if not title or int(title[1]) != int(number):
+        raise ReadError('ProfileMismatch', detail='Otwarty zestaw ma inny numer niż oczekiwano.')
+    _open_receipt_menu(details)
+    current = _wait(lambda: find_wizard(executable), 'Płatnik nie otworzył kreatora potwierdzenia zestawu.')
+    wizard, plan, step = current
+    if plan.mode != 'receipt' or plan.last != 5 or step != 1:
+        raise ReadError('ProfileMismatch', detail='Płatnik otworzył inny kreator niż potwierdzenie pojedynczego zestawu.')
+    app = Application(backend='win32').connect(process=main.process_id(), timeout=5)
+    advance_wizard(app, 1, 'Dalej >', press=press_button)
+    try:
+        advance_wizard(app, 3, 'Dalej >', message='podpis złożony na potwierdzeniu został zweryfikowany poprawnie',
+                       timeout=90, press=press_button)
+    except (WindowTimeout, ReadError):
+        failed = find_wizard(executable)
+        if not failed or failed[0].handle != wizard.handle or failed[2] != 3 or not failed[0].is_enabled():
+            raise
+        cancel = dialog_button(failed[0], 'Anuluj')
+        if cancel is None:
+            raise
+        press_button(failed[0], cancel)
+        registered = False
+    else:
+        advance_wizard(app, 5, 'Zakończ', message='potwierdzenie zostało zarejestrowane', timeout=90, press=press_button)
+        registered = True
+    _wait(lambda: not _window(main.process_id(), 'TfKreatorWysylki'), 'Kreator potwierdzenia pozostał otwarty.')
+    details.post_message(WM_CLOSE)
+    _wait(lambda: not _window(main.process_id(), 'TfZestaw'), 'Okno zestawu pozostało otwarte.')
+    return registered
+
+
+def download_company_receipts(plan):
+    result = {'registered': 0, 'unavailable': 0, 'total': sum(len(payer['sets']) for payer in plan), 'error': None}
+    if not plan:
+        return result
+    from pywinauto.timings import TimeoutError as WindowTimeout
+
+    try:
+        config = filing_config()
+        executable = config['executable']
+        main = main_window(config).wrapper_object()
+        if find_wizard(executable) or _window(main.process_id(), 'TfZestaw'):
+            raise ValueError('Płatnik ma już otwarty zestaw lub kreator. Zamknij go przed pobieraniem.')
+        with menu_ocr() as engine:
+            for payer in plan:
+                select_company(main, payer, engine)
+                for number in payer['sets']:
+                    if _download_set(main, executable, payer['symbol'], number, engine):
+                        result['registered'] += 1
+                    else:
+                        result['unavailable'] += 1
+    except ReadError as error:
+        result['error'] = error.detail or ERRORS[error.code]
+    except ValueError as error:
+        result['error'] = str(error)
+    except WindowTimeout:
+        result['error'] = 'Płatnik nie zakończył kroku w wyznaczonym czasie. Sprawdź otwarty kreator.'
+    return result

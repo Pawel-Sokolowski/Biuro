@@ -13,6 +13,10 @@ from app.integrations.platnik.gui_menu_text import (
 )
 
 
+class RowNotFound(Exception):
+    pass
+
+
 def _wait(find, detail, *, timeout=15):
     deadline = monotonic() + timeout
     while monotonic() < deadline:
@@ -84,17 +88,31 @@ def _find_row(grid, headings, value, engine):
             break
         previous = rows
         _key(grid, '{PGDN}')
-    raise ReadError('ScreenUnavailable', detail='Nie znaleziono jednoznacznego wiersza w tabeli Płatnika.')
+    raise RowNotFound
+
+
+def _edit_text(edit):
+    from ctypes import WinDLL, addressof, byref, c_size_t, create_unicode_buffer, wintypes
+
+    send = WinDLL('user32', use_last_error=True).SendMessageTimeoutW
+    send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                     wintypes.UINT, wintypes.UINT, wintypes.LPVOID]
+    send.restype = wintypes.LPARAM
+    buffer = create_unicode_buffer(128)
+    length = c_size_t()
+    if send(edit.handle, 0x000D, len(buffer), addressof(buffer), 0x0002, 750, byref(length)):  # WM_GETTEXT
+        return buffer.value
+    return ''
 
 
 def _selected_nip(picker, expected, engine):
+    def is_expected(raw):
+        return re.fullmatch(r'[\d -]+', raw) and re.sub(r'\D', '', raw) == expected
+
     fields = [edit for kind in ('TdxDBEdit', 'TdxDBMaskEdit')
               for edit in picker.descendants(class_name=kind) if edit.is_visible()]
     for edit in fields:
-        def is_expected(raw):
-            return re.fullmatch(r'[\d -]+', raw) and re.sub(r'\D', '', raw) == expected
-
-        if is_expected(edit.window_text()):
+        if is_expected(edit.window_text()) or is_expected(_edit_text(edit)):
             return True
         if is_expected(''.join(word for line in read_control(edit, engine) for word, _ in line)):
             return True
@@ -103,7 +121,8 @@ def _selected_nip(picker, expected, engine):
 
 def _context_loaded(main, symbol, engine):
     if main.is_enabled():
-        return label(main.window_text()) == label(f'Płatnik - {symbol}')
+        title = re.fullmatch(r'płatnik\s+[-–—]\s+(.+)', label(main.window_text()))
+        return bool(title and title[1] == label(symbol))
     notice = _window(main.process_id(), 'TfKomunikatBox')
     if notice and notice.is_enabled():
         text = label(' '.join(word for box in notice.descendants(class_name='TRichEdit')
@@ -115,10 +134,18 @@ def _context_loaded(main, symbol, engine):
 
 
 def select_company(main, payer, engine):
+    from pywinauto.win32defines import WM_CLOSE
+
     _key(main, '{F8}')
-    picker = _wait(lambda: _window(main.process_id(), 'TfWybierzPlatnika'), 'Płatnik nie otworzył rejestru płatników.')
+    pid = main.process_id()
+    picker = _wait(lambda: _window(pid, 'TfWybierzPlatnika'), 'Płatnik nie otworzył rejestru płatników.')
     grid = _grid(picker)
-    point = _find_row(grid, {'symbol'}, payer['symbol'], engine)
+    try:
+        point = _find_row(grid, {'symbol'}, payer['symbol'], engine)
+    except RowNotFound:
+        picker.post_message(WM_CLOSE)
+        _wait(lambda: not _window(pid, 'TfWybierzPlatnika'), 'Płatnik nie zamknął rejestru płatników.')
+        raise
     click_on_control(grid, point)
     if not _selected_nip(picker, payer['nip'], engine):
         raise ReadError('ProfileMismatch', detail='Nie udało się potwierdzić NIP-u wybranego płatnika.')
@@ -189,7 +216,8 @@ def _download_set(main, executable, symbol, number, engine):
 
 
 def download_company_receipts(plan):
-    result = {'registered': 0, 'unavailable': 0, 'total': sum(len(payer['sets']) for payer in plan), 'error': None}
+    result = {'registered': 0, 'unavailable': 0, 'not_found': 0,
+              'total': sum(len(payer['sets']) for payer in plan), 'error': None}
     if not plan:
         return result
     from pywinauto.timings import TimeoutError as WindowTimeout
@@ -202,9 +230,18 @@ def download_company_receipts(plan):
             raise ValueError('Płatnik ma już otwarty zestaw lub kreator. Zamknij go przed pobieraniem.')
         with menu_ocr() as engine:
             for payer in plan:
-                select_company(main, payer, engine)
+                try:
+                    select_company(main, payer, engine)
+                except RowNotFound:
+                    result['not_found'] += len(payer['sets'])
+                    continue
                 for number in payer['sets']:
-                    if _download_set(main, executable, payer['symbol'], number, engine):
+                    try:
+                        registered = _download_set(main, executable, payer['symbol'], number, engine)
+                    except RowNotFound:
+                        result['not_found'] += 1
+                        continue
+                    if registered:
                         result['registered'] += 1
                     else:
                         result['unavailable'] += 1

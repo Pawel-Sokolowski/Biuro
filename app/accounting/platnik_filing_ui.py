@@ -123,6 +123,8 @@ class PlatnikFilingDialog(QDialog):
             text = f"Zarejestrowane potwierdzenia: {result['registered']} z {result['total']}."
             if result['unavailable']:
                 text += f" Nie zarejestrowano po pobieraniu: {result['unavailable']}."
+            if result['not_found']:
+                text += f" Nie znaleziono płatnika lub zestawu: {result['not_found']}."
             if result['error']:
                 text += ' ' + result['error']
             if result['registered'] or result['error'] is None:

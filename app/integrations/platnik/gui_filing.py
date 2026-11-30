@@ -1,21 +1,25 @@
-"""Continue a Płatnik wizard after the operator selects the sets in Płatnik."""
-from contextlib import contextmanager
+"""Open and continue the local Płatnik filing wizards."""
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
 from time import monotonic, sleep
 
-from app.integrations.platnik.gui_desktop import dialog_button, interactive_desktop, process_image
+from app.integrations.platnik.gui_desktop import (
+    accessible_window, dialog_button, interactive_desktop, main_window, menu_label, post_menu, process_image,
+)
 from app.integrations.platnik.gui_diagnostic_capture import discover_executable
 from app.integrations.platnik.gui_evidence import ReadError
 from app.integrations.platnik.gui_pin import read_pin
 
 
 WIZARD_TITLE = re.compile(
-    r'(Kreator (?:grupowego )?(?:wysyłania zestawów do ZUS|potwierdzania zestawów))'
-    r'\s*[-–—]\s*krok\s*(\d+)\s*/\s*(\d+)', re.IGNORECASE,
+    r'(kreator (?:grupowego )?(?:wysyłania zestawów do zus|potwierdzania zestawów))'
+    r'\s*[-–—:]\s*krok\s*(\d+)\s*/\s*(\d+)',
 )
 NEXT = ('Dalej >', 'Dalej')
+MAIN_WINDOW_CLASS = '05381030-963D-4779-BECA-0D7D49268EDB'
+GROUP_MENU = {'send': 'Wyślij za wielu płatników', 'receipt': 'Pobierz za wielu płatników'}
 
 
 @dataclass(frozen=True)
@@ -44,12 +48,13 @@ WIZARDS = {
 
 
 def identify(window):
-    if window.element_info.class_name != 'TfKreatorWysylki':
+    if window.element_info.class_name.casefold() != 'tfkreatorwysylki':
         return None
-    match = WIZARD_TITLE.fullmatch(window.window_text())
+    title = ' '.join(window.window_text().casefold().split())
+    match = WIZARD_TITLE.fullmatch(title)
     if not match:
         return None
-    wizard = WIZARDS[match[1].casefold()]
+    wizard = WIZARDS[match[1]]
     step, total = int(match[2]), int(match[3])
     if total == wizard.last and 1 <= step <= total:
         return wizard, step
@@ -80,26 +85,174 @@ def automation():
         pythoncom.CoUninitialize()
 
 
-def start(mode):
+def filing_config():
     from app.integrations.platnik.gui_agent import default_profile, load_config
 
     profile = default_profile()
-    executable = load_config(profile, full=False)['executable'] if profile.is_file() else discover_executable()
+    if not profile.is_file():
+        try:
+            executable = discover_executable()
+        except ReadError as error:
+            if error.code != 'AppUnavailable':
+                raise
+            raise ReadError('AppUnavailable', detail='Otwórz Płatnika na tym samym pulpicie Windows co Biuro.') from None
+        config = {'executable': executable, 'window': {}}
+    else:
+        config = load_config(profile, full=False)
+        executable = config['executable']
+        if executable.name.casefold() == 'p2start.exe' and executable.with_name('p2.exe').is_file():
+            config['launcher'] = executable
+            config['executable'] = executable.with_name('p2.exe').resolve()
+    main_class = config['window'].get('class_name') or MAIN_WINDOW_CLASS
+    config.update(backend='win32', window={'class_name': main_class})
+    if 'launcher' not in config:
+        launcher = config['executable'].with_name('P2start.exe')
+        if launcher.is_file():
+            config['launcher'] = launcher
+    return config
+
+
+def find_wizard(executable):
     matches = []
+    unsupported = False
     for window in desktop_windows():
-        if (found := identify(window)) and process_image(window.process_id()) == executable:
+        if (window.element_info.class_name.casefold() != 'tfkreatorwysylki'
+                or process_image(window.process_id()) != executable):
+            continue
+        if found := identify(window):
             matches.append((window, *found))
-    if len(matches) != 1:
-        raise ValueError('Otwórz jeden kreator wysyłki lub pobierania potwierdzeń w Płatniku.')
-    window, wizard, step = matches[0]
-    if wizard.mode != mode or step != wizard.first or not window.is_enabled() or not dialog_button(window, *NEXT):
+        else:
+            unsupported = True
+    if unsupported:
+        raise ValueError('Płatnik ma otwarty nierozpoznany kreator. Sprawdź jego tytuł i krok w Płatniku.')
+    if len(matches) > 1:
+        raise ValueError('W Płatniku jest otwarty więcej niż jeden kreator. Pozostaw tylko jeden.')
+    return matches[0] if matches else None
+
+
+def wait_for_wizard(executable, *, minimum_step):
+    deadline = monotonic() + 6
+    while monotonic() < deadline:
+        if (candidate := find_wizard(executable)) and candidate[2] >= minimum_step:
+            return candidate
+        sleep(0.2)
+    return None
+
+
+def click_accessible(window, control, *, child=None):
+    """Click the current screen position of a verified control in the Płatnik process."""
+    import win32gui
+    import win32process
+    from pywinauto.mouse import click
+
+    if not interactive_desktop():
+        raise ReadError('DesktopUnavailable')
+    foreground = win32gui.GetForegroundWindow()
+    if not foreground or win32process.GetWindowThreadProcessId(foreground)[1] != window.process_id():
+        window.set_focus()
+    point = control.rectangle().mid_point()
+    target = win32gui.WindowFromPoint((point.x, point.y))
+    if (not target or win32process.GetWindowThreadProcessId(target)[1] != window.process_id()
+            or (child is not None and target != child and not win32gui.IsChild(child, target))):
+        raise ReadError('ScreenUnavailable', detail='Odsłoń okno Płatnika na pulpicie i spróbuj ponownie.')
+    if child is None:
+        from pywinauto.uia_element_info import UIAElementInfo
+
+        hit = UIAElementInfo.from_point(point.x, point.y)
+        if control.element_info not in (hit, hit.parent):
+            raise ReadError('ScreenUnavailable', detail='Wybierz polecenie z menu Płatnika i spróbuj ponownie.')
+    click(coords=(point.x, point.y))
+
+
+def open_group_wizard(config, mode):
+    command = GROUP_MENU[mode]
+    window = main_window(config).wrapper_object()
+    try:
+        post_menu(window, 'Narzędzia', command)
+    except Exception:
+        # Some Płatnik versions draw a separate Delphi menu. Use its accessible
+        # captions when available. Menu positions and shortcuts are not stable.
+        try:
+            opened = open_accessible_menu(window, command)
+        except ReadError as error:
+            if error.code == 'DesktopUnavailable':
+                raise
+            opened = False
+        except Exception:
+            opened = False
+        if not opened:
+            with suppress(Exception):
+                window.set_focus()
+            raise ReadError('ScreenUnavailable', detail=(
+                f'Otwórz w Płatniku Narzędzia → {command}, potem kliknij ponownie przycisk w Biuro.'
+            )) from None
+
+
+def open_accessible_menu(window, command):
+    def matching_items(root, caption):
+        return [item for item in accessible_window(root).descendants(control_type='MenuItem')
+                if menu_label(item.window_text()) == menu_label(caption) and item.is_visible() and item.is_enabled()]
+
+    headings = matching_items(window, 'Narzędzia')
+    if len(headings) != 1:
+        return False
+    click_accessible(window, headings[0])
+    deadline = monotonic() + 2
+    while monotonic() < deadline:
+        roots = [window] + [entry for entry in desktop_windows()
+                             if entry.process_id() == window.process_id()
+                             and entry.element_info.class_name in ('TdxBarSubMenuControl', '#32768')]
+        items = []
+        for root in roots:
+            for item in matching_items(root, command):
+                if not any(existing.element_info == item.element_info for existing in items):
+                    items.append(item)
+        if len(items) == 1:
+            click_accessible(window, items[0])
+            return True
+        sleep(0.15)
+    return False
+
+
+def start(mode):
+    config = filing_config()
+    executable = config['executable']
+    candidate = find_wizard(executable)
+    opened = candidate is None
+    if opened:
+        open_group_wizard(config, mode)
+        candidate = wait_for_wizard(executable, minimum_step=1)
+        if candidate is None or candidate[1].first != 2:
+            raise ReadError('ScreenUnavailable', detail='Płatnik nie otworzył kreatora. Sprawdź komunikaty i kontekst płatnika.')
+    window, wizard, step = candidate
+    if wizard.mode != mode:
+        raise ValueError('W Płatniku jest otwarty kreator innej operacji. Wybierz odpowiadający mu przycisk w Biuro.')
+    if wizard.first == 2 and step == 1:
+        button = dialog_button(window, *NEXT) if window.is_enabled() else None
+        if button is None:
+            raise ReadError('ScreenUnavailable', detail='W Płatniku kliknij „Dalej” w ekranie powitalnym i ponów w Biuro.')
+        press_button(window, button)
+        candidate = wait_for_wizard(executable, minimum_step=2)
+        if candidate is None or candidate[1] != wizard or candidate[0].handle != window.handle:
+            raise ReadError('ScreenUnavailable', detail='Sprawdź ekran wyboru zestawów w Płatniku i ponów w Biuro.')
+        window, wizard, step = candidate
+        opened = True
+    if step != wizard.first:
         raise ValueError('W Płatniku wybierz zestawy w odpowiednim kreatorze. Zatrzymaj się, gdy przycisk „Dalej” jest aktywny.')
-    return FilingSession(executable, window.process_id(), window.handle, wizard, step)
+    ready = window.is_enabled() and dialog_button(window, *NEXT)
+    if wizard.first == 2 and (opened or not ready):
+        if window.is_enabled() and not ready:
+            picker = dialog_button(window, 'Wybierz zestawy', 'a_wybierz_zestaw')
+            if picker is not None:
+                press_button(window, picker)
+        return None, 'Wybierz zestawy w Płatniku, zatwierdź listę przyciskiem „OK” i kliknij ponownie ten sam przycisk w Biuro.'
+    if not ready:
+        raise ValueError('Sprawdź komunikaty Płatnika. Wróć do Biuro, gdy „Dalej” w kreatorze będzie aktywny.')
+    return FilingSession(executable, window.process_id(), window.handle, wizard, step), None
 
 
 def press_button(window, button):
-    """Post to the verified child window so a new modal does not block the reader."""
-    import win32con
+    """Click a live, verified child control, including Delphi buttons."""
     import win32gui
 
     handle = button.handle
@@ -107,15 +260,9 @@ def press_button(window, button):
             or not win32gui.IsWindowVisible(handle) or not win32gui.IsWindowEnabled(handle)):
         raise ReadError('ScreenUnavailable')
     classname = win32gui.GetClassName(handle)
-    if classname in ('Button', 'TButton'):
-        win32gui.PostMessage(handle, win32con.BM_CLICK, 0, 0)
-        return
-    if classname != 'TCorelButton':
+    if classname not in ('Button', 'TButton', 'TCorelButton'):
         raise ReadError('ProfileMismatch')
-    left, top, right, bottom = win32gui.GetClientRect(handle)
-    point = ((top + bottom) // 2 << 16) | ((left + right) // 2)
-    win32gui.PostMessage(handle, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, point)
-    win32gui.PostMessage(handle, win32con.WM_LBUTTONUP, 0, point)
+    click_accessible(window, button, child=handle)
 
 
 def pin_fields(window):

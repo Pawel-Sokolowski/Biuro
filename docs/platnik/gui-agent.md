@@ -21,16 +21,19 @@ Składki ZUS (miesięcznie) → kolejka PostgreSQL → agent Windows → Płatni
    Przy wymianie certyfikatu zapisz PIN nowego certyfikatu lub usuń wpis.
 2. Na komputerze z Płatnikiem wybierz w Biuro **Kadry → Sprawdzanie →
    Wyślij i pobierz UPO…**.
-3. W Płatniku otwórz **Narzędzia → Wyślij za wielu płatników**, przejdź do
-   wyboru zestawów i wskaż dokumenty. Po zatwierdzeniu listy, kiedy przycisk
-   **Dalej** jest aktywny, kliknij w Biuro **Wyślij wybrane zestawy do ZUS**.
+3. W Biuro kliknij **Wyślij wybrane zestawy do ZUS**, aby otworzyć kreator i
+   przejść do wyboru. Gdy Biuro poprosi o ręczne otwarcie menu, wybierz
+   w Płatniku **Narzędzia → Wyślij za wielu płatników** i kliknij ponownie
+   w Biuro. Wskaż dokumenty w Płatniku i zatwierdź listę. Kiedy przycisk
+   **Dalej** stanie się aktywny, kliknij ponownie **Wyślij wybrane zestawy do ZUS**.
    Agent kontynuuje sprawdzanie, podpisanie i przekazanie wskazanych zestawów
    przez kreator Płatnika. Jeśli Płatnik wyświetli komunikat wymagający decyzji,
    obsłuż go w Płatniku i kliknij **Wznów otwarty kreator**. Ponowne żądanie
    PIN-u na tym samym etapie wymaga sprawdzenia przez operatora.
-4. Po wysyłce sprawdź wynik w Płatniku. Otwórz **Narzędzia → Pobierz za wielu
-   płatników**, wybierz wysłane zestawy i zatwierdź listę. W Biuro kliknij
-   **Pobierz i zarejestruj potwierdzenia**. Po zamknięciu kreatora przez agenta
+4. Po wysyłce sprawdź wynik w Płatniku. Kliknij w Biuro **Pobierz i zarejestruj
+   potwierdzenia**, aby otworzyć kreator. Polecenie w Płatniku to **Narzędzia →
+   Pobierz za wielu płatników**. Wybierz wysłane zestawy, zatwierdź listę
+   i ponownie kliknij przycisk w Biuro. Po zamknięciu kreatora przez agenta
    Biuro odczyta statusy i UPO przez skonfigurowane połączenie SQL. Jeśli ZUS
    udostępni potwierdzenie później, uruchom pobieranie potwierdzeń ponownie.
 

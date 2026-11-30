@@ -70,11 +70,9 @@ class PlatnikFilingDialog(QDialog):
         self.sync_results, self.show_result = sync_results, show_result
         layout = QVBoxLayout(self)
         instructions = QLabel(
-            'W Płatniku wybierz Narzędzia → Wyślij za wielu płatników. Wybierz zestawy '
-            'i zatwierdź listę przyciskiem „OK”. Gdy „Dalej” stanie się aktywny, '
-            'kliknij w Biuro „Wyślij wybrane zestawy do ZUS”.\n\n'
-            'Po wysyłce wybierz w Płatniku Narzędzia → Pobierz za wielu płatników. '
-            'Wskaż wysłane zestawy i kliknij w Biuro „Pobierz i zarejestruj potwierdzenia”.'
+            'Kliknij przycisk wysyłki lub pobierania, aby otworzyć odpowiedni kreator Płatnika. '
+            'Wybierz zestawy w Płatniku i potwierdź listę przyciskiem „OK”. '
+            'Następnie kliknij ponownie ten sam przycisk w Biuro.'
         )
         instructions.setWordWrap(True)
         layout.addWidget(instructions)
@@ -113,8 +111,8 @@ class PlatnikFilingDialog(QDialog):
 
         def work():
             with automation():
-                session = start(mode)
-                return session, self._advance(session)
+                session, message = start(mode)
+                return session, self._advance(session) if session else {'closed': False, 'message': message}
 
         self._run(work, self._wizard_done, 'Trwa obsługa kreatora Płatnika…')
 
@@ -147,7 +145,7 @@ class PlatnikFilingDialog(QDialog):
         elif session.wizard.mode == 'receipt':
             self._sync()
         else:
-            self.status.setText('Kreator wysyłki zakończył się. Sprawdź raport w Płatniku i otwórz kreator pobierania potwierdzeń.')
+            self.status.setText('Kreator wysyłki zakończył się. Sprawdź raport w Płatniku i kliknij „Pobierz i zarejestruj potwierdzenia”.')
 
     def _sync(self):
         def done(result):

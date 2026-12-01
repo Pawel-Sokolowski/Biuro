@@ -51,6 +51,9 @@ def typ_from_forma(forma_opodatkowania: Any) -> Optional[str]:
     forma = _fold(forma_opodatkowania)
     if not forma:
         return None
+    compact = "".join(forma.replace("-", "").replace(".", "").split())
+    if compact in ("cit9%", "citestonski", "cit9%/citestonski", "spolkazoo"):
+        return "KH"
     if "ryczalt" in forma:
         return "RYCZALT"
     if "kpir" in forma or "przychod" in forma or "skala podatkowa" in forma or "podatek liniowy" in forma:

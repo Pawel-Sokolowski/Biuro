@@ -299,6 +299,21 @@ class AutomaticAccountingTypeTests(TestCase):
         company['forma_opodatkowania'] = 'Księgi rachunkowe'
         self.assertEqual(checking_source(SOURCE,company)['accounting_type'], 'KH')
 
+    def test_cit_and_limited_company_labels_select_kh_for_enova(self):
+        from app.integrations.enova.checking import checking_source
+        from app.integrations.enova.document_counts import resolve_source
+
+        for company in (
+            {'forma_opodatkowania': 'CIT 9%'},
+            {'forma_opodatkowania': 'CIT-9%'},
+            {'forma_opodatkowania': 'CIT ESTOŃSKI'},
+            {'forma_opodatkowania': 'CIT-9%/CIT ESTOŃSKI'},
+            {'forma_dzialalnosci': 'Spółka z o.o.', 'forma_opodatkowania': ''},
+        ):
+            with self.subTest(company=company):
+                self.assertEqual(resolve_source(SOURCE, company)['accounting_type'], 'KH')
+                self.assertEqual(checking_source(SOURCE, company)['accounting_type'], 'KH')
+
     def test_saved_type_selects_bundled_query_without_repeating_configuration(self):
         from app.integrations.enova.document_counts import resolve_source
         for label, kind in [('KPiR', 'KPIR'), ('Księgi rachunkowe', 'KH'), ('Ryczałt', 'RYCZALT')]:

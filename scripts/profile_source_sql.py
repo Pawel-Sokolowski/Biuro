@@ -4,6 +4,7 @@ from datetime import date
 from math import ceil
 import os
 from pathlib import Path
+import re
 from statistics import median
 from time import perf_counter
 
@@ -13,6 +14,27 @@ from app.utils.nip import normalize_nip
 
 QUERIES = Path(__file__).resolve().parents[1] / 'docs/enova/queries'
 PLAN_COLUMN = 'Microsoft SQL Server 2005 XML Showplan'
+
+
+SERVER_TIMING = re.compile(
+    r'SQL Server (parse and compile time|execution times):'
+    r'(?:(?!SQL Server (?:parse and compile time|execution times):).)*?'
+    r'elapsed time\s*=\s*(\d+)\s*ms',
+    re.IGNORECASE | re.DOTALL,
+)
+SERVER_TIMING_LABELS = {
+    'parse and compile time': 'SQL Server compile',
+    'execution times': 'SQL Server execution',
+}
+
+
+def server_timings(messages):
+    """Sum SQL Server's reported elapsed times, including explicit zeroes."""
+    timings = {}
+    for kind, milliseconds in SERVER_TIMING.findall('\n'.join(messages)):
+        label = SERVER_TIMING_LABELS[kind.lower()]
+        timings[label] = timings.get(label, 0) + int(milliseconds)
+    return {label: milliseconds / 1000 for label, milliseconds in timings.items()}
 
 
 def profile(cursor, query, parameters, plan_path, *, verbose=True):
@@ -45,8 +67,9 @@ def profile(cursor, query, parameters, plan_path, *, verbose=True):
             collect_messages()
             break
     elapsed = perf_counter() - started
+    timings = {'': elapsed, **server_timings(statistics)}
     if not verbose:
-        return elapsed
+        return timings
     print(f'Rows: {rows}, elapsed: {elapsed:.3f} s')
     diagnostics = [
         message for message in statistics
@@ -62,7 +85,7 @@ def profile(cursor, query, parameters, plan_path, *, verbose=True):
             raise RuntimeError(f'Expected one execution plan, received {len(plans)}.')
         with plan_path.open('x', encoding='utf-8') as output:
             output.write(plans[0])
-    return elapsed
+    return timings
 
 
 def connection_string(enova, nips, pyodbc, *, config=None):
@@ -100,6 +123,10 @@ def connection_string(enova, nips, pyodbc, *, config=None):
     return sql_connection_string(config, database, user, password)
 
 
+def stage_timings(label, timings):
+    return {f'{label} [{kind}]' if kind else label: elapsed for kind, elapsed in timings.items()}
+
+
 def profile_workflow(cursor, args, query, parameters, enova, *, verbose=True):
     """Measure bundled source reads without invoking the writing import."""
     stages = {}
@@ -107,7 +134,8 @@ def profile_workflow(cursor, args, query, parameters, enova, *, verbose=True):
     def measure(label, sql, values):
         if verbose:
             print(f'\n{label}')
-        stages[label.split(' [', 1)[0]] = profile(cursor, sql, values, None, verbose=verbose)
+        timings = profile(cursor, sql, values, None, verbose=verbose)
+        stages.update(stage_timings(label.split(' [', 1)[0], timings))
 
     if enova:
         from app.integrations.enova.document_counts import _document_type_names
@@ -295,7 +323,7 @@ def run_profile(args, enova, pyodbc, dsn, *, verbose=True):
             parameters.append(scope_xml(sorted(set(args.nip))))
         if args.workflow:
             return profile_workflow(cursor, args, query, parameters, enova, verbose=verbose)
-        return {args.query: profile(cursor, query, parameters, args.plan, verbose=verbose)}
+        return stage_timings(args.query, profile(cursor, query, parameters, args.plan, verbose=verbose))
     finally:
         connection.close()
 

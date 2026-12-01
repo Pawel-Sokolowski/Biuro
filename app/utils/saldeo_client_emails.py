@@ -28,13 +28,11 @@ def preview_client_emails(actor_id, *, on_progress=None):
     if not is_administrator(actor_id):
         raise PermissionError("Import adresów wymaga uprawnień administratora.")
 
-    companies = defaultdict(list)
     with get_conn() as conn:
-        for row in conn.execute("""
+        companies = conn.execute("""
             SELECT id, nazwa, nazwa_skrocona, nazwa_saldeo_firmy, adres_email
             FROM firmy WHERE COALESCE(TRIM(nazwa_saldeo_firmy), '') <> ''
-        """).fetchall():
-            companies[_fold(row["nazwa_saldeo_firmy"])].append(row)
+        """).fetchall()
 
         office_addresses = {address.casefold() for address in _addresses([
             row["email"] for row in conn.execute("SELECT email FROM konta_email").fetchall()
@@ -45,6 +43,19 @@ def preview_client_emails(actor_id, *, on_progress=None):
             WHERE COALESCE(m.usunieta, 0) = 0 AND m.temat ILIKE %s AND m.nadawca ILIKE %s
         """, ("%Rozliczenie%", f"%{SALDEO_SENDER}%")).fetchall()
 
+    def load_message(row):
+        return fetch_message_from_imap(row["konto_id"], row["server_name"], row["uid"],
+                                       expected_row_id=row["id"])
+
+    return collect_client_emails(companies, office_addresses, messages, load_message, on_progress=on_progress)
+
+
+def collect_client_emails(company_rows, office_addresses, messages, load_message, *, on_progress=None):
+    companies = defaultdict(list)
+    for company in company_rows:
+        name = _fold(company.get("nazwa_saldeo_firmy"))
+        if name:
+            companies[name].append(company)
     suggestions = {}
     unreadable = 0
     for index, row in enumerate(messages, start=1):
@@ -57,8 +68,7 @@ def preview_client_emails(actor_id, *, on_progress=None):
         if len(matches) != 1 or (matches[0]["adres_email"] or "").strip():
             continue
         company = matches[0]
-        message = fetch_message_from_imap(row["konto_id"], row["server_name"], row["uid"],
-                                          expected_row_id=row["id"])
+        message = load_message(row)
         if message is None:
             unreadable += 1
             continue

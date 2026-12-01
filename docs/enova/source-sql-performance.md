@@ -61,3 +61,17 @@ przebiegu. Nie wymusza czyszczenia pamięci podręcznej SQL Server. Płatnik
 wykonuje jeden wspólny odczyt na przebieg, więc jego statystyki dotyczą
 przebiegów całej partii. Pomiary wykluczają nieudane odczyty, które są
 raportowane osobno. Tryb nie obsługuje jawnego DSN ani zapisu planów.
+
+### Czas kompilacji a czas wykonania
+
+Aby porównać dwa przebiegi samego zliczania dokumentów:
+
+```powershell
+python -m scripts.profile_source_sql enova-counts 2026-11-01 2026-12-01 --all-companies --repeat 2
+```
+
+Porównaj w obu przebiegach wiersze `[SQL Server compile]` i
+`[SQL Server execution]`. Są to czasy zgłoszone przez SQL Server przez
+`SET STATISTICS TIME`. Liczba próbek `n` może być mniejsza niż liczba
+udanych odczytów, jeśli sterownik nie zwrócił komunikatu w rozpoznawanym
+angielskim formacie. Jawne zero jest uwzględniane w statystykach.

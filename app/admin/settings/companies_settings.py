@@ -422,7 +422,7 @@ class CompaniesSettings(QWidget):
         self._refresh()
 
     def _preview_saldeo_client_emails(self):
-        from app.utils.saldeo_client_emails import preview_client_emails
+        from app.remote.saldeo_client_emails import preview_client_emails
 
         self._saldeo_email_button.setEnabled(False)
         self._saldeo_email_button.setText("Odczytywanie wiadomości Saldeo…")
@@ -442,7 +442,7 @@ class CompaniesSettings(QWidget):
         QMessageBox.warning(self, "Adresy z Saldeo", str(error))
 
     def _show_saldeo_client_emails(self, result):
-        from app.utils.saldeo_client_emails import apply_client_emails
+        from app.remote.saldeo_client_emails import apply_client_emails
 
         self._reset_saldeo_email_button()
         rows = result["rows"]

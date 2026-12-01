@@ -48,3 +48,33 @@ class SaldeoClientEmailTests(unittest.TestCase):
         self.assertIn("COALESCE(TRIM(adres_email), '') = ''", sql)
         self.assertNotIn("email_faktury", sql)
         self.assertEqual(params, ("kontakt@example.com", 1, "Klient"))
+
+
+class SaldeoImportCompatibilityTests(unittest.TestCase):
+    def test_older_server_denial_explains_service_update(self):
+        from types import SimpleNamespace
+        from app.remote import saldeo_client_emails as desktop
+
+        with patch.object(desktop, "client", return_value=SimpleNamespace(server_features=set())), \
+             patch.object(saldeo, "preview_client_emails", side_effect=desktop.OfficePermissionDenied("Brak uprawnień")):
+            with self.assertRaisesRegex(desktop.OfficePermissionDenied, "usługa HTTPS Biuro"):
+                desktop.preview_client_emails(7)
+
+    def test_server_with_feature_preserves_permission_denial(self):
+        from types import SimpleNamespace
+        from app.remote import saldeo_client_emails as desktop
+
+        connection = SimpleNamespace(server_features={"saldeo_client_emails"})
+        with patch.object(desktop, "client", return_value=connection), \
+             patch.object(saldeo, "apply_client_emails", side_effect=desktop.OfficePermissionDenied("Brak uprawnień")):
+            with self.assertRaisesRegex(desktop.OfficePermissionDenied, "^Brak uprawnień$"):
+                desktop.apply_client_emails([], 7)
+
+    def test_original_import_server_can_succeed_without_feature_advertisement(self):
+        from types import SimpleNamespace
+        from app.remote import saldeo_client_emails as desktop
+
+        result = {"rows": [], "unreadable": 0}
+        with patch.object(desktop, "client", return_value=SimpleNamespace(server_features=set())), \
+             patch.object(saldeo, "preview_client_emails", return_value=result):
+            self.assertEqual(desktop.preview_client_emails(7), result)

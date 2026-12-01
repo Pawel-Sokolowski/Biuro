@@ -66,18 +66,23 @@ LedgerDocuments AS (
                      OR d.DefinitionType IN (1201,1205,1210) THEN N'SPU'
                 WHEN d.Symbol IN (N'ZR',N'ZP',N'ZT',N'ZUE',N'ZŚT',N'ZST')
                      OR d.DefinitionType = 1202 THEN N'ZR'
-                ELSE N'DW' END AS Category
+                ELSE N'DW' END AS Category,
+           CASE WHEN p.Ledger IN (N'KH',N'KPIR') AND d.Symbol = N'RKVE'
+                     AND COALESCE(d.DokumentType,N'') <> N'RaportyESP' THEN 1 ELSE 0 END AS CashSettlement,
+           CASE WHEN p.Ledger IN (N'KH',N'KPIR') AND d.Symbol = N'STE'
+                     AND d.AssetType IS NULL THEN 1 ELSE 0 END AS BrokenAsset,
+           CASE WHEN d.Symbol NOT IN (N'OT',N'LT',N'RKVE',N'RKEW')
+                 AND COALESCE(d.AssetType, d.DefinitionType, 0) NOT IN (1301,1302)
+                 AND (p.Ledger <> N'KH' OR d.Symbol <> N'WBEW')
+                 -- The declaration rules apply only to their ledger. Count the included forms below.
+                 AND NOT (p.Ledger = N'KPIR' AND (d.FormType IN (207,1004,1014,1018,3000)
+                     OR d.FormKey IN (N'PIT',N'PIT5',N'PIT5L',N'PPE',N'DRA',N'DRA2',N'ZUSDRA',N'ZUSDRAII',
+                         N'VAT',N'VAT7',N'VAT7K',N'VAT7D',N'JPKVAT',N'JPKV7M',N'JPKV7K')))
+                 AND NOT (p.Ledger = N'KH' AND (d.FormType IN (207,1012,1023,1100)
+                     OR d.FormKey IN (N'CIT',N'CIT2',N'CIT8',N'CIT8E',
+                         N'VAT',N'VAT7',N'VAT7K',N'VAT7D',N'JPKVAT',N'JPKV7M',N'JPKV7K')))
+                THEN 1 ELSE 0 END AS IsLedgerDocument
     FROM Classified d CROSS JOIN Parameters p
-    WHERE d.Symbol NOT IN (N'OT',N'LT',N'RKVE',N'RKEW')
-      AND COALESCE(d.AssetType, d.DefinitionType, 0) NOT IN (1301,1302)
-      AND (p.Ledger <> N'KH' OR d.Symbol <> N'WBEW')
-      -- The declaration rules apply only to their ledger. Count the included forms below.
-      AND NOT (p.Ledger = N'KPIR' AND (d.FormType IN (207,1004,1014,1018,3000)
-          OR d.FormKey IN (N'PIT',N'PIT5',N'PIT5L',N'PPE',N'DRA',N'DRA2',N'ZUSDRA',N'ZUSDRAII',
-              N'VAT',N'VAT7',N'VAT7K',N'VAT7D',N'JPKVAT',N'JPKV7M',N'JPKV7K')))
-      AND NOT (p.Ledger = N'KH' AND (d.FormType IN (207,1012,1023,1100)
-          OR d.FormKey IN (N'CIT',N'CIT2',N'CIT8',N'CIT8E',
-              N'VAT',N'VAT7',N'VAT7K',N'VAT7D',N'JPKVAT',N'JPKV7M',N'JPKV7K')))
 ),
 Declarations AS (
     SELECT DATEFROMPARTS(YEAR(d.OkresTo), MONTH(d.OkresTo), 1) AS MonthStart,
@@ -101,22 +106,30 @@ Declarations AS (
       AND j.FormCode IN (N'JPK_VAT',N'JPK_V7M',N'JPK_V7K') AND j.ZakresDanych IN (1,3)
       AND j.BramkaJPK = 3 AND j.StatusJPK IN (40,100)
 ),
-IncludedDocuments AS (
-    SELECT d.MonthStart,d.Symbol,d.Category FROM LedgerDocuments d CROSS JOIN Parameters p
-    WHERE p.Ledger <> N'RYCZALT' OR d.Category = N'SPU' OR (p.WithVat = 1 AND d.Category = N'ZR')
+-- Keep cash-only rows and broken-asset markers in the same aggregation as documents.
+DocumentRows AS (
+    SELECT d.MonthStart, d.Symbol, d.Category, d.CashSettlement, d.BrokenAsset,
+           CASE WHEN d.IsLedgerDocument = 1 AND
+                     (p.Ledger <> N'RYCZALT' OR d.Category = N'SPU' OR (p.WithVat = 1 AND d.Category = N'ZR'))
+                THEN 1 ELSE 0 END AS CountDocument
+    FROM LedgerDocuments d CROSS JOIN Parameters p
     UNION ALL
-    SELECT MonthStart,Symbol,N'DW' FROM Declarations WHERE Symbol IS NOT NULL
+    SELECT MonthStart, Symbol, N'DW', 0, 0, 1 FROM Declarations WHERE Symbol IS NOT NULL
 ),
 DocumentTypes AS (
-    SELECT MonthStart, Symbol, COUNT_BIG(*) AS Quantity,
-        SUM(CONVERT(bigint, CASE WHEN Category = N'SPU' THEN 1 ELSE 0 END)) AS Sales,
-        SUM(CONVERT(bigint, CASE WHEN Category = N'ZR' THEN 1 ELSE 0 END)) AS Purchases
-    FROM IncludedDocuments GROUP BY MonthStart, Symbol
+    SELECT MonthStart, Symbol, SUM(CONVERT(bigint, CountDocument)) AS Quantity,
+        SUM(CONVERT(bigint, CASE WHEN Category = N'SPU' THEN CountDocument ELSE 0 END)) AS Sales,
+        SUM(CONVERT(bigint, CASE WHEN Category = N'ZR' THEN CountDocument ELSE 0 END)) AS Purchases,
+        SUM(CONVERT(bigint, CashSettlement)) AS CashSettlements,
+        MAX(BrokenAsset) AS BrokenAsset
+    FROM DocumentRows GROUP BY MonthStart, Symbol
 ),
 Totals AS (
     SELECT MonthStart, SUM(Quantity) AS Quantity, SUM(Sales) AS Sales, SUM(Purchases) AS Purchases,
-           N'{' + STRING_AGG(CAST(N'"' + STRING_ESCAPE(Symbol, 'json') + N'":'
-               + CONVERT(nvarchar(20), Quantity) AS nvarchar(max)), N',') + N'}' AS Breakdown
+           SUM(CashSettlements) AS CashSettlements, MAX(BrokenAsset) AS BrokenAsset,
+           N'{' + STRING_AGG(CASE WHEN Quantity > 0 THEN
+               CAST(N'"' + STRING_ESCAPE(Symbol, 'json') + N'":'
+                    + CONVERT(nvarchar(20), Quantity) AS nvarchar(max)) END, N',') + N'}' AS Breakdown
     FROM DocumentTypes GROUP BY MonthStart
 ),
 Reports AS (
@@ -128,39 +141,27 @@ Reports AS (
     GROUP BY d.MonthStart,d.Dokument,d.DokumentType
 ),
 ReportCounts AS (
-    SELECT r.MonthStart, r.ReportKind, COUNT_BIG(z.ID) AS Positions,
-           MAX(CASE WHEN source.ID IS NULL THEN 1 ELSE 0 END) AS Broken
+    SELECT r.MonthStart,
+           COUNT_BIG(CASE WHEN r.ReportKind = 2 THEN z.ID END) AS BankPositions,
+           COUNT_BIG(CASE WHEN r.ReportKind = 1 THEN z.ID END) AS RkewPositions,
+           COUNT_BIG(CASE WHEN r.ReportKind <> 2 THEN z.ID END) AS CashPositions,
+           MAX(CASE WHEN r.ReportKind = 2 AND source.ID IS NULL THEN 1 ELSE 0 END) AS BrokenBank,
+           MAX(CASE WHEN r.ReportKind <> 2 AND source.ID IS NULL THEN 1 ELSE 0 END) AS BrokenCash
     FROM Reports r
     LEFT JOIN dbo.RaportyESP source ON r.DokumentType = N'RaportyESP' AND source.ID = r.Dokument
     LEFT JOIN dbo.Zaplaty z ON z.Raport = source.ID AND z.RaportType = N'RaportyESP'
-    GROUP BY r.MonthStart,r.ReportKind
-),
-CashSettlements AS (
-    -- Standard RKVE can be a single VAT cash settlement with no report behind it.
-    SELECT d.MonthStart,COUNT_BIG(*) AS Positions
-    FROM Classified d CROSS JOIN Parameters p
-    WHERE p.Ledger IN (N'KH',N'KPIR') AND d.Symbol = N'RKVE'
-      AND COALESCE(d.DokumentType,N'') <> N'RaportyESP'
-    GROUP BY d.MonthStart
-),
-BrokenAssets AS (
-    SELECT DISTINCT d.MonthStart FROM Classified d CROSS JOIN Parameters p
-    WHERE p.Ledger IN (N'KH',N'KPIR') AND d.Symbol = N'STE' AND d.AssetType IS NULL
+    GROUP BY r.MonthStart
 )
 SELECT c.nip, CONVERT(char(7), m.MonthStart, 120) AS miesiac, COALESCE(t.Breakdown,N'{}') AS rodzaje,
-       CASE WHEN asset.MonthStart IS NOT NULL THEN NULL ELSE COALESCE(t.Quantity,0) END AS dokumenty,
-       CASE WHEN bank.Broken = 1 THEN NULL ELSE COALESCE(bank.Positions,0) END AS pozycje_bankowe,
-       CASE WHEN cash.Broken = 1 OR vat_cash.Broken = 1 THEN NULL
-            ELSE COALESCE(cash.Positions,0) + COALESCE(vat_cash.Positions,0) + COALESCE(rkve.Positions,0) END AS pozycje_kasowe,
-       COALESCE(cash.Positions,0) AS pozycje_rkew,
+       CASE WHEN t.BrokenAsset = 1 THEN NULL ELSE COALESCE(t.Quantity,0) END AS dokumenty,
+       CASE WHEN r.BrokenBank = 1 THEN NULL ELSE COALESCE(r.BankPositions,0) END AS pozycje_bankowe,
+       CASE WHEN r.BrokenCash = 1 THEN NULL
+            ELSE COALESCE(r.CashPositions,0) + COALESCE(t.CashSettlements,0) END AS pozycje_kasowe,
+       COALESCE(r.RkewPositions,0) AS pozycje_rkew,
        COALESCE(t.Sales,0) AS sprzedaz, COALESCE(t.Purchases,0) AS zakup
 FROM Months m CROSS JOIN Company c CROSS JOIN Parameters p
 LEFT JOIN Totals t ON t.MonthStart = m.MonthStart
-LEFT JOIN ReportCounts bank ON bank.MonthStart = m.MonthStart AND bank.ReportKind = 2
-LEFT JOIN ReportCounts cash ON cash.MonthStart = m.MonthStart AND cash.ReportKind = 1
-LEFT JOIN ReportCounts vat_cash ON vat_cash.MonthStart = m.MonthStart AND vat_cash.ReportKind = 0
-LEFT JOIN CashSettlements rkve ON rkve.MonthStart = m.MonthStart
-LEFT JOIN BrokenAssets asset ON asset.MonthStart = m.MonthStart
+LEFT JOIN ReportCounts r ON r.MonthStart = m.MonthStart
 WHERE p.Ledger IN (N'KPIR', N'KH', N'RYCZALT') AND (p.Ledger <> N'RYCZALT' OR p.WithVat IS NOT NULL)
 ORDER BY m.MonthStart
 OPTION (MAXRECURSION 36);

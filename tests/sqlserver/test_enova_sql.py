@@ -129,6 +129,20 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         self.writer.execute('UPDATE dbo.DokEwidencja SET Dokument=999 WHERE ID=3')
         self.assertIsNone(self.monthly_documents('KH')[0]['pozycje_kasowe'])
 
+    def test_kh_cash_only_month_and_missing_asset_keep_distinct_results(self):
+        self.writer.execute("""
+            INSERT INTO dbo.DefDokumentow VALUES (2,N'RKVE',1203),(3,N'STE',1306);
+            INSERT INTO dbo.DokEwidencja VALUES
+                (2,2,'2026-11-05',NULL,NULL),
+                (3,3,'2026-12-05',999,N'DokumentyST');
+        """)
+        cash, broken = self.monthly_documents('KH', end=date(2027, 1, 1))
+        self.assertEqual(json.loads(cash['rodzaje']), {})
+        self.assertEqual((cash['dokumenty'], cash['pozycje_bankowe'], cash['pozycje_kasowe'],
+                          cash['pozycje_rkew']), (0, 0, 1, 0))
+        self.assertIsNone(broken['dokumenty'])
+        self.assertEqual(broken['pozycje_kasowe'], 0)
+
     def test_kpir_counts_numbered_entries_and_dra_but_not_pit5_or_vat(self):
         self.writer.execute('''
             INSERT INTO dbo.DefDokumentow VALUES (2,N'SPR',1201),(3,N'ZP',1202),(4,N'DWNNC',1206),

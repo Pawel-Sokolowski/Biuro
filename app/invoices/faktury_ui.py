@@ -419,7 +419,7 @@ class FakturyPage(QWidget):
         self.btn_issue_ksef.setToolTip("Wystawia zaznaczone faktury robocze i wysyła je do KSeF.")
         self.btn_issue_ksef.clicked.connect(lambda: self._send_selected_to_ksef(drafts=True))
         self.btn_generate_all = QPushButton("Generuj faktury")
-        self.btn_generate_all.setToolTip("Generuje faktury robocze dla wszystkich firm za wybrany miesiąc.")
+        self.btn_generate_all.setToolTip("Generuje faktury robocze za wybrany miesiąc dla wybranej firmy lub wszystkich aktywnych firm.")
         self.btn_generate_all.clicked.connect(self._on_generate_clicked)
         self.btn_contractors = QPushButton("Kontrahenci")
         self.btn_contractors.clicked.connect(self._manage_contractors)
@@ -1143,10 +1143,19 @@ class FakturyPage(QWidget):
             return
         if self._generation_busy:
             return
+        company_id = self._selected_company_id()
+        if company_id is None and self.firma_combo.currentIndex() != 0:
+            QMessageBox.information(self, "Generowanie faktur", "Wybierz firmę lub opcję „Wszystkie firmy”.")
+            return
+        target = (
+            f'dla firmy „{self.firma_combo.itemText(self.firma_combo.currentIndex())}”'
+            if company_id is not None else 'dla wszystkich aktywnych firm'
+        )
+        scope = {"firma_id": company_id} if company_id is not None else {}
         month = self._current_month()
         self._generation_busy = True  # also guards the confirmation's nested event loop
         if QMessageBox.question(self, 'Generowanie faktur',
-            f'Czy na pewno chcesz wygenerować faktury dla wszystkich firm za {month}?',
+            f'Czy na pewno chcesz wygenerować faktury {target} za {month}?',
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             self._generation_busy = False
             return
@@ -1173,7 +1182,7 @@ class FakturyPage(QWidget):
 
         def generate():
             generator = logic if logic is not None else FakturyLogic()
-            return generator.generate_and_save_invoices_for_month(month, only_active=True, progress=update)
+            return generator.generate_and_save_invoices_for_month(month, only_active=True, progress=update, **scope)
 
         try:
             self._invoice_commands.submit(generate, self._generation_finished, failed)

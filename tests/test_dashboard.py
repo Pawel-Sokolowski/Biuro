@@ -87,6 +87,17 @@ class DashboardDataTests(DbTestCase):
         self.assertEqual(format_duration(3660), "1 h 01 min")
         self.assertEqual(format_duration(0), "0 h 00 min")
 
+    def test_document_month_lookup_preserves_legacy_prefix_at_year_boundary(self):
+        emp = self.make_employee()
+        firma = self.make_company()
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT INTO dokumenty (firma_id, data_wyst) SELECT %s, unnest(%s::text[])",
+                (firma, ["2025-12", "2025-12-31T12:00", "2025-13-01", "2026-01-01", None]),
+            )
+        data = get_dashboard_data(emp, today=date(2026, 1, 1))
+        self.assertEqual(data["dokumenty_miesiac"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

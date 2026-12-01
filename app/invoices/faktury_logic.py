@@ -497,21 +497,28 @@ class FakturyLogic:
 
     # ---------------- SAVE MONTH ----------------
     @scoped
-    def generate_and_save_invoices_for_month(self, miesiac: str, only_active: bool = True, progress: Optional[Callable[[int, int, str], None]] = None) -> Dict[str, Any]:
+    def generate_and_save_invoices_for_month(
+        self, miesiac: str, only_active: bool = True,
+        progress: Optional[Callable[[int, int, str], None]] = None,
+        *, firma_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
         if not miesiac:
             return {"processed": 0, "created": 0, "updated": 0, "errors": ["Brak miesiąca."]}
 
-        conn = get_conn()
-        cur = conn.cursor()
-        query = f"SELECT f.*, {company_label_sql('f')} AS nazwa_wyswietlana FROM firmy f"
+        conditions = []
+        params = ()
         if only_active:
-            query += " WHERE f.status = 'Aktywne' OR f.status IS NULL"
-        cur.execute(query)
-        rows = cur.fetchall()
-        # Read shared pricing once for this batch, with no cache across jobs.
-        pricing = conn.execute('SELECT * FROM cenniki').fetchall()
-        payroll = conn.execute('SELECT klucz, COALESCE(cena_netto_kadry,cena) AS cena_netto_kadry, opis FROM cenniki_kadry').fetchall()
-        conn.close()
+            conditions.append("(f.status = 'Aktywne' OR f.status IS NULL)")
+        if firma_id is not None:
+            conditions.append("f.id = %s")
+            params = (firma_id,)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        query = f"SELECT f.*, {company_label_sql('f')} AS nazwa_wyswietlana FROM firmy f"
+        with get_conn() as conn:
+            rows = conn.execute(query + where, params).fetchall()
+            # Read shared pricing once for this batch, with no cache across jobs.
+            pricing = conn.execute('SELECT * FROM cenniki').fetchall() if rows else []
+            payroll = conn.execute('SELECT klucz, COALESCE(cena_netto_kadry,cena) AS cena_netto_kadry, opis FROM cenniki_kadry').fetchall() if rows else []
         for company in rows:
             prime_cached(self._get_company, dict(company), company['id'])
         for entry in pricing:

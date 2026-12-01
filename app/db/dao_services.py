@@ -58,14 +58,52 @@ def _get_activity_for_update(conn, service_id, actor_id):
     if activity is None:
         raise ValueError("Nie znaleziono czynności dodatkowej.")
     _check_company_access(conn, actor_id, activity["firma_id"])
-    # Ten sam porządek blokad co generowanie faktur: firma, czynność, zadanie.
-    conn.execute("SELECT id FROM firmy WHERE id = %s FOR UPDATE", (activity["firma_id"],)).fetchone()
-    from app.db.dao_invoices import _backfill_extra_service_allocations
-    _backfill_extra_service_allocations(conn, activity["firma_id"], activity["miesiac"])
-    return conn.execute(
+    # The company lock is held by _check_company_access.
+    activity = conn.execute(
         "SELECT uf.*, u.nazwa FROM uslugi_dodatkowe_firma uf "
         "JOIN uslugi_dodatkowe u ON u.id = uf.usluga_id WHERE uf.id = %s FOR UPDATE OF uf", (service_id,)
     ).fetchone()
+    if activity is None:
+        raise ValueError("Nie znaleziono czynności dodatkowej.")
+    from app.db.dao_invoices import _backfill_extra_service_allocations
+    _backfill_extra_service_allocations(conn, activity["firma_id"], activity["miesiac"])
+    return activity
+
+
+def _check_activity_can_change(conn, service_id, actor_id):
+    # Serialize with draft editing and invoice issuance before checking allocations.
+    conn.execute("SELECT pg_advisory_xact_lock(748202)")
+    activity = _get_activity_for_update(conn, service_id, actor_id)
+    if activity["zadanie_id"]:
+        _check_task(conn, activity["zadanie_id"], activity["firma_id"], actor_id)
+    invoice = conn.execute(
+        "SELECT i.eksportowana FROM faktury_uslugi_dodatkowe a "
+        "JOIN faktury i ON i.id = a.invoice_id WHERE a.extra_service_row_id = %s", (service_id,)
+    ).fetchone()
+    if invoice and invoice["eksportowana"]:
+        raise ValueError("Czynność jest na wystawionej fakturze. Zmiany rozliczenia wymagają korekty.")
+    if invoice:
+        raise ValueError("Czynność jest na fakturze roboczej. Usuń jej pozycję z faktury lub usuń szkic, a potem ponów zmianę.")
+
+
+@office_endpoint('app.db.dao_services.update_extra_activity')
+def update_extra_activity(service_id: int, actor_id: int, miesiac: str, ilosc: float,
+                          cena_netto: float, fakturowac: bool, jednostka: str) -> None:
+    _validate_activity(miesiac, ilosc, cena_netto)
+    with get_conn() as conn:
+        _check_activity_can_change(conn, service_id, actor_id)
+        conn.execute(
+            "UPDATE uslugi_dodatkowe_firma SET miesiac = %s, ilosc = %s, cena_netto = %s, "
+            "fakturowac = %s, jednostka = %s WHERE id = %s",
+            (miesiac, ilosc, cena_netto, int(fakturowac), jednostka.strip() or "szt.", service_id),
+        )
+
+
+@office_endpoint('app.db.dao_services.delete_extra_activity')
+def delete_extra_activity(service_id: int, actor_id: int) -> None:
+    with get_conn() as conn:
+        _check_activity_can_change(conn, service_id, actor_id)
+        conn.execute("DELETE FROM uslugi_dodatkowe_firma WHERE id = %s", (service_id,))
 
 
 def _insert_activity(conn, firma_id, miesiac, usluga_id, ilosc, cena_netto, fakturowac, jednostka, zadanie_id):

@@ -5,7 +5,7 @@ from app.db.dao_conn import get_conn
 from app.db.dao_invoices import create_or_update_invoice, mark_exported
 from app.db.dao_services import (
     add_company_extra_service, create_extra_activity, create_task_for_extra_activity,
-    link_extra_activity_task, list_extra_activities,
+    delete_extra_activity, link_extra_activity_task, list_extra_activities, update_extra_activity,
 )
 from app.db.dao_tasks import delete_task, delete_tasks, list_tasks, save_task, set_tasks_status
 from tests.base import DbTestCase
@@ -42,6 +42,34 @@ class ExtraActivityTaskTests(DbTestCase):
         invoice = create_or_update_invoice(self.company, "2026-09", positions, 50, 61.5)
         mark_exported([invoice], 1)
         return invoice
+
+    def test_edit_moves_activity_and_deletion_keeps_its_task(self):
+        activity = self.activity()
+        task = self.row(activity)["zadanie_id"]
+        update_extra_activity(activity, 1, "2026-10", 2.5, 65, False, "godz.")
+        row = self.row(activity)
+        self.assertEqual((row["miesiac"], row["ilosc"], row["cena_netto"], row["fakturowac"],
+                          row["jednostka"], row["zadanie_id"]),
+                         ("2026-10", 2.5, 65, 0, "godz.", task))
+        self.assertEqual(list_extra_activities(1, miesiac="2026-09"), [])
+        delete_extra_activity(activity, 1)
+        self.assertEqual(list_extra_activities(1, miesiac="2026-10"), [])
+        self.assertIn(task, [row["id"] for row in list_tasks(viewer_id=1)])
+
+    def test_allocated_activity_cannot_be_changed_or_deleted(self):
+        activity = self.activity()
+        positions = [{"nazwa": "Zgłoszenie", "ilosc": 1, "cena_netto": 50,
+                      "usluga_id": self.service, "extra_service_row_id": activity}]
+        invoice = create_or_update_invoice(self.company, "2026-09", positions, 50, 61.5)
+        with self.assertRaisesRegex(ValueError, "fakturze roboczej"):
+            update_extra_activity(activity, 1, "2026-10", 2, 65, True, "szt.")
+        with self.assertRaisesRegex(ValueError, "fakturze roboczej"):
+            delete_extra_activity(activity, 1)
+        set_tasks_status([self.row(activity)["zadanie_id"]], "Zakończone", actor_id=1)
+        mark_exported([invoice], 1)
+        with self.assertRaisesRegex(ValueError, "wystawionej fakturze"):
+            delete_extra_activity(activity, 1)
+        self.assertEqual(self.row(activity)["miesiac"], "2026-09")
 
     def test_pending_done_cancelled_are_always_derived_from_task_status(self):
         activity = self.activity()

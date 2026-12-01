@@ -12,7 +12,7 @@ from app.db.dao_conn import get_conn
 from app.db.dao_employees import list_employees
 from app.db import dao_services
 from app.db.dao_tasks import list_tasks, save_task
-from app.tasks.extra_activities_ui import ExtraActivitiesPage, ExtraActivityDialog
+from app.tasks.extra_activities_ui import EditExtraActivityDialog, ExtraActivitiesPage, ExtraActivityDialog
 from tests.base import DbTestCase
 
 
@@ -69,6 +69,25 @@ class ExtraActivityUiTests(DbTestCase):
         page._complete()
         self.assertEqual(page.table.item(0, 5).text(), "Wykonane")
         self.assertEqual(next(task for task in list_tasks(viewer_id=1) if task["id"] == task_id)["status"], "Zakończone")
+
+    def test_edit_moves_activity_and_delete_refreshes_the_list(self):
+        activity = self.create_activity()
+        page = self.page()
+        page.table.selectRow(0)
+        dialog = EditExtraActivityDialog(page._selected(), 1, page)
+        self.addCleanup(dialog.close)
+        dialog.month.setCurrentText("2026-10")
+        dialog.quantity.setValue(2.5)
+        dialog._save()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        page.month.setCurrentText("2026-10")
+        page.refresh()
+        self.assertEqual(page.rows[0]["id"], activity)
+        self.assertEqual(page.rows[0]["ilosc"], 2.5)
+        page.table.selectRow(0)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            page._delete()
+        self.assertEqual(page.table.rowCount(), 0)
 
     def test_cancel_does_not_create_activity_or_task(self):
         count_before = len(list_tasks(viewer_id=1))

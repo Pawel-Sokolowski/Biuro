@@ -22,22 +22,36 @@ def profile(cursor, query, parameters, plan_path):
     rows = 0
     plans = []
     statistics = []
-    while True:
+    def collect_messages():
         statistics.extend(message for _, message in cursor.messages)
+        del cursor.messages[:]
+
+    while True:
+        collect_messages()
         if cursor.description:
-            if cursor.description[0][0] == PLAN_COLUMN:
-                plans.extend(row[0] for row in cursor.fetchall())
-            else:
-                while batch := cursor.fetchmany(1000):
+            is_plan = cursor.description[0][0] == PLAN_COLUMN
+            while True:
+                batch = cursor.fetchmany(1000)
+                collect_messages()
+                if not batch:
+                    break
+                if is_plan:
+                    plans.extend(row[0] for row in batch)
+                else:
                     rows += len(batch)
         if not cursor.nextset():
+            collect_messages()
             break
-    statistics.extend(message for _, message in cursor.messages)
     print(f'Rows: {rows}, elapsed: {perf_counter() - started:.3f} s')
-    for message in statistics:
-        # Output only the engine's IO/time diagnostics, never the source rows.
-        if any(marker in message for marker in ('(3615)', '(3612)', '(3613)')):
-            print(message)
+    diagnostics = [
+        message for message in statistics
+        if any(marker in message.lower() for marker in
+               ('(3615)', '(3612)', '(3613)', 'logical reads', 'cpu time', 'elapsed time'))
+    ]
+    for message in diagnostics:
+        print(message)
+    if not diagnostics:
+        print('The ODBC driver returned no SQL Server IO/time messages. Use --plan for per-operator metrics.')
     if plan_path:
         if len(plans) != 1:
             raise RuntimeError(f'Expected one execution plan, received {len(plans)}.')
@@ -79,6 +93,49 @@ def connection_string(enova, nips, pyodbc):
     return sql_connection_string(config, database, user, password)
 
 
+def profile_workflow(cursor, args, query, parameters, enova):
+    """Measure bundled source reads without invoking the writing import."""
+    if enova:
+        from app.integrations.enova.document_counts import _document_type_names
+        from app.integrations.enova.hr_events import event_months
+        from app.utils.months import month_bounds
+
+        inputs = [
+            ('monthly-documents.sql', parameters),
+            ('declarations.sql', parameters),
+            ('payroll.sql', parameters),
+            ('jpk.sql', parameters),
+        ]
+        hr_end = date.fromisoformat(month_bounds(event_months(args.start)[-1])[1])
+        inputs.append(('hr_events.sql', [args.start, hr_end]))
+        for name, dates in inputs:
+            print(f'\nEnova {name} [{dates[0]}, {dates[1]})')
+            profile(cursor, (QUERIES / name).read_text(encoding='utf-8-sig'), dates, None)
+        started = perf_counter()
+        names = _document_type_names(cursor)
+        print(f'\nEnova document-type catalogue: {len(names)} symbols, elapsed: {perf_counter() - started:.3f} s')
+        return
+
+    from app.integrations.platnik.insurance import OWNER_CANDIDATES, QUERY, registry_available
+    from app.integrations.platnik.links import PAYER_CANDIDATES
+
+    scope = parameters[-1]
+    print('Płatnik payer catalogue')
+    profile(cursor, PAYER_CANDIDATES, [scope], None)
+    monthly = args.query == 'platnik-monthly'
+    has_registry = monthly and registry_available(cursor)
+    if has_registry:
+        print('\nPłatnik owner candidates')
+        profile(cursor, OWNER_CANDIDATES, [scope], None)
+    print(f'\n{args.query} declarations')
+    profile(cursor, query, parameters, None)
+    if has_registry:
+        print('\nPłatnik insurance periods')
+        profile(cursor, QUERY, [scope], None)
+    elif monthly:
+        print('Płatnik insurance registry unavailable in this database.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('query', choices=('enova-counts', 'enova-declarations', 'platnik-monthly', 'platnik-annual'))
@@ -88,6 +145,7 @@ def main():
     parser.add_argument('--ledger', choices=('KPIR', 'KH', 'RYCZALT'))
     parser.add_argument('--vat', action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument('--plan', type=Path, help='New .sqlplan file. It may contain parameter values.')
+    parser.add_argument('--workflow', action='store_true', help='Profile the bundled source reads for the selected import.')
     args = parser.parse_args()
     if args.start >= args.end:
         parser.error('End must be after start.')
@@ -96,6 +154,10 @@ def main():
         parser.error('Enova queries require one company NIP.')
     if args.query == 'enova-counts' and args.ledger is None:
         parser.error('Enova counts require --ledger.')
+    if args.workflow and args.plan:
+        parser.error('--plan profiles a single query. Run without --workflow to save its plan.')
+    if args.workflow and args.query == 'enova-declarations':
+        parser.error('Use enova-counts with --ledger and --workflow for the Enova source reads.')
     if args.plan and args.plan.exists():
         parser.error('Choose a new plan file.')
     from app.integrations.enova.odbc_support import load_odbc
@@ -126,7 +188,10 @@ def main():
         else:
             query = source_query(cursor, {}, annual=args.query == 'platnik-annual', scoped=True)
             parameters.append(scope_xml(sorted(set(args.nip))))
-        profile(cursor, query, parameters, args.plan)
+        if args.workflow:
+            profile_workflow(cursor, args, query, parameters, enova)
+        else:
+            profile(cursor, query, parameters, args.plan)
     finally:
         connection.close()
 

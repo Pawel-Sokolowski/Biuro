@@ -30,3 +30,19 @@ i pełnego roku. W Enovie sprawdź powtarzające się odczyty Dziennika i
 DokEwidencja oraz sortowania do TOP (1) w EDeklaracje i ETransmisje. W Płatniku
 sprawdź liczbę odczytów ZESTAW_DOKUM oraz liczbę wierszy przed i po filtrze
 okresu. Przed rozważeniem nowego indeksu porównaj jego klucze z istniejącymi.
+
+## Pomiary całego zestawu odczytów
+
+Dodaj `--workflow` do `enova-counts`, `platnik-monthly` lub `platnik-annual`.
+Enova mierzy osobno dokumenty, deklaracje, listy płac, JPK, terminy kadrowe
+i katalog typów dokumentów. Terminy kadrowe używają daty początkowej jako
+daty odniesienia i takiego samego horyzontu jak adapter aplikacji. Płatnik
+mierzy kartoteki płatników, deklaracje oraz, dla importu miesięcznego, dostępne
+odczyty właścicieli i ubezpieczeń.
+
+Ten tryb uruchamia wbudowane zapytania bez zapisywania wyników w Biurze.
+Zakres Płatnika obejmuje NIP-y podane w poleceniu, więc przy wielu kartotekach
+powiązanych z jedną firmą podaj każdy NIP oddzielnym `--nip`. Wyniki nie
+obejmują lokalnej walidacji, zapisu, danych z pamięci podręcznej ani
+niestandardowych zamienników SQL. Do zapisu planu pojedynczego zapytania
+uruchom polecenie bez `--workflow`.

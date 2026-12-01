@@ -61,6 +61,17 @@ class SupplementaryInvoiceTests(DbTestCase):
         self.assertEqual(supplement["kwota_netto"], 120)
         self.assertEqual(get_invoice_by_id(base), before)
 
+    def test_month_generation_only_creates_invoice_for_selected_company(self):
+        self.make_company("Drugi klient", fakturowac=1, stala_kwota_ksiegowosc=100)
+
+        result = self.logic.generate_and_save_invoices_for_month(self.MONTH, firma_id=self.company)
+
+        self.assertFalse(result["errors"])
+        self.assertEqual(result["created"], 1)
+        with get_conn() as conn:
+            rows = conn.execute("SELECT firma_id FROM faktury WHERE miesiac = %s", (self.MONTH,)).fetchall()
+        self.assertEqual([row[0] for row in rows], [self.company])
+
     def test_repeated_generation_reuses_draft_and_preserves_editor_changes(self):
         self.issue_base()
         self.add_service()

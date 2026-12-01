@@ -83,6 +83,9 @@ class AlembicDeploymentTests(unittest.TestCase):
             self.assertTrue({'idx_company_contacts_firma_id', 'idx_udzialowcy_firma_id',
                              'idx_faktury_kosz_active_invoice'} <= indexes)
             self.assertTrue({'idx_faktury_bank_reference', 'idx_enova_stage_requests_retry'} <= indexes)
+            self.assertTrue({'idx_dokumenty_data_firma', 'idx_uslugi_firma_miesiac_fakturowane',
+                             'idx_company_notes_firma_data_id', 'idx_zadania_pracownik_status_termin',
+                             'idx_czasomierze_pracownik_start', 'idx_czasomierze_pracownik_miesiac'} <= indexes)
             self.assertEqual(history(), [])
         finally:
             drop_test_schema(schema, previous)

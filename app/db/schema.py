@@ -7,7 +7,7 @@ from app.remote.boundary import endpoint as office_endpoint
 from pathlib import Path
 from app.db.schema_baseline import init_db as _baseline_init_db
 from app.db.dao_conn import get_conn
-from app.db.invoice_description_schema import VERSION as SCHEMA_VERSION
+from app.db.workflow_index_schema import VERSION as SCHEMA_VERSION
 
 
 def init_db():
@@ -55,6 +55,8 @@ def init_db():
         apply_sent_copies(conn)
         from app.db.invoice_description_schema import apply as apply_invoice_description
         apply_invoice_description(conn)
+        from app.db.workflow_index_schema import apply as apply_workflow_indexes
+        apply_workflow_indexes(conn)
 
 
 @office_endpoint('app.db.schema.schema_is_current')
@@ -76,5 +78,5 @@ def upgrade_database():
     heads = set(ScriptDirectory.from_config(config).get_heads())
     # Some local checkouts retain the old service-tables branch. The release
     # branch already creates those tables in revisions 20261121_01 and _02.
-    target = "20261127_02" if heads == {"20261116_03", "20261127_02"} else "head"
+    target = SCHEMA_VERSION if heads == {"20261116_03", SCHEMA_VERSION} else "head"
     command.upgrade(config, target)

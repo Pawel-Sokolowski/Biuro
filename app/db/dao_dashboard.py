@@ -21,6 +21,7 @@ def _scalar(conn, query: str, params: tuple = ()) -> int:
 def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str, Any]:
     """Zbiera wszystkie dane widoczne na stronie głównej dla danego pracownika."""
     today = today or date.today()
+    day = today.isoformat()
     current_month = today.strftime("%Y-%m")
     # Biuro rozlicza miesiąc poprzedni, więc statystyki miesięczne dotyczą jego.
     month = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
@@ -36,26 +37,24 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
             "SELECT COUNT(*) FROM wiadomosci_email "
             "WHERE COALESCE(przeczytana, 0) = 0 AND COALESCE(usunieta, 0) = 0",
         )
-        data["zadania_otwarte"] = _scalar(
-            conn,
-            f"SELECT COUNT(*) FROM zadania WHERE pracownik_id = %s AND status IN ({placeholders})",
-            (pracownik_id, *OPEN_TASK_STATUSES),
-        )
-        data["zadania_zalegle"] = _scalar(
-            conn,
-            f"SELECT COUNT(*) FROM zadania WHERE pracownik_id = %s AND status IN ({placeholders}) "
-            "AND termin IS NOT NULL AND termin != '' AND substr(termin, 1, 10) < %s",
-            (pracownik_id, *OPEN_TASK_STATUSES, today.isoformat()),
-        )
+        task_counts = conn.execute(
+            "SELECT COUNT(*), COUNT(*) FILTER (WHERE termin != '' AND substr(termin, 1, 10) < %s) "
+            f"FROM zadania WHERE pracownik_id = %s AND status IN ({placeholders})",
+            (day, pracownik_id, *OPEN_TASK_STATUSES),
+        ).fetchone()
+        data["zadania_otwarte"], data["zadania_zalegle"] = task_counts
         data["sesje_dzisiaj"] = _scalar(
             conn,
-            "SELECT COUNT(*) FROM czasomierze WHERE pracownik_id = %s AND substr(rozpoczecie, 1, 10) = %s",
-            (pracownik_id, today.isoformat()),
+            "SELECT COUNT(*) FROM czasomierze WHERE pracownik_id = %s "
+            "AND rozpoczecie >= %s AND rozpoczecie < %s AND substr(rozpoczecie, 1, 10) = %s",
+            (pracownik_id, day, (today + timedelta(days=1)).isoformat(), day),
         )
         data["dokumenty_miesiac"] = _scalar(
             conn,
-            "SELECT COUNT(*) FROM dokumenty WHERE substr(data_wyst, 1, 7) = %s",
-            (month,),
+            # The range uses the index. The prefix keeps the legacy TEXT-date semantics.
+            "SELECT COUNT(*) FROM dokumenty WHERE data_wyst >= %s AND data_wyst < %s "
+            "AND substr(data_wyst, 1, 7) = %s",
+            (month, current_month, month),
         )
         data["sekundy_miesiac"] = _scalar(
             conn,

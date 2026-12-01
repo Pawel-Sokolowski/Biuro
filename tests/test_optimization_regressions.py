@@ -335,7 +335,7 @@ class BackgroundViewTests(TestCase):
         import time
         from types import SimpleNamespace
         from PyQt6.QtCore import QTimer
-        from PyQt6.QtWidgets import QWidget, QPushButton, QMessageBox
+        from PyQt6.QtWidgets import QWidget, QPushButton, QMessageBox, QComboBox
         from app.invoices.faktury_ui import FakturyPage
         from app.utils.background import CommandRunner
         from tests.base import QT_APP
@@ -347,6 +347,10 @@ class BackgroundViewTests(TestCase):
         page._generation_busy = False
         page._generation_progress = None
         page._current_month = lambda: "2026-10"
+        page.firma_combo = QComboBox(page)
+        page.firma_combo.addItem("Wszystkie firmy", None)
+        page.firma_combo.addItem("Klient", 42)
+        page.firma_combo.setCurrentIndex(1)
         page.btn_generate_all = QPushButton("Generate", page)
         page.btn_issue = QPushButton("Issue", page)
         page._invoice_commands = CommandRunner(page)
@@ -374,6 +378,8 @@ class BackgroundViewTests(TestCase):
         ):
             page._on_generate_clicked()
             self.assertTrue(page._generation_busy)
+            self.assertIn("Klient", confirm.call_args.args[2])
+            page.firma_combo.setCurrentIndex(0)
             page._on_generate_clicked()
             self.assertEqual(confirm.call_count, 1)
             deadline = time.monotonic() + 5
@@ -382,4 +388,5 @@ class BackgroundViewTests(TestCase):
             self.assertFalse(page._generation_busy)
             permitted.assert_any_call(page.pracownik_id)
         page.logic.generate_and_save_invoices_for_month.assert_called_once()
+        self.assertEqual(page.logic.generate_and_save_invoices_for_month.call_args.kwargs["firma_id"], 42)
         page.refresh_async.assert_called_once()

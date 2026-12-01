@@ -141,6 +141,52 @@ class ExtraActivityDialog(QDialog):
         self.accept()
 
 
+class EditExtraActivityDialog(QDialog):
+    def __init__(self, activity, actor_id, parent):
+        super().__init__(parent)
+        self.activity = activity
+        self.actor_id = actor_id
+        self.setWindowTitle("Edytuj czynność dodatkową")
+        layout = QFormLayout(self)
+        layout.addRow(QLabel(f"{activity['firma_nazwa']} — {activity['nazwa']}"))
+        self.month = MonthPicker(activity["miesiac"])
+        self.quantity = QDoubleSpinBox()
+        self.quantity.setDecimals(3)
+        self.quantity.setRange(0.001, max(1_000_000, float(activity["ilosc"])))
+        self.quantity.setValue(activity["ilosc"])
+        self.unit = QLineEdit(activity["jednostka"] or "szt.")
+        self.price = QDoubleSpinBox()
+        self.price.setDecimals(2)
+        self.price.setRange(0, max(100_000_000, float(activity["cena_netto"])))
+        self.price.setValue(activity["cena_netto"])
+        self.price.setSuffix(" PLN")
+        self.billable = QCheckBox("Uwzględnij na fakturze po wykonaniu")
+        self.billable.setChecked(bool(activity["fakturowac"]))
+        for label, widget in (("Miesiąc:", self.month), ("Ilość:", self.quantity),
+                              ("Jednostka:", self.unit), ("Cena netto za jednostkę:", self.price)):
+            layout.addRow(label, widget)
+        layout.addRow(self.billable)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def _save(self):
+        try:
+            dao_services.update_extra_activity(
+                self.activity["id"], self.actor_id, self.month.currentText(), self.quantity.value(),
+                self.price.value(), self.billable.isChecked(), self.unit.text(),
+            )
+        except (ValueError, PermissionError) as exc:
+            QMessageBox.warning(self, "Czynności dodatkowe", str(exc))
+            return
+        except Exception:
+            logger.exception("Błąd edycji czynności dodatkowej")
+            QMessageBox.warning(self, "Czynności dodatkowe", "Nie udało się zapisać czynności. Szczegóły w logach.")
+            return
+        self.accept()
+
+
 class ExtraActivitiesPage(QWidget):
     open_task = pyqtSignal(int)
     activities_changed = pyqtSignal()
@@ -178,7 +224,8 @@ class ExtraActivitiesPage(QWidget):
         self.table.cellDoubleClicked.connect(lambda *_: self._open_related_task())
         layout.addWidget(self.table)
         actions = FlowLayout()
-        for label, callback in (("Dodaj czynność i zadanie", self._add), ("Utwórz zadanie", self._create_task),
+        for label, callback in (("Dodaj czynność i zadanie", self._add), ("Edytuj czynność", self._edit),
+                                ("Usuń czynność", self._delete), ("Utwórz zadanie", self._create_task),
                                 ("Powiąż z zadaniem", self._link), ("Otwórz zadanie", self._open_related_task),
                                 ("Oznacz jako wykonane", self._complete), ("Odśwież", self.refresh)):
             button = QPushButton(label)
@@ -268,6 +315,33 @@ class ExtraActivitiesPage(QWidget):
                                      self.company_filter.currentData(), self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._changed()
+
+    def _edit(self):
+        row = self._selected()
+        if row is not None and EditExtraActivityDialog(row, self.actor_id, self).exec() == QDialog.DialogCode.Accepted:
+            self._changed()
+
+    def _delete(self):
+        row = self._selected()
+        if row is None:
+            return
+        answer = QMessageBox.question(
+            self, "Usuń czynność dodatkową",
+            f"Czy usunąć czynność „{row['nazwa']}” za {row['miesiac']}? Powiązane zadanie pozostanie na liście zadań.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            dao_services.delete_extra_activity(row["id"], self.actor_id)
+        except (ValueError, PermissionError) as exc:
+            QMessageBox.warning(self, "Czynności dodatkowe", str(exc))
+            return
+        except Exception:
+            logger.exception("Błąd usuwania czynności dodatkowej")
+            QMessageBox.warning(self, "Czynności dodatkowe", "Nie udało się usunąć czynności. Szczegóły w logach.")
+            return
+        self._changed()
 
     def _create_task(self):
         row = self._selected()

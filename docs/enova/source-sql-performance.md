@@ -46,3 +46,18 @@ powiązanych z jedną firmą podaj każdy NIP oddzielnym `--nip`. Wyniki nie
 obejmują lokalnej walidacji, zapisu, danych z pamięci podręcznej ani
 niestandardowych zamienników SQL. Do zapisu planu pojedynczego zapytania
 uruchom polecenie bez `--workflow`.
+
+## Wszystkie firmy
+
+```powershell
+python -m scripts.profile_source_sql enova-counts 2026-11-01 2026-12-01 --all-companies --workflow --repeat 2
+python -m scripts.profile_source_sql platnik-monthly 2026-11-01 2026-12-01 --all-companies --workflow --repeat 2
+```
+
+Tryb korzysta z konfiguracji Biura. Enova przechodzi kolejno przez zapisane
+mapowania baz, dobiera formę księgowości i VAT dla danej firmy oraz wypisuje
+medianę, p95, maksimum i sumę dla każdego etapu i całego odczytu w każdym
+przebiegu. Nie wymusza czyszczenia pamięci podręcznej SQL Server. Płatnik
+wykonuje jeden wspólny odczyt na przebieg, więc jego statystyki dotyczą
+przebiegów całej partii. Pomiary wykluczają nieudane odczyty, które są
+raportowane osobno. Tryb nie obsługuje jawnego DSN ani zapisu planów.

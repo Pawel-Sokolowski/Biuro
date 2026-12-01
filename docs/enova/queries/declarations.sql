@@ -42,13 +42,11 @@ SourceDocuments AS (
     SELECT d.ID, d.OkresTo, d.NumerNumer, d.Bufor,
            UPPER(REPLACE(REPLACE(COALESCE(NULLIF(e.XmlDocument.value('(//*[local-name()="KodFormularza"]/text())[1]', 'nvarchar(64)'), N''),
                NULLIF(f.Symbol, N''), d.NumerSymbol), N'-', N''), N' ', N'')) AS FormKey,
-           e.ID AS ElectronicID, e.StatusEDeklaracji,
-           TRY_CONVERT(xml, CASE WHEN LEFT(CAST(e.Potwierdzenie AS nvarchar(max)), 5) = N'<?xml' AND CHARINDEX(N'?>', CAST(e.Potwierdzenie AS nvarchar(max))) > 0
-                   THEN SUBSTRING(CAST(e.Potwierdzenie AS nvarchar(max)), CHARINDEX(N'?>', CAST(e.Potwierdzenie AS nvarchar(max))) + 2, 2147483647) ELSE CAST(e.Potwierdzenie AS nvarchar(max)) END) AS Confirmation
+           e.ID AS ElectronicID, e.StatusEDeklaracji
     FROM dbo.Deklaracje d
     LEFT JOIN dbo.DefDokumentow f ON f.ID = d.Definicja
     OUTER APPLY (
-        SELECT TOP (1) x.ID, x.StatusEDeklaracji, x.Potwierdzenie,
+        SELECT TOP (1) x.ID, x.StatusEDeklaracji,
                TRY_CONVERT(xml, CASE WHEN LEFT(CAST(x.Dokument AS nvarchar(max)), 5) = N'<?xml' AND CHARINDEX(N'?>', CAST(x.Dokument AS nvarchar(max))) > 0
                    THEN SUBSTRING(CAST(x.Dokument AS nvarchar(max)), CHARINDEX(N'?>', CAST(x.Dokument AS nvarchar(max))) + 2, 2147483647) ELSE CAST(x.Dokument AS nvarchar(max)) END) AS XmlDocument
         FROM dbo.EDeklaracje x WHERE x.Deklaracja = d.ID ORDER BY x.ID DESC
@@ -74,9 +72,13 @@ Ranked AS (
     FROM Forms WHERE FormName IS NOT NULL
 ),
 Results AS (
-    SELECT d.*, t.StatusETransmisji,
-           d.Confirmation.value('(//*[local-name()="NumerReferencyjny"]/text())[1]', 'nvarchar(256)') AS Receipt
+    SELECT d.*, t.StatusETransmisji, x.Confirmation,
+           x.Confirmation.value('(//*[local-name()="NumerReferencyjny"]/text())[1]', 'nvarchar(256)') AS Receipt
     FROM Ranked d
+    LEFT JOIN dbo.EDeklaracje e ON e.ID = d.ElectronicID
+    CROSS APPLY (SELECT CAST(e.Potwierdzenie AS nvarchar(max)) AS Body) u
+    CROSS APPLY (SELECT TRY_CONVERT(xml, CASE WHEN LEFT(u.Body, 5) = N'<?xml' AND CHARINDEX(N'?>', u.Body) > 0
+        THEN SUBSTRING(u.Body, CHARINDEX(N'?>', u.Body) + 2, 2147483647) ELSE u.Body END) AS Confirmation) x
     OUTER APPLY (
         SELECT TOP (1) x.StatusETransmisji FROM dbo.ETransmisje x
         WHERE x.EDeklaracja = d.ElectronicID AND x.Typ = 2 ORDER BY x.Czas DESC, x.ID DESC

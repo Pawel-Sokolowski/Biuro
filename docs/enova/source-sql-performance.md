@@ -2,10 +2,16 @@
 
 Uruchom z katalogu repozytorium na kopii bazy SQL Server z reprezentatywną
 historią. Użyj środowiska z zależnościami z `requirements-enova.lock`,
-sterownikiem Microsoft ODBC i kontem z uprawnieniami SELECT. Ustaw
-`BIURO_SQLSERVER_PROFILE_DSN` na connection string wybranej bazy. Polecenia
-uruchamiają wbudowane zapytania Biura, wypisują liczbę wierszy i statystyki IO
-oraz czasu SQL Server. Data końcowa jest wyłączna.
+sterownikiem Microsoft ODBC i kontem z uprawnieniami SELECT. Profiler wczytuje
+`.env` Biura. Gdy nie ustawiono `BIURO_SQLSERVER_PROFILE_DSN`, używa `DB_URL`
+do odczytania ustawień połączenia SQL Server zapisanych w Biurze. Dla Enovy
+wybiera bazę z powiązania NIP, a dla Płatnika bazę z ustawień Płatnika.
+Zapisane hasło wymaga klucza `BIO_ENCRYPTION_KEY`. Gdy w ustawieniach
+brakuje zapisanego hasła, można podać parę `sql_user` i `sql_password` w `.env`.
+
+Aby wskazać inną bazę SQL Server, ustaw `BIURO_SQLSERVER_PROFILE_DSN` w
+`.env` lub w środowisku terminala. Polecenia wypisują liczbę wierszy oraz
+statystyki IO i czasu SQL Server. Data końcowa jest wyłączna.
 
 ```sh
 python -m scripts.profile_source_sql enova-counts 2026-11-01 2026-12-01 --nip "$COMPANY_NIP" --ledger KPIR --vat

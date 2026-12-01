@@ -17,7 +17,8 @@ class TimerReviewTests(DbTestCase):
             service = conn.execute("INSERT INTO uslugi_dodatkowe(nazwa,cena_netto,stawka_vat) VALUES ('Billable',60,'23') RETURNING id").fetchone()[0]
         logic = MonthlyViewLogic(1)
         logic.set_month('2026-10')
-        logic.toggle_stoper(company, 'ksiegowosc')
+        with mock.patch('app.utils.months.default_month_for_employee', return_value='2026-10'):
+            logic.toggle_stoper(company, 'ksiegowosc')
         logic._durable_timers['ksiegowosc'].monotonic_start -= 60
         logic.set_month('2026-11')
         with mock.patch('app.monthly_view.monthly_view_logic.add_invoice_item_for_service') as billing:

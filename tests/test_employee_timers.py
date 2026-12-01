@@ -119,9 +119,12 @@ class EmployeeTimersTests(DbTestCase):
         dialog.minutes.setValue(5)
         self.assertEqual(dialog.values()[2],7500)
         self.assertEqual(dialog.timestamps(),{})
-        view = TimerRecordsDialog(None,self.employee,employee_view=True)
+        with mock.patch('app.monthly_view.timer_records_dialog.default_month_for_employee', return_value='2026-11'):
+            view = TimerRecordsDialog(None,self.employee,employee_view=True)
         self.addCleanup(view.close)
-        view.month.setCurrentText('2026-10')
+        self.assertEqual(view.table.rowCount(), 0)
+        view.month._buttons[9].click()
+        self.assertEqual(view.month.monthText(), '2026-10')
         self.assertEqual(view.employee.currentData(),self.employee)
         self.assertEqual(view.table.rowCount(),1)
 

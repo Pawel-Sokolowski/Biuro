@@ -50,31 +50,54 @@ class SaldeoClientEmailTests(unittest.TestCase):
         self.assertEqual(params, ("kontakt@example.com", 1, "Klient"))
 
 
-class SaldeoImportCompatibilityTests(unittest.TestCase):
-    def test_older_server_denial_explains_service_update(self):
+class SaldeoDesktopImportTests(unittest.TestCase):
+    def test_preview_reads_synced_mail_without_an_import_operation(self):
+        from app.remote import saldeo_client_emails as desktop
+
+        subject = "Klient Rozliczenie ZUS za miesiąc wrzesień 2026"
+        company = {"id": 1, "nazwa": "Klient", "nazwa_saldeo_firmy": "Klient", "adres_email": ""}
+        row = {"id": 10, "konto_id": 2, "server_name": "INBOX", "uid": "5", "message_id": "<5@example.com>",
+               "temat": subject, "nadawca": saldeo.SALDEO_SENDER}
+        message = EmailMessage()
+        message["Message-ID"] = row["message_id"]
+        message["Subject"] = subject
+        message["From"] = saldeo.SALDEO_SENDER
+        message["To"] = "kontakt@example.com"
+        message["Cc"] = "biuro@example.org"
+
+        with patch.object(desktop, "is_administrator", return_value=True), \
+             patch.object(desktop, "get_all_email_accounts", return_value=[{"id": 2, "email": "biuro@example.org"}]), \
+             patch.object(desktop, "list_companies", return_value=[{"id": 1}]), \
+             patch.object(desktop, "get_company", return_value=company), \
+             patch.object(desktop, "search_messages", return_value=[row]), \
+             patch.object(desktop, "read_message", return_value=message.as_bytes()), \
+             patch.object(desktop, "load_raw_message") as raw, \
+             patch.object(saldeo, "preview_client_emails") as remote:
+            result = desktop.preview_client_emails(7)
+        self.assertEqual(result["rows"][0]["addresses"], ["kontakt@example.com"])
+        self.assertEqual(result["unreadable"], 0)
+        raw.assert_not_called()
+        remote.assert_not_called()
+
+    def test_mismatched_local_message_uses_already_stored_copy(self):
+        from app.remote import saldeo_client_emails as desktop
+
+        row = {"id": 10, "konto_id": 2, "server_name": "INBOX", "uid": "5", "message_id": "<5@example.com>"}
+        with patch.object(desktop, "read_message", return_value=b"Message-ID: <old@example.com>\r\n\r\n"), \
+             patch.object(desktop, "load_raw_message", return_value=b"To: kontakt@example.com\r\n\r\n") as raw:
+            self.assertEqual(str(desktop._read_stored_headers(row)["To"]), "kontakt@example.com")
+        raw.assert_called_once_with(10)
+
+    def test_older_server_uses_normal_company_editor_and_preserves_a_filled_address(self):
         from types import SimpleNamespace
         from app.remote import saldeo_client_emails as desktop
 
+        rows = [{"company_id": key, "saldeo_name": "Klient", "address": "kontakt@example.com"} for key in (1, 2)]
+        companies = [{"nazwa_saldeo_firmy": "Klient", "adres_email": address}
+                     for address in ("", "existing@example.com")]
         with patch.object(desktop, "client", return_value=SimpleNamespace(server_features=set())), \
-             patch.object(saldeo, "preview_client_emails", side_effect=desktop.OfficePermissionDenied("Brak uprawnień")):
-            with self.assertRaisesRegex(desktop.OfficePermissionDenied, "usługa HTTPS Biuro"):
-                desktop.preview_client_emails(7)
-
-    def test_server_with_feature_preserves_permission_denial(self):
-        from types import SimpleNamespace
-        from app.remote import saldeo_client_emails as desktop
-
-        connection = SimpleNamespace(server_features={"saldeo_client_emails"})
-        with patch.object(desktop, "client", return_value=connection), \
-             patch.object(saldeo, "apply_client_emails", side_effect=desktop.OfficePermissionDenied("Brak uprawnień")):
-            with self.assertRaisesRegex(desktop.OfficePermissionDenied, "^Brak uprawnień$"):
-                desktop.apply_client_emails([], 7)
-
-    def test_original_import_server_can_succeed_without_feature_advertisement(self):
-        from types import SimpleNamespace
-        from app.remote import saldeo_client_emails as desktop
-
-        result = {"rows": [], "unreadable": 0}
-        with patch.object(desktop, "client", return_value=SimpleNamespace(server_features=set())), \
-             patch.object(saldeo, "preview_client_emails", return_value=result):
-            self.assertEqual(desktop.preview_client_emails(7), result)
+             patch.object(desktop, "is_administrator", return_value=True), \
+             patch.object(desktop, "get_company", side_effect=companies), \
+             patch.object(desktop, "save_company") as save:
+            self.assertEqual(desktop.apply_client_emails(rows, 7), 1)
+        save.assert_called_once_with({"id": 1, "adres_email": "kontakt@example.com"}, 7)

@@ -183,6 +183,25 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         self.assertIsNone(row['sent_at'])
         self.assertNotIn('<Potwierdzenie', str(row))
 
+    def test_annual_pit_11_preserves_all_documents_and_cit_8r_is_cit_8(self):
+        self.declaration(identity=1, form='PIT-11', number=1, confirmation=receipt('PIT-REF-1'))
+        self.declaration(identity=2, form='PIT-11', number=2, confirmation=receipt('PIT-REF-2'))
+        self.declaration(identity=3, form='CIT-8R', number=1, confirmation=receipt('CIT-REF'))
+        self.writer.execute("""
+            UPDATE dbo.Deklaracje SET OkresTo='2024-12-31',
+                NumerSymbol=CASE ID WHEN 1 THEN 'PIT11/2024/12/01' WHEN 2 THEN 'PIT11/2024/12/02'
+                                     ELSE 'CIT8R/2024/12/01' END
+        """)
+        self.writer.execute("""
+            INSERT INTO dbo.Deklaracje VALUES (4, '2024-12-31', 3, 0, 1, 'PIT11/2024/12/03', 0)
+        """)
+        rows = self.query('declarations.sql', start=date(2024, 1, 1), end=date(2025, 1, 1))
+        self.assertEqual({(row['form'], row['department'], row['source_id'], row['upo']) for row in rows},
+                         {('PIT-11', 'payroll', '1', 'PIT-REF-1'), ('PIT-11', 'payroll', '2', 'PIT-REF-2'),
+                          ('CIT-8', 'accounting', '3', 'CIT-REF'), ('PIT-11', 'payroll', '4', '')})
+        self.assertEqual({row['miesiac'] for row in rows}, {'2024-12'})
+        self.assertIn('PIT11/2024/12/01', {row['document_number'] for row in rows})
+
     def test_latest_pending_correction_does_not_inherit_an_older_upo(self):
         self.declaration(identity=1, confirmation=receipt(), number=1)
         self.declaration(identity=2, status=2, number=2, form='VAT-UEK')

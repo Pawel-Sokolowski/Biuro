@@ -1,6 +1,6 @@
 """Comparison and follow-up rules; missing source reads are never zero-filled."""
 from datetime import date, timedelta
-from app.integrations.enova.accounting import accounting_breakdown, decoded, documents, declaration_entries
+from app.integrations.enova.accounting import accounting_breakdown, decoded, documents, monthly_declaration_entries
 from app.integrations.enova.checking import history_months
 
 HR_LABELS = {'employee': 'Pracownicy z Enovy', 'contract_end': 'Koniec umowy',
@@ -86,7 +86,7 @@ def needs_attention(row, department, today, days=30, month=None):
     """
     if department == 'accounting' and documents_need_attention(row, department, month):
         return True
-    if any(declaration_issue(entry) for entry in declaration_entries(row, department)):
+    if any(declaration_issue(entry) for entry in monthly_declaration_entries(row, department)):
         return True
     return department == 'payroll' and any(hr_status(event, today, days) in
         ('Po terminie', 'Dzisiaj', 'Zbliża się termin', 'Brak terminu')

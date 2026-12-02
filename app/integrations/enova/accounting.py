@@ -3,7 +3,7 @@ from app.remote.boundary import endpoint as office_endpoint
 import calendar
 import datetime
 import json
-from app.accounting.report_types import LEGACY_VAT_FORMS, form_key
+from app.accounting.report_types import ANNUAL_TAX_KEYS, LEGACY_VAT_FORMS, form_key
 from app.db.company_labels import company_label_sql, short_company_name_sql
 from app.db.dao_conn import get_conn
 from app.security.authorization import allowed_tabs, assigned_company_ids
@@ -209,6 +209,11 @@ def declaration_entries(row, department):
             entry['upo_confirmed_at'] = entry.get('imported_at') or entry.get('upo_at')
             entry['upo_source'] = 'status Enova'
     return result
+
+
+def monthly_declaration_entries(row, department):
+    return [entry for entry in declaration_entries(row, department)
+            if form_key(entry['form']) not in ANNUAL_TAX_KEYS]
 
 
 def declarations(row, department):

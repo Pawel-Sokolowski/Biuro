@@ -42,6 +42,17 @@ class CheckingRulesTests(TestCase):
             validate_declarations([row, row], SOURCE, ['2026-11'])
         self.assertEqual(validate_declarations([], SOURCE, ['2026-11']), {'2026-11': []})
 
+    def test_annual_pit_11_rows_can_be_distinguished_by_enova_document_id(self):
+        annual = {'nip': NIP, 'miesiac': '2024-12', 'department': 'payroll', 'form': 'PIT-11',
+                  'status': 'accepted', 'upo': 'REF', 'sent_at': None, 'upo_at': None}
+        rows = [{**annual, 'source_id': '41', 'document_number': 'PIT11/2024/12/01'},
+                {**annual, 'source_id': '42'}]
+        entries = validate_declarations(rows, SOURCE, ['2024-12'])['2024-12']
+        self.assertEqual([entry['source_id'] for entry in entries], ['41', '42'])
+        self.assertEqual(entries[0]['document_number'], 'PIT11/2024/12/01')
+        with self.assertRaises(ValueError):
+            validate_declarations([rows[0], rows[0]], SOURCE, ['2024-12'])
+
     def test_unknown_tax_status_preserves_raw_code_without_inventing_dates_or_acceptance(self):
         row = {'nip': NIP, 'miesiac': '2026-11', 'department': 'accounting', 'form': 'VAT-UE',
                'status': 'unknown', 'raw_status': 'Enova=17; MF=200',
@@ -229,6 +240,47 @@ class CheckingIntegrationTests(DbTestCase):
         table = page.declaration_tables['accounting']
         self.assertEqual({table.item(i, 3).text() for i in range(table.rowCount())}, {'JPK_VAT', 'VAT-UE'})
 
+    def test_annual_tax_report_uses_year_and_keeps_predictions_separate_from_filings(self):
+        from app.accounting.accounting_ui import AccountingPage
+        from app.accounting.annual_tax import read_year
+
+        other = self.make_company('Spółka roczna', forma_opodatkowania='CIT 9%')
+        form = {'department': 'payroll', 'form': 'PIT-11', 'status': 'accepted', 'upo': 'REF'}
+        with get_conn() as conn:
+            for year, entries in ((2023, [form]), (2024, [{**form, 'source_id': '1'}, {**form, 'source_id': '2'}])):
+                save_snapshot(conn, 'enova_checking', self.company, f'{year}-12', {'declarations': entries})
+        payload = read_year(self.admin, 2024, 'payroll')
+        company = next(row for row in payload['companies'] if row['id'] == self.company)
+        self.assertEqual([entry['source_id'] for entry in company['declarations']], ['1', '2'])
+        self.assertIn('PIT-11', company['expected'])
+        following = read_year(self.admin, 2025, 'payroll')
+        company = next(row for row in following['companies'] if row['id'] == self.company)
+        self.assertEqual(company['declarations'], [])
+        self.assertFalse(company['checked'])
+        self.assertIn('poprzednim roku', company['expected']['PIT-11'])
+        accounting = read_year(self.admin, 2024, 'accounting')
+        company = next(row for row in accounting['companies'] if row['id'] == other)
+        self.assertEqual(company['expected'], {'CIT-8': 'Zakres rozliczenia rocznego'})
+
+        page = AccountingPage(self.admin, department='payroll')
+        self.addCleanup(page.close)
+        month_before = page.month.currentText()
+        page.month._view_year = 2024
+        page.month._choose_year()
+        selector = page.report_selectors['payroll']
+        self.assertEqual(selector.currentData(), 'annual_tax')
+        self.assertEqual(selector.findData('form:PIT11'), -1)
+        panel = page.annual_tax_panels['payroll']
+        self.assertEqual(panel.year.value(), 2024)
+        panel.rows = payload['companies']
+        panel.render()
+        self.assertEqual(panel.table.rowCount(), 2)
+        self.assertEqual(panel.table.item(0, 6).text(), 'Przyjęty (UPO)')
+        panel.table.selectRow(0)
+        self.assertEqual(page.selected_company_ids(), [self.company])
+        selector.setCurrentIndex(selector.findData('documents'))
+        self.assertEqual(page.month.currentText(), month_before)
+
     def test_platnik_actions_are_available_from_the_default_payroll_report(self):
         from app.accounting.accounting_ui import AccountingPage
 
@@ -329,7 +381,7 @@ class CheckingIntegrationTests(DbTestCase):
 
     def test_payroll_view_shows_employee_declarations_and_hr_without_comparisons(self):
         from app.accounting.accounting_ui import AccountingPage
-        entry = {'department': 'payroll', 'form': 'PIT-11', 'status': 'not_sent',
+        entry = {'department': 'payroll', 'form': 'ZUS RCA', 'status': 'not_sent',
                  'employee_id': '23', 'employee_name': 'Anna Test', 'upo': '', 'source_system': 'enova'}
         row = {'id': self.company, 'nazwa': 'Firma Test', 'nip': NIP, 'kadrowa': 'Kadrowa Biura',
                'forma_opodatkowania': 'Ryczałt', 'history': [],

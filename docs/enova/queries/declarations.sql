@@ -1,5 +1,6 @@
 -- Bundled accounting declaration reader. Verified tables: Soneta EnovaDB Deklaracje.business.xml.
 -- Read only; latest numbered declaration/correction per reporting month and normalized form.
+-- Personal annual forms retain distinct source IDs even when the recipient is unavailable.
 -- Internal enum values verified in Soneta.Deklaracje 2506.0.0, 2606.0.1, 2610.0.2.
 -- Enova states and MF response codes are separate namespaces.
 -- Transmission attempts are NOT declaration submission dates. Stamp is rowversion, not a date.
@@ -39,9 +40,12 @@ Company AS (
       AND NOT EXISTS (SELECT 1 FROM ValidNips)
 ),
 SourceDocuments AS (
-    SELECT d.ID, d.OkresTo, d.NumerNumer, d.Bufor,
-           UPPER(REPLACE(REPLACE(COALESCE(NULLIF(e.XmlDocument.value('(//*[local-name()="KodFormularza"]/text())[1]', 'nvarchar(64)'), N''),
-               NULLIF(f.Symbol, N''), d.NumerSymbol), N'-', N''), N' ', N'')) AS FormKey,
+    SELECT d.ID, d.OkresTo, d.NumerNumer, d.NumerSymbol, d.Bufor,
+           COALESCE(NULLIF(UPPER(REPLACE(REPLACE(e.XmlDocument.value(
+               '(//*[local-name()="KodFormularza"]/text())[1]', 'nvarchar(64)'), N'-', N''), N' ', N'')), N''),
+               CASE WHEN nr.FormKey IN (N'CIT8', N'CIT8R', N'CIT8E', N'PIT11', N'PIT4R', N'PIT8AR',
+                                        N'PIT28', N'PIT36', N'PIT36L') THEN nr.FormKey END,
+               NULLIF(UPPER(REPLACE(REPLACE(f.Symbol, N'-', N''), N' ', N'')), N''), nr.FormKey) AS FormKey,
            e.ID AS ElectronicID, e.StatusEDeklaracji
     FROM dbo.Deklaracje d
     LEFT JOIN dbo.DefDokumentow f ON f.ID = d.Definicja
@@ -51,6 +55,8 @@ SourceDocuments AS (
                    THEN SUBSTRING(CAST(x.Dokument AS nvarchar(max)), CHARINDEX(N'?>', CAST(x.Dokument AS nvarchar(max))) + 2, 2147483647) ELSE CAST(x.Dokument AS nvarchar(max)) END) AS XmlDocument
         FROM dbo.EDeklaracje x WHERE x.Deklaracja = d.ID ORDER BY x.ID DESC
     ) e
+    CROSS APPLY (SELECT UPPER(REPLACE(REPLACE(
+        LEFT(d.NumerSymbol, CHARINDEX(N'/', CONCAT(d.NumerSymbol, N'/')) - 1), N'-', N''), N' ', N'')) AS FormKey) nr
     CROSS JOIN Parameters p
     WHERE d.OkresTo >= p.DateFrom AND d.OkresTo < p.DateTo
       AND (d.Deklaracja IS NULL OR d.Deklaracja = 0)
@@ -61,13 +67,17 @@ Forms AS (
         WHEN FormKey IN (N'VATUE', N'VATUEK') THEN N'VAT-UE'
         WHEN FormKey IN (N'PIT5', N'PIT5L', N'PIT', N'PPE') THEN N'PIT'
         WHEN FormKey IN (N'CIT2', N'CIT') THEN N'CIT'
-        WHEN FormKey = N'CIT8' THEN N'CIT-8'
+        WHEN FormKey IN (N'CIT8', N'CIT8R') THEN N'CIT-8'
+        WHEN FormKey = N'CIT8E' THEN N'CIT-8E'
+        WHEN FormKey IN (N'PIT11', N'PIT4R', N'PIT8AR', N'PIT28', N'PIT36', N'PIT36L')
+            THEN STUFF(FormKey, 4, 0, N'-')
         WHEN FormKey IN (N'VAT8', N'VAT9M', N'VAT12', N'VAT27') THEN STUFF(FormKey, 4, 0, N'-')
         ELSE NULL END AS FormName
     FROM SourceDocuments
 ),
 Ranked AS (
-    SELECT *, ROW_NUMBER() OVER (PARTITION BY YEAR(OkresTo), MONTH(OkresTo), FormName
+    SELECT *, ROW_NUMBER() OVER (PARTITION BY YEAR(OkresTo), MONTH(OkresTo), FormName,
+                                CASE WHEN FormName IN (N'PIT-11', N'PIT-28', N'PIT-36', N'PIT-36L') THEN ID ELSE 0 END
                                 ORDER BY NumerNumer DESC, ID DESC) AS Position
     FROM Forms WHERE FormName IS NOT NULL
 ),
@@ -86,7 +96,10 @@ Results AS (
     WHERE d.Position = 1
 )
 SELECT c.nip, CONVERT(char(7), d.OkresTo, 120) AS miesiac,
-       N'accounting' AS department, d.FormName AS form, d.FormKey AS form_variant,
+       CASE WHEN d.FormName IN (N'PIT-11', N'PIT-4R', N'PIT-8AR') THEN N'payroll'
+            ELSE N'accounting' END AS department, d.FormName AS form, d.FormKey AS form_variant,
+       CONVERT(nvarchar(32), d.ID) AS source_id,
+       CASE WHEN d.NumerSymbol LIKE N'%/%' THEN d.NumerSymbol END AS document_number,
        CASE WHEN d.StatusEDeklaracji = 100 THEN N'cancelled'
             WHEN d.StatusETransmisji BETWEEN 400 AND 499 THEN N'rejected'
             WHEN d.StatusEDeklaracji = 99 THEN N'failed'

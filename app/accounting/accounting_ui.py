@@ -2,14 +2,14 @@ from app.utils.frozen_table import FrozenFirstColumnTable
 from datetime import datetime
 import sys
 from zoneinfo import ZoneInfo
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt, QSignalBlocker, QTimer
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QLineEdit, QComboBox, QTabWidget,
     QAbstractItemView, QCheckBox, QStackedWidget)
 from app.monthly_view.month_picker import MonthPicker
 from app.integrations.enova.accounting import (list_accounting, decoded, documents,
-                                                declaration_entries, sales_and_purchases, simple_accounting,
+                                                monthly_declaration_entries, sales_and_purchases, simple_accounting,
                                                 SIMPLE_DOCUMENT_TYPES)
 from app.integrations.enova.jpk import STATUSES
 from app.companies.cennik_keys import company_accounting_type
@@ -116,7 +116,7 @@ def _search_haystack(row):
 def _company_has_report(row, department, form):
     from app.companies.checking_obligations import report_applies
     return report_applies(row, form) or any(form_matches(entry['form'], form)
-                                           for entry in declaration_entries(row, department))
+                                           for entry in monthly_declaration_entries(row, department))
 
 
 class AccountingPage(QWidget):
@@ -147,7 +147,7 @@ class AccountingPage(QWidget):
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
         bar.addWidget(QLabel('Sprawdzanie'))
-        self.month = MonthPicker(self.period)
+        self.month = MonthPicker(self.period, allow_year=True)
         bar.addWidget(self.month)
         self.tax_filter = QComboBox()
         for label, value in [('Wszystkie formy', ''), ('KPiR', 'KPIR'), ('Ryczałt', 'RYCZALT'),
@@ -174,6 +174,8 @@ class AccountingPage(QWidget):
         self.tabs = QTabWidget()
         self.tables, self.comparison_tables, self.declaration_tables, self.declaration_filters = {}, {}, {}, {}
         self.report_selectors, self.report_stacks, self.report_indices = {}, {}, {}
+        from app.accounting.annual_tax_ui import AnnualTaxPanel
+        self.annual_tax_panels = {}
         for department, label in [('accounting', 'Księgowość'), ('payroll', 'Kadry')]:
             sections = QWidget()
             section_layout = QVBoxLayout(sections)
@@ -212,6 +214,9 @@ class AccountingPage(QWidget):
             self._add_report(department, 'Deklaracje i UPO — wszystkie', 'declarations', declaration_panel)
             for form in DEFAULT_FORMS[department]:
                 self._add_report(department, declaration_title(form), 'form:' + form_key(form), declaration_panel)
+            self.annual_tax_panels[department] = AnnualTaxPanel(
+                actor_id, department, self.selected_company_ids, sections)
+            self._add_report(department, 'Deklaracje roczne', 'annual_tax', self.annual_tax_panels[department])
             if department == 'payroll':
                 panel = QWidget()
                 panel_layout = QVBoxLayout(panel)
@@ -273,12 +278,24 @@ class AccountingPage(QWidget):
         self.source_note.setWordWrap(True)
         layout.addWidget(self.source_note)
         self.tabs.currentChanged.connect(self._report_changed)
-        self.month.monthChanged.connect(self.refresh_async)
+        self.month.monthChanged.connect(self._period_changed)
         self.apply_department_default()
         if self._fixed_department:
             self.tabs.tabBar().hide()
             self.tabs.currentChanged.connect(self.apply_department_default)
         self.filter_rows()
+
+    def _period_changed(self, period):
+        if len(period) == 4:
+            self.month.setCurrentText(self.period)
+            department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
+            panel = self.annual_tax_panels[department]
+            with QSignalBlocker(panel.year):
+                panel.year.setValue(int(period))
+            selector = self.report_selectors[department]
+            selector.setCurrentIndex(selector.findData('annual_tax'))
+            return
+        self.refresh_async()
 
     def set_month(self, month: str):
         datetime.strptime(month, '%Y-%m')
@@ -330,7 +347,7 @@ class AccountingPage(QWidget):
         try:
             # Choices survive filters/month changes so a selected report never silently changes.
             for row in self.rows:
-                for entry in declaration_entries(row, department):
+                for entry in monthly_declaration_entries(row, department):
                     key = 'form:' + form_key(entry['form'])
                     if key not in self.report_indices[department]:
                         index = self.report_indices[department]['declarations']
@@ -360,17 +377,23 @@ class AccountingPage(QWidget):
     def annual_zus_selected(self):
         return self.tabs.currentIndex() == 1 and str(self.report_selectors['payroll'].currentData()).startswith('annual:')
 
+    def annual_tax_selected(self):
+        department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
+        return self.report_selectors[department].currentData() == 'annual_tax'
+
     def contributions_selected(self):
         return self.tabs.currentIndex() == 1 and self.report_selectors['payroll'].currentData() == 'contributions'
 
     def update_period_controls(self,*_):
-        annual = self.yearly_selected() or self.annual_zus_selected()
+        annual_tax = self.annual_tax_selected()
+        annual = annual_tax or self.yearly_selected() or self.annual_zus_selected()
         contributions = self.contributions_selected()
         for widget in (self.month,self.tax_filter,self.source_note):
             widget.setVisible(not annual)
         for widget in (self.attention, self.message):
             widget.setVisible(not annual and not contributions)
         if hasattr(self,'refresh_controls'):
+            self.refresh_controls.setVisible(not annual_tax)
             payroll = self.tabs.currentIndex()==1
             self.refresh_controls.buttons['enova'].setVisible(not annual and not contributions)
             self.refresh_controls.buttons['ezla'].setVisible(payroll and not annual and not contributions)
@@ -384,13 +407,16 @@ class AccountingPage(QWidget):
         if self.annual_zus_selected():
             return self.annual_zus_panel.companies()
         department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
+        if self.annual_tax_selected():
+            return self.annual_tax_panels[department].rows
         form = self._selected_form(department)
         return [row for row in self.rows if not form or _company_has_report(row, department, form)]
 
     def selected_company_ids(self):
         department = 'payroll' if self.tabs.currentIndex()==1 else 'accounting'
         key = self.report_selectors[department].currentData() or 'documents'
-        table = (self.annual_zus_panel.table if key.startswith('annual:') else
+        table = (self.annual_tax_panels[department].table if key == 'annual_tax' else
+                 self.annual_zus_panel.table if key.startswith('annual:') else
                  self.holiday_panel.table if key=='holidays' else self.ezla_panel.table if key=='ezla'
                  else self.contribution_table if key=='contributions'
                  else self.hr_table if key.startswith('hr') else self.comparison_tables['accounting'] if key=='comparison'
@@ -420,6 +446,10 @@ class AccountingPage(QWidget):
             return
         if self.annual_zus_selected():
             self.annual_zus_panel.refresh()
+            return
+        if self.annual_tax_selected():
+            department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
+            self.annual_tax_panels[department].refresh()
             return
         month = self.month.monthText()
         if self.contributions_selected() and month != self.period:
@@ -481,7 +511,7 @@ class AccountingPage(QWidget):
     def _report_attention(self, row, department, today, horizon):
         selected = self._selected_form(department)
         if selected:
-            entries = [entry for entry in declaration_entries(row, department) if form_matches(entry['form'], selected)]
+            entries = [entry for entry in monthly_declaration_entries(row, department) if form_matches(entry['form'], selected)]
             from app.accounting.report_types import EVENT_FORMS
             if form_key(selected) in EVENT_FORMS and not entries and decoded(row.get('platnik_declarations')).get('imported_at'):
                 return False  # No registration event is not a missed monthly filing.
@@ -503,6 +533,9 @@ class AccountingPage(QWidget):
         department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
         report = self.report_selectors[department].currentData() or 'documents'
         self.report_stacks[department].setCurrentIndex(self.report_indices[department][report])
+        if report == 'annual_tax':
+            self.annual_tax_panels[department].set_search(self.search.text())
+            return
         if self.yearly_selected():
             self.holiday_panel.set_company_filter(self.search.text().strip())
             return
@@ -891,7 +924,7 @@ class AccountingPage(QWidget):
         selected = self.declaration_filters[department].currentData()
         records, receipts = [], []
         for row in rows:
-            entries = declaration_entries(row, department)
+            entries = monthly_declaration_entries(row, department)
             apply_not_sent = _not_sent_entry(row, department, form)
             if form:
                 entries = [entry for entry in entries if form_matches(entry['form'], form)]

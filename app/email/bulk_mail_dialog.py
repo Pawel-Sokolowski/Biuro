@@ -1,5 +1,7 @@
 """Company selection and review for paced office announcements."""
 import csv
+import logging
+from dataclasses import replace
 from datetime import datetime
 from math import ceil
 from pathlib import Path
@@ -13,13 +15,15 @@ from PyQt6.QtWidgets import (
 )
 
 from app.db.dao_companies import list_mailing_companies
-from app.email.bulk_mail import BulkMailPlan, BulkMailSender, client_addresses, filter_companies
+from app.email.bulk_mail import BulkMailPlan, BulkMailSender, client_addresses, filter_companies, signed_bulk_body
 from app.companies.company_names import company_display_name
 from app.companies.holiday_eligibility import list_candidates
 from app.email.email_actions import send_email_smtp
 from app.utils.background import CommandRunner, TaskRunner
 from app.utils.month_names import MONTHS_PL
 from app.utils.table_sorting import SortableItem, apply_header_sort, enable_header_sort
+
+logger = logging.getLogger(__name__)
 
 STATUS_LABELS = {'sent': 'Wysłano', 'blocked': 'Zablokowano przed wysłaniem',
                  'uncertain': 'Wynik niepotwierdzony', 'not_sent': 'Niewysłano'}
@@ -361,10 +365,13 @@ class BulkMailDialog(QDialog):
             self.send_button.setEnabled(False)
             self.status.setText('Wysyłanie wiadomości próbnej…')
 
+            actor_id = self.actor_id
+
             def send():
+                plain, html = signed_bulk_body(actor_id, body)
                 return send_email_smtp(
-                    account['id'], [address], '[TEST] ' + subject, body, attachments=attachments,
-                    save_copy=True, require_attachments=bool(attachments),
+                    account['id'], [address], '[TEST] ' + subject, plain, attachments=attachments,
+                    html_body=html, save_copy=True, require_attachments=bool(attachments),
                 )
 
             try:
@@ -415,8 +422,14 @@ class BulkMailDialog(QDialog):
                 self.holiday_mode.currentData()
             )
 
-        except ValueError as exc:
+            plain, html = signed_bulk_body(plan.actor_id, plan.body)
+            plan = replace(plan, body=plain, html_body=html)
+        except (ValueError, PermissionError) as exc:
             QMessageBox.warning(self, 'Mail masowy', str(exc))
+            return
+        except Exception:
+            logger.exception('Nie można przygotować stopki kampanii')
+            QMessageBox.warning(self, 'Mail masowy', 'Nie udało się przygotować stopki. Sprawdź połączenie z serwerem.')
             return
 
         review = QMessageBox(self)

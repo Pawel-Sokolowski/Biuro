@@ -1,6 +1,6 @@
 """Explicit, paced BCC campaigns. An uncertain SMTP result is never retried."""
 from app.remote.boundary import endpoint as office_endpoint
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.utils import getaddresses
 import re
 
@@ -41,7 +41,18 @@ def filter_companies(rows, *, query='', activity=None, tax=None, active_only=Tru
     return [row for row in rows if match(row)]
 
 
-from dataclasses import dataclass, field
+def signed_bulk_body(actor_id, body):
+    """Use the same employee signature and HTML rendering as the compose dialog."""
+    from app.email.signature import get_employee_signature, html_to_text, merge_signature
+
+    text, html = get_employee_signature(actor_id)
+    merged = merge_signature('', body, html, text)
+    if not merged:
+        return body, None
+    plain_signature = text or html_to_text(html)
+    plain = body.rstrip() + '\n\n' + plain_signature if plain_signature else body
+    return plain, merged
+
 
 @dataclass(frozen=True)
 class BulkMailPlan:
@@ -56,6 +67,7 @@ class BulkMailPlan:
     attachments: tuple[str, ...] = field(default_factory=tuple)
     holiday_month: str | None = None
     holiday_mode: str = 'eligible'
+    html_body: str | None = None
 
     def __post_init__(self):
         if self.holiday_month is not None:
@@ -139,7 +151,8 @@ def send_bulk_batch(plan, recipients):
         bcc=list(recipients),
         save_copy=True,
         attachments=list(plan.attachments),
-        **({'require_attachments': True} if plan.attachments else {})
+        **({'require_attachments': True} if plan.attachments else {}),
+        **({'html_body': plan.html_body} if plan.html_body else {})
     )
 
     return {
@@ -182,6 +195,8 @@ class BulkMailSender(QObject):
         def begin():
             if connection and 'bulk_mail_history' not in connection.server_features:
                 raise ValueError('Zaktualizuj worker, aby wysłać kampanię i zapisać jej historię.')
+            if connection and plan.html_body is not None and 'bulk_mail_signature' not in connection.server_features:
+                raise ValueError('Zaktualizuj serwer Biura i zaloguj się ponownie, aby wysłać kampanię ze stopką.')
             transport_plan = plan
             names = tuple(Path(path).name for path in plan.attachments)
             if connection:

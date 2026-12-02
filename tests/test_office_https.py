@@ -324,14 +324,16 @@ class OfficeHttpsTests(DbTestCase):
         from tests.test_review_optimizations import wait_until
 
         self.client.login('admin@biuro.pl', 'Admin12345')
+        self.assertIn('bulk_mail_signature', self.client.server_features)
         company = self.make_company('Wysyłka HTTPS', adres_email='client@example.test')
         with get_conn() as conn:
             conn.execute("INSERT INTO konta_email(id,email) VALUES (10,'office@example.test')")
             conn.execute('INSERT INTO pracownik_konto_email(pracownik_id,konto_id) VALUES (1,10)')
         notice = Path(self.temporary.name) / 'notice.txt'
         notice.write_text('Treść załącznika', encoding='utf-8')
-        plan = BulkMailPlan(999, 10, 'office@example.test', 'Temat', 'Treść',
-                            ((company, ('client@example.test',)),), attachments=(str(notice),))
+        html = '<p>Treść</p><p><strong>Stopka</strong></p>'
+        plan = BulkMailPlan(999, 10, 'office@example.test', 'Temat', 'Treść\n\nStopka',
+                            ((company, ('client@example.test',)),), attachments=(str(notice),), html_body=html)
         with mock.patch('app.remote.state._client', self.client), \
                 mock.patch('app.email.bulk_mail.send_email_smtp', return_value=(True, 'OK')) as smtp:
             sender = BulkMailSender()
@@ -358,6 +360,8 @@ class OfficeHttpsTests(DbTestCase):
             smtp.assert_called_once()
             self.assertEqual(Path(smtp.call_args.kwargs['attachments'][0]).name, 'notice.txt')
             self.assertTrue(smtp.call_args.kwargs['require_attachments'])
+            self.assertEqual(smtp.call_args.kwargs['html_body'], html)
+            self.assertEqual(smtp.call_args.kwargs['bcc'], ['client@example.test'])
 
     def test_selected_invoice_details_for_1000_records_use_one_https_operation(self):
         from app.db.dao_conn import get_conn

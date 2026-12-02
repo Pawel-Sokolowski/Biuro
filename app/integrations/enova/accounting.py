@@ -3,12 +3,13 @@ from app.remote.boundary import endpoint as office_endpoint
 import calendar
 import datetime
 import json
+from app.accounting.report_types import LEGACY_VAT_FORMS, form_key
 from app.db.company_labels import company_label_sql, short_company_name_sql
 from app.db.dao_conn import get_conn
 from app.security.authorization import allowed_tabs, assigned_company_ids
 from app.companies.cennik_keys import company_accounting_type
 from app.integrations.enova.checking import history_months
-from app.integrations.enova.document_types import PURCHASE_SYMBOLS, SALES_SYMBOLS
+from app.integrations.enova.document_types import PURCHASE_SYMBOLS, SALES_SYMBOLS, symbol
 
 
 SUBSTITUTION_KEYS = {'accounting': 'ksiegowosc', 'payroll': 'kadry'}
@@ -28,6 +29,17 @@ def accounting_breakdown(row, counts):
         key = 'SPU' if symbol in SALES_SYMBOLS else 'ZR' if symbol in PURCHASE_SYMBOLS else 'DW'
         grouped[key] += count
     return grouped
+
+
+def sales_and_purchases(counts, source_details):
+    """Use Enova's categories when available, including custom document symbols."""
+    if counts is None:
+        return None, None
+    saved = source_details.get('sales_purchases')
+    if saved is not None:
+        return tuple(saved)
+    return tuple(sum(count for code, count in counts.items() if symbol(code) in group)
+                 for group in (SALES_SYMBOLS, PURCHASE_SYMBOLS))
 
 
 def _employee_names(ids):
@@ -171,7 +183,8 @@ def declaration_entries(row, department):
     from app.companies.checking_obligations import report_applies
     report = decoded(row.get('checking'))
     result = [{**entry,'imported_at':report.get('declarations_imported_at') or report.get('imported_at')}
-              for entry in report.get('declarations') or [] if entry['department'] == department]
+              for entry in report.get('declarations') or []
+              if entry['department'] == department and form_key(entry['form']) not in LEGACY_VAT_FORMS]
     if department == 'payroll':
         snapshot = decoded(row.get('platnik_declarations'))
         result += [{**entry, 'imported_at': snapshot.get('imported_at')}

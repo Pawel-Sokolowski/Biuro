@@ -70,20 +70,22 @@ def hr_status(event, today=None, days=30):
     return 'Późniejszy termin'
 
 
+def documents_need_attention(row, department, month=None):
+    counts = documents(row, department)
+    if counts is None:
+        return True
+    expected = previous_active_types(row, month) if month and department == 'accounting' else set()
+    return any(counts.get(kind, 0) == 0 for kind in expected)
+
+
 def needs_attention(row, department, today, days=30, month=None):
     """Czy firma naprawdę wymaga uwagi: zaległość w dokumentach albo w deklaracji.
 
     Filtr nie może ukrywać zaległości dokumentów: brak dokumentów, które firma
     zwykle dostarcza w poprzednim miesiącu, jest właśnie powodem do uwagi.
     """
-    counts = documents(row, department)
-    full = bool(decoded(row.get('checking')))
-    if department == 'accounting':
-        if counts is None:
-            return True  # Brak odczytu dokumentów to też brak potwierdzenia.
-        expected = previous_active_types(row, month) if month else set()
-        if any(counts.get(kind, 0) == 0 for kind in expected):
-            return True
+    if department == 'accounting' and documents_need_attention(row, department, month):
+        return True
     if any(declaration_issue(entry) for entry in declaration_entries(row, department)):
         return True
     return department == 'payroll' and any(hr_status(event, today, days) in

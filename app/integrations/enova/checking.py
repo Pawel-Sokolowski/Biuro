@@ -36,6 +36,8 @@ def _store_accounting_breakdown(snapshot, count, divisor):
                                           'cash_transactions': count.cash_transactions}
     else:
         snapshot.pop('accounting_details', None)
+    if count.sales_purchases is not None:
+        snapshot.setdefault('accounting_details', {})['sales_purchases'] = count.sales_purchases
 
 
 @office_endpoint('app.integrations.enova.checking.import_document_year')

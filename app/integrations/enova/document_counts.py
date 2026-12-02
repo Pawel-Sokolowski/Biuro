@@ -436,7 +436,8 @@ def apply_counts(conn, company, source, counts, *, bank_divisor=3):
                          (company['id'], count.month, 'Enova: ' + source['database']))
         snapshot = {'documents': count.documents, 'bank_transactions': count.bank_transactions,
                     'cash_transactions': count.cash_transactions, 'by_type': count.by_type,
-                    'report_types': count.report_types, 'total': count.total, 'bank_divisor': bank_divisor,
+                    'report_types': count.report_types, 'sales_purchases': count.sales_purchases,
+                    'total': count.total, 'bank_divisor': bank_divisor,
                     'database': source['database'], 'accounting_type': source['accounting_type'],
                     'imported_at': datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()}
         save_snapshot(conn, 'enova_snapshot', company['id'], count.month, snapshot)

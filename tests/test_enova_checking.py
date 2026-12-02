@@ -167,6 +167,68 @@ class CheckingIntegrationTests(DbTestCase):
         self.assertEqual(page.table.item(0, 0).text(), 'B')
         page.close()
 
+    def test_documents_show_sales_totals_alongside_symbols_without_declaration_columns(self):
+        from app.accounting.accounting_ui import AccountingPage
+
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET forma_opodatkowania='Księgi rachunkowe' WHERE id=%s", (self.company,))
+        config = {'enabled': True, 'months_back': 1, 'sources': [SOURCE]}
+        data = {'nip': NIP, 'miesiac': '2026-11', 'dokumenty': 10, 'pozycje_bankowe': 0,
+                'rodzaje': {'SPT': 3, 'SPUUE': 4, 'Własna definicja': 2, 'ZP': 1},
+                'sprzedaz': 9, 'zakup': 1}
+        with patch('app.integrations.enova.checking.fetch_counts', return_value=[data]):
+            result, = run_checking_import(config, apply=True, today=date(2026, 11, 12), months=['2026-11'])
+        self.assertTrue(result['ok'], result)
+        company = next(row for row in list_accounting(self.admin, '2026-11') if row['id'] == self.company)
+        legacy = {'id': 999, 'nazwa': 'Starsze dane KH', 'forma_opodatkowania': 'KH',
+                  'snapshot': {'by_type': {'SPU': 1, 'SPT': 2, 'SPUUE': 4}}, 'ilosc_dok': 7}
+        unknown = {'id': 1000, 'nazwa': 'Brak danych', 'forma_opodatkowania': 'KH'}
+        simple = {'id': 1001, 'nazwa': 'KPiR', 'forma_opodatkowania': 'KPiR',
+                  'checking': {'documents': {'accounting': {'SPU': 2, 'ZR': 1, 'DW': 0}}}}
+        page = AccountingPage(self.admin, department='accounting')
+        self.addCleanup(page.close)
+        page.render([company, legacy, unknown, simple], '2026-11')
+        table = page.table
+        headers = [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())]
+        self.assertEqual(headers[-1], 'Ilość dokumentów\nWidok miesięczny')
+        self.assertFalse(any('JPK' in header or 'UPO' in header for header in headers))
+        self.assertNotIn('Ostatni odczyt', headers)
+
+        def shown(row, header):
+            return table.item(row, headers.index(header)).text()
+
+        self.assertEqual([shown(i, 'Sprzedaż') for i in range(4)], ['9', '7', '—', '2'])
+        self.assertEqual(shown(0, 'Zakup'), '1')
+        self.assertEqual(shown(0, 'SPT'), '3')
+        self.assertEqual(shown(0, 'SPUUE'), '4')
+        self.assertEqual(shown(1, 'SPU'), '1')
+        self.assertEqual(shown(3, 'SPU'), '—')
+        self.assertEqual(shown(0, 'Dokumenty razem'), '10')
+        selector = page.report_selectors['accounting']
+        self.assertGreaterEqual(selector.findData('form:JPKVAT'), 0)
+
+    def test_declaration_reports_show_jpk_vat_without_obsolete_vat_7_entries(self):
+        from app.accounting.accounting_ui import AccountingPage
+        from app.integrations.enova.accounting import declaration_entries
+
+        company = {'id': self.company, 'nazwa': 'Klient', 'status_vat': 'Czynny',
+                   'checking': {'declarations': [
+                       {'department': 'accounting', 'form': form, 'status': 'prepared', 'upo': ''}
+                       for form in ('VAT', 'VAT-7', 'VAT-7K', 'VAT-7D', 'VAT-UE')
+                   ]},
+                   'jpk': {'status': 'accepted', 'upo': 'REF', 'form_variant': 'JPK_V7M'}}
+        self.assertEqual({entry['form'] for entry in declaration_entries(company, 'accounting')},
+                         {'JPK_VAT', 'VAT-UE'})
+        page = AccountingPage(self.admin, department='accounting')
+        self.addCleanup(page.close)
+        page.render([company], '2026-11')
+        selector = page.report_selectors['accounting']
+        for key in ('VAT', 'VAT7', 'VAT7K', 'VAT7D'):
+            self.assertEqual(selector.findData('form:' + key), -1)
+        selector.setCurrentIndex(selector.findData('declarations'))
+        table = page.declaration_tables['accounting']
+        self.assertEqual({table.item(i, 3).text() for i in range(table.rowCount())}, {'JPK_VAT', 'VAT-UE'})
+
     def test_platnik_actions_are_available_from_the_default_payroll_report(self):
         from app.accounting.accounting_ui import AccountingPage
 

@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog,
     QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
     QTableWidget, QTextEdit, QVBoxLayout,
 )
@@ -16,7 +16,8 @@ from app.db.dao_companies import list_mailing_companies
 from app.email.bulk_mail import BulkMailPlan, BulkMailSender, client_addresses, filter_companies
 from app.companies.company_names import company_display_name
 from app.companies.holiday_eligibility import list_candidates
-from app.utils.background import TaskRunner
+from app.email.email_actions import send_email_smtp
+from app.utils.background import CommandRunner, TaskRunner
 from app.utils.month_names import MONTHS_PL
 from app.utils.table_sorting import SortableItem, apply_header_sort, enable_header_sort
 
@@ -39,6 +40,8 @@ class BulkMailDialog(QDialog):
         self._addresses = {}
         self._errors = {}
         self._result = None
+        self._test_busy = False
+        self._test_jobs = CommandRunner(self)
         self.attachments = []
         self.holiday_reader = TaskRunner(self)
         self.holiday_payload = None
@@ -135,8 +138,8 @@ class BulkMailDialog(QDialog):
             selection.addWidget(widget)
         selection.addStretch()
         layout.addLayout(selection)
-        hint = QLabel('Zmiana filtrów odznacza firmy poza wynikiem. Firmy bez poprawnego kontaktowego e-maila '
-                      'nie mogą zostać zaznaczone. Powtarzające się adresy otrzymają wiadomość tylko raz.')
+        hint = QLabel('Gdy firma nie ma głównego adresu e-mail, lista korzysta z kontaktów zapisanych w jej kartotece. '
+                      'Zmiana filtrów odznacza ukryte firmy. Powtarzające się adresy otrzymają wiadomość tylko raz.')
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -169,6 +172,9 @@ class BulkMailDialog(QDialog):
         layout.addWidget(self.details)
         actions = QHBoxLayout()
         self.send_button = QPushButton('Sprawdź i wyślij…')
+        self.test_button = QPushButton('Wyślij próbę…')
+        self.test_button.clicked.connect(self._send_test)
+        self.test_button.setEnabled(bool(accounts))
         self.stop_button = QPushButton('Zatrzymaj wysyłkę')
         self.stop_button.setEnabled(False)
         self.export_button = QPushButton('Zapisz raport…')
@@ -178,13 +184,13 @@ class BulkMailDialog(QDialog):
         self.stop_button.clicked.connect(self._stop)
         self.export_button.clicked.connect(self._export_report)
         close_button.clicked.connect(self.reject)
-        for widget in (self.send_button, self.stop_button, self.export_button, close_button):
+        for widget in (self.test_button, self.send_button, self.stop_button, self.export_button, close_button):
             actions.addWidget(widget)
         layout.addLayout(actions)
         self.sender = BulkMailSender(self)
         self.sender.progress.connect(self._progress)
         self.sender.finished.connect(self._finished)
-        self._controls = (self.account, self.subject, self.body, self.activity, self.tax,
+        self._controls = (self.account, self.subject, self.body, self.test_button, self.activity, self.tax,
                           self.active_only, self.search, self.table, self.select_all, self.select_none, self.batch_size, self.pause,
                           self.holiday_filter,self.holiday_year,self.holiday_month,self.holiday_mode,self.holiday_edit)
         self.holiday_filter.toggled.connect(self._holiday_changed)
@@ -282,7 +288,10 @@ class BulkMailDialog(QDialog):
             self.table.setItem(index, 0, check)
             for column, value in enumerate((company_display_name(row), row.get('adres_email') or 'Brak e-maila',
                                               row.get('forma_dzialalnosci'), row.get('forma_opodatkowania')), 1):
-                self.table.setItem(index, column, SortableItem(str(value or '—')))
+                item = SortableItem(str(value or '—'))
+                if column == 2 and not row.get('adres_email') and not self.holiday_filter.isChecked():
+                    item.setToolTip('Uzupełnij e-mail w Klienci → kartoteka firmy → Kontakty.')
+                self.table.setItem(index, column, item)
             detail = '\n'.join(p['name']+': '+'; '.join(p['reasons']) for p in row.get('holiday_people',[]))
             item = SortableItem(detail)
             item.setToolTip(detail)
@@ -314,8 +323,76 @@ class BulkMailDialog(QDialog):
         addresses = {address.casefold() for company_id in self._selected for address in self._addresses[company_id]}
         self.count.setText(f'Firmy: {len(self._selected)} · Unikalne adresy: {len(addresses)}')
 
+    def _send_test(self):
+        if self._test_busy or self.sender.running:
+            return
+
+        account = self.account.currentData()
+        subject, body = self.subject.text().strip(), self.body.toPlainText()
+        if not account or not subject or not body.strip():
+            QMessageBox.warning(self, 'Wysyłka próbna', 'Wybierz konto nadawcze i uzupełnij temat oraz treść.')
+            return
+
+        self._test_busy = True
+        pending = False
+        try:
+            raw, accepted = QInputDialog.getText(self, 'Wysyłka próbna', 'Adres odbiorcy próbnego:')
+            if not accepted:
+                return
+            address = raw.strip()
+            try:
+                if client_addresses(address) != (address,):
+                    raise ValueError
+            except ValueError:
+                QMessageBox.warning(self, 'Wysyłka próbna', 'Podaj dokładnie jeden poprawny adres e-mail.')
+                return
+            attachments = list(self.attachments)
+            answer = QMessageBox.question(
+                self, 'Potwierdź wysyłkę próbną',
+                f'Wysłać z konta {account["email"]} wiadomość próbną wyłącznie do {address}?\n'
+                f'Załączniki: {len(attachments)}.',
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
+            self.test_button.setEnabled(False)
+            self.send_button.setEnabled(False)
+            self.status.setText('Wysyłanie wiadomości próbnej…')
+
+            def send():
+                return send_email_smtp(
+                    account['id'], [address], '[TEST] ' + subject, body, attachments=attachments,
+                    save_copy=True, require_attachments=bool(attachments),
+                )
+
+            try:
+                self._test_jobs.submit(send, lambda result: self._test_finished(address, *result),
+                                       lambda error: self._test_finished(address, False, str(error)))
+                pending = True
+            except Exception as error:
+                self._test_finished(address, False, str(error))
+        finally:
+            if not pending:
+                self._test_busy = False
+
+    def _test_finished(self, address, ok, info):
+        self._test_busy = False
+        self.test_button.setEnabled(True)
+        self.send_button.setEnabled(True)
+        if ok:
+            message = f'Serwer poczty przyjął wiadomość próbną do {address}.'
+            if info and info != 'OK':
+                message += ' ' + info.splitlines()[0]
+            self.status.setText(message)
+            return
+        self.status.setText('Nie potwierdzono wysyłki próbnej.')
+        detail = info.splitlines()[0] if info else ''
+        QMessageBox.warning(self, 'Wysyłka próbna', f'Nie potwierdzono wysłania do {address}.\n{detail}')
+
     def _review_send(self):
-        if self.sender.running or self._result is not None:
+        if self._test_busy or self.sender.running or self._result is not None:
             return
 
         account = self.account.currentData() or {}
@@ -468,6 +545,8 @@ class BulkMailDialog(QDialog):
             QMessageBox.warning(self, 'Raport', f'Nie udało się zapisać raportu: {exc}')
 
     def reject(self):
+        if self._test_busy:
+            return
         if self.sender.running:
             self._stop()
             return
@@ -475,6 +554,9 @@ class BulkMailDialog(QDialog):
         super().reject()
 
     def closeEvent(self, event):
+        if self._test_busy:
+            event.ignore()
+            return
         if self.sender.running:
             self._stop()
             event.ignore()

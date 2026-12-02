@@ -160,15 +160,36 @@ def list_mailing_companies(actor_id: int) -> List[Dict[str, Any]]:
             (ids,),
         ).fetchall()]
         from app.companies.identities import is_civil, company_recipients
-        # Wspólnicy wszystkich firm jednym zapytaniem — wysyłka masowa nie może robić N+1.
+        from app.invoices.invoice_delivery import parse_recipients
+
         partners = get_partners_for_companies([row['id'] for row in rows if is_civil(row)])
+        fallback = []
         for row in rows:
-            if is_civil(row):
+            primary = str(row.get('adres_email') or '').strip()
+            owners = partners.get(row['id'], ()) if is_civil(row) else ()
+            if owners:
                 try:
-                    row['adres_email'] = ', '.join(
-                        company_recipients(row, partners.get(row['id'], ())))
+                    row['adres_email'] = ', '.join(company_recipients(row, owners))
                 except ValueError:
                     row['adres_email'] = ''
+            elif not primary:
+                fallback.append(row)
+        if fallback:
+            addresses = {row['id']: {} for row in fallback}
+            contacts = conn.execute(
+                "SELECT firma_id, email FROM company_contacts "
+                "WHERE firma_id = ANY(%s) AND NULLIF(TRIM(email), '') IS NOT NULL ORDER BY id",
+                (list(addresses),),
+            )
+            for contact in contacts:
+                try:
+                    parsed = parse_recipients(contact['email'])
+                except ValueError:
+                    continue
+                for address in parsed:
+                    addresses[contact['firma_id']].setdefault(address.casefold(), address)
+            for row in fallback:
+                row['adres_email'] = ', '.join(addresses[row['id']].values())
         return rows
     finally:
         conn.close()

@@ -9,18 +9,20 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QAbstractItemView, QCheckBox, QStackedWidget)
 from app.monthly_view.month_picker import MonthPicker
 from app.integrations.enova.accounting import (list_accounting, decoded, documents,
-                                                declaration_entries, declarations, simple_accounting,
+                                                declaration_entries, sales_and_purchases, simple_accounting,
                                                 SIMPLE_DOCUMENT_TYPES)
 from app.integrations.enova.jpk import STATUSES
 from app.companies.cennik_keys import company_accounting_type
 from app.companies.identities import is_civil
 from app.companies.company_names import company_display_name, resolve_report_company_names, short_company_display_name
 from app.integrations.enova.document_counts import normalize_nip
+from app.integrations.enova.document_types import PURCHASE_SYMBOLS, SALES_SYMBOLS
 from app.utils.background import CommandRunner, TaskRunner
 from app.utils.table_sorting import SortableItem, apply_header_sort
 from app.widgets.flow_layout import FlowLayout
 from app.integrations.platnik.gui_evidence import display_check
-from app.accounting.insights import comparison, declaration_issue, hr_status, needs_attention, previous_active_types, HR_LABELS
+from app.accounting.insights import (comparison, declaration_issue, documents_need_attention, hr_status,
+                                     needs_attention, previous_active_types, HR_LABELS)
 from app.preferences.state_colors import paint as paint_state
 
 BASE_TYPES = (*SIMPLE_DOCUMENT_TYPES, 'AMO')
@@ -62,14 +64,6 @@ def _item(value, tooltip=''):
 
 def _date(value):
     return str(value).replace('T', ' ')[:19] if value else '—'
-
-
-def _date_range(entry, first_key='upo_at', last_key='upo_to'):
-    """Data albo zakres dat: zbiorczy wiersz deklaracji ma różne daty per pracownik."""
-    first, last = _date(entry.get(first_key)), _date(entry.get(last_key))
-    if first == '—':
-        return '—'
-    return first if last in ('—', first) else f'{first} – {last}'
 
 
 def _upo_tooltip(entry):
@@ -217,9 +211,6 @@ class AccountingPage(QWidget):
             selector.currentIndexChanged.connect(self.filter_rows)
             self._add_report(department, 'Deklaracje i UPO — wszystkie', 'declarations', declaration_panel)
             for form in DEFAULT_FORMS[department]:
-                # 'VAT' i 'VAT-7' to ten sam obowiązek — bez duplikatu na liście.
-                if department == 'accounting' and form_key(form) == 'VAT':
-                    continue
                 self._add_report(department, declaration_title(form), 'form:' + form_key(form), declaration_panel)
             if department == 'payroll':
                 panel = QWidget()
@@ -302,7 +293,6 @@ class AccountingPage(QWidget):
         self.report_indices[department][key] = index
         selector = self.report_selectors[department]
         # Ten sam raport bywa dodawany drugi raz (przycisk + lista formularzy z firmy)
-        # i wtedy na liście pojawiała się druga pozycja „Deklaracja VAT-7”.
         if selector.findData(key) >= 0:
             return
         selector.addItem(label, key)
@@ -497,6 +487,8 @@ class AccountingPage(QWidget):
                 return False  # No registration event is not a missed monthly filing.
             return not entries or any(declaration_issue(entry) for entry in entries)
         report_key = self.report_selectors[department].currentData() or 'documents'
+        if report_key in ('documents', 'comparison'):
+            return documents_need_attention(row, department, self.period)
         if report_key.startswith('hr'):
             events = decoded(row.get('hr')).get('events')
             if events is None:
@@ -557,6 +549,10 @@ class AccountingPage(QWidget):
         table = self.report_stacks[department].currentWidget()
         if isinstance(table, FrozenFirstColumnTable):
             apply_header_sort(table)
+        if report in ('documents', 'comparison'):
+            missing = sum(documents(row, department) is None for row in rows)
+            self.source_note.setText(f'Firmy: {len(rows)}. Brak odczytu dokumentów: {missing}.')
+            return
         missing_reports = sum(not decoded(row.get('checking')) for row in rows)
         missing_payroll = sum(documents(row, 'payroll') is None for row in rows)
         missing_declarations = sum(decoded(row.get('checking')).get('declarations') is None for row in rows)
@@ -763,28 +759,22 @@ class AccountingPage(QWidget):
         table = self.tables[department]
         simple_ids = {row['id'] for row in rows if department == 'accounting' and simple_accounting(row)}
         simple_only = bool(rows and len(simple_ids) == len(rows))
-        kinds = set((SIMPLE_DOCUMENT_TYPES if simple_only else BASE_TYPES) if department == 'accounting' else ())
-        forms = set(DEFAULT_FORMS[department])
-        by_company = {row['id']: declarations(row, department) for row in rows}
+        is_accounting = department == 'accounting'
+        kinds = set((('DW',) if simple_only else BASE_TYPES) if is_accounting else ())
         for row in rows:
-            kinds.update(documents(row, department) or {})
-            if department == 'accounting':
-                kinds.update(previous_active_types(row, self.period))
-            forms.update(by_company[row['id']])
-            for old in row.get('history', []):
-                forms.update(entry['form'] for entry in old.get('declarations') or [] if entry['department'] == department)
+            row_kinds = set(documents(row, department) or {})
+            if is_accounting:
+                row_kinds.update(previous_active_types(row, self.period))
+                if row['id'] in simple_ids:
+                    row_kinds.difference_update(TYPE_LABELS)
+            kinds.update(row_kinds)
         kinds = sorted(kinds, key=lambda value: (BASE_TYPES.index(value) if value in BASE_TYPES else len(BASE_TYPES), value))
-        forms = sorted(forms, key=lambda value: (DEFAULT_FORMS[department].index(value) if value in DEFAULT_FORMS[department] else len(DEFAULT_FORMS[department]), value))
-        labels = [TYPE_LABELS.get(kind, kind) for kind in kinds]
-        # Keep distinct definitions distinct even when their friendly names coincide.
-        labels = [label + (' (' + kind + ')' if labels.count(label) > 1 else '') for label, kind in zip(labels, kinds)]
-        headers = ['Firma', 'NIP', 'Forma opodatkowania', 'Opiekun (obecny, z zastępstwami)', *labels,
-                   'Razem' if simple_only else 'Dokumenty razem']
-        if department == 'accounting':
-            headers.append('Ilość dokumentów — Widok miesięczny')
-        headers.append('Ostatni odczyt')
-        for form in forms:
-            headers.extend(form + '\n' + label for label in ('Status', 'Data wysyłki', 'UPO', 'Data UPO'))
+        headers = ['Firma', 'NIP', 'Forma opodatkowania', 'Opiekun (obecny, z zastępstwami)']
+        if is_accounting:
+            headers.extend(TYPE_LABELS.values())
+        headers.extend([*kinds, 'Razem' if simple_only else 'Dokumenty razem'])
+        if is_accounting:
+            headers.append('Ilość dokumentów\nWidok miesięczny')
         table.setColumnCount(len(headers))
         table.setHorizontalHeaderLabels(headers)
         table.setRowCount(len(rows))
@@ -792,7 +782,7 @@ class AccountingPage(QWidget):
             report, counts = decoded(row.get('checking')), documents(row, department)
             simple = row['id'] in simple_ids
             historical = previous_active_types(row, self.period) if department == 'accounting' else set()
-            snapshot = decoded(row.get('snapshot')) if department == 'accounting' else {}
+            snapshot = decoded(row.get('snapshot')) if is_accounting else {}
             metrics = report.get('accounting_details', {}) if report.get('documents', {}).get('accounting') is not None else snapshot
             cells = [
                 _item(company_display_name(row)),
@@ -800,12 +790,29 @@ class AccountingPage(QWidget):
                 _item(row.get('forma_opodatkowania')),
             ]
             cells.append(self._owner_item(row, department))
+            if is_accounting:
+                for value, symbols, description in zip(
+                    sales_and_purchases(counts, metrics), (SALES_SYMBOLS, PURCHASE_SYMBOLS),
+                    ('Wszystkie dokumenty sprzedaży', 'Wszystkie dokumenty zakupu'),
+                ):
+                    details = [description]
+                    if counts is not None and metrics.get('sales_purchases') is None:
+                        details.append('Starszy odczyt. Suma na podstawie rozpoznanych symboli.')
+                    item = _item(value)
+                    if value == 0 and historical & symbols:
+                        paint_state(item, 'error')
+                        details.append('W poprzednim miesiącu były dokumenty z tej kategorii.')
+                    item.setToolTip('\n'.join(details))
+                    cells.append(item)
             for kind in kinds:
                 known = counts is not None and (kind in counts or bool(report))
-                if simple and kind not in SIMPLE_DOCUMENT_TYPES:
+                if simple and kind != 'DW':
                     known = False
                 value = counts.get(kind, 0) if known else None
-                item = _item(value, DOCUMENT_NAMES.get(kind, 'Rodzaj dokumentu: ' + kind))
+                description = DOCUMENT_NAMES.get(kind, 'Rodzaj dokumentu: ' + kind)
+                if is_accounting and kind in TYPE_LABELS:
+                    description = 'Wyłącznie symbol ' + kind + ' — ' + description
+                item = _item(value, description)
                 if value == 0 and kind in historical:
                     paint_state(item, 'error')
                     item.setToolTip('Brak dokumentów tego rodzaju w wybranym miesiącu; występowały w tej firmie w poprzednim miesiącu.\nRodzaj: ' + kind)
@@ -813,38 +820,19 @@ class AccountingPage(QWidget):
                     item.setToolTip(f'{item.toolTip()}\nPozycje bankowe: {metrics["bank_transactions"]}\n'
                                     f'Dzielnik: {metrics["bank_divisor"]}')
                 cells.append(item)
-            detail = ''
-            if simple:
-                breakdown = report.get('accounting_details', {}).get('by_type') if report else snapshot.get('by_type')
-                if breakdown:
-                    detail = '\n'.join(f'{symbol} — {DOCUMENT_NAMES.get(symbol, symbol)}: {amount}'
-                                       for symbol, amount in sorted(breakdown.items()))
-            cells.append(_item(sum(counts.values()) if counts is not None else None, detail))
-            if department == 'accounting':
+            details = []
+            if simple and metrics.get('by_type'):
+                details.extend(f'{code} — {DOCUMENT_NAMES.get(code, code)}: {amount}'
+                               for code, amount in sorted(metrics['by_type'].items()))
+            if counts is not None:
+                stamp = (report.get('accounting_imported_at') if is_accounting else None) or report.get('imported_at')
+                if is_accounting and report.get('documents', {}).get('accounting') is None:
+                    stamp = snapshot.get('imported_at')
+                if stamp:
+                    details.append('Ostatni odczyt: ' + _date(stamp))
+            cells.append(_item(sum(counts.values()) if counts is not None else None, '\n'.join(details)))
+            if is_accounting:
                 cells.append(_item(row.get('ilosc_dok'), 'Licznik miesięczny, z zachowaniem ręcznych korekt.'))
-            stamp = report.get('imported_at') if counts is not None or report.get('declarations') is not None else None
-            if department == 'accounting' and counts is not None:
-                stamp = report.get('accounting_imported_at') or stamp
-            if department == 'accounting' and not report:
-                stamp = decoded(row.get('snapshot')).get('imported_at')
-            cells.append(_item(_date(stamp)))
-            entries = by_company[row['id']]
-            for form in forms:
-                entry = entries.get(form, {})
-                status = entry.get('status_text') or STATUSES.get(entry.get('status'), 'Brak danych' if report.get('declarations') is not None else 'Nie sprawdzono')
-                if form_key(entry.get('form') or form) in NOT_SENT_FORMS and not entry.get('status_text'):
-                    status = 'Nie wysyłane przez program'
-                    entry = {**entry, 'status': 'not_sent'}
-                # Trzy osobne daty i numer: wysyłka, potwierdzenie UPO, numer UPO.
-                sent_tooltip = 'Odczyt statusu: ' + _date(entry.get('imported_at') or report.get('imported_at'))
-                if entry.get('upo_confirmed_at'):
-                    sent_tooltip += '\nPrzyjęte wg statusu: ' + _date(entry['upo_confirmed_at'])
-                cells.append(_item(status, 'Odczyt statusu: ' + _date(entry.get('imported_at') or report.get('imported_at'))))
-                cells.append(_item(_date_range(entry, 'sent_at', 'sent_to'), sent_tooltip))
-                upo_item = _item(f"{entry['upo_count']}/{entry['count']}" if 'count' in entry else ('Tak' if entry.get('upo') or entry.get('upo_confirmed_at') else '—'),
-                                 _upo_tooltip(entry))
-                cells.append(upo_item)
-                cells.append(_item(_date_range(entry)))
             for column, item in enumerate(cells):
                 if column==0:
                     item.setData(Qt.ItemDataRole.UserRole,row['id'])

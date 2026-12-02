@@ -2,7 +2,7 @@
 import re
 
 # Kolejność i brzmienie etykiet widocznych dla użytkownika (Raporty).
-DEFAULT_FORMS = {'accounting': ('JPK_VAT', 'VAT-7', 'VAT-7K', 'VAT-UE', 'VAT-27', 'VAT-9M',
+DEFAULT_FORMS = {'accounting': ('JPK_VAT', 'VAT-UE', 'VAT-27', 'VAT-9M',
                                 'VAT-8', 'PIT', 'CIT-8', 'CIT-8E'),
                  'payroll': ('ZUS RCA', 'ZUS DRA', 'ZUS RSA', 'ZUS RPA', 'ZUS RZA',
                              'ZUS ZUA', 'ZUS ZZA', 'ZUS ZWUA', 'ZUS ZIUA', 'ZUS ZCNA', 'PIT-11', 'PIT-4R')}
@@ -53,12 +53,8 @@ def form_key(value):
     return value[3:] if value.startswith('ZUS') else value
 
 
-VAT_KEYS = ('VAT', 'VAT7', 'VAT7K')
+LEGACY_VAT_FORMS = frozenset({'VAT', 'VAT7', 'VAT7K', 'VAT7D'})
 
 
 def form_matches(value, selected):
-    wanted, key = form_key(selected), form_key(value)
-    if wanted in VAT_KEYS:
-        # Raport VAT to deklaracja: VAT-7 i VAT-7K to ten sam obowiązek.
-        return key in VAT_KEYS
-    return key == wanted
+    return form_key(value) == form_key(selected)

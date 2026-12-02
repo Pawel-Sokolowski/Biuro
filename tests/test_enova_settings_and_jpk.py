@@ -106,14 +106,13 @@ class ConnectionAndJpkTests(DbTestCase):
         from app.accounting.accounting_ui import AccountingPage
         page = AccountingPage(self.admin)
         page.render(rows, '2026-11')
-        column = next(i for i in range(page.table.columnCount()) if page.table.horizontalHeaderItem(i).text() == 'JPK_VAT\nStatus')
-        self.assertEqual(page.table.item(0, column).text(), 'Przyjęty (UPO)')
-        self.assertEqual(page.table.item(0, column + 1).text(), '2026-11-05 09:15:00')
-        self.assertEqual(page.table.item(0, column + 3).text(), '2026-11-05 09:30:00')
+        headers = [page.table.horizontalHeaderItem(i).text() for i in range(page.table.columnCount())]
+        self.assertFalse(any('JPK_VAT' in header for header in headers))
         self.assertEqual(page.table.item(0, 3).text(), '—')
         selector = page.report_selectors['accounting']
         selector.setCurrentIndex(selector.findData('form:JPKVAT'))
         detail = page.declaration_tables['accounting']
+        self.assertEqual(detail.item(0, 4).text(), 'Przyjęty (UPO)')
         self.assertEqual(detail.item(0, 5).text(), '2026-11-05 09:15:00')
         self.assertEqual(detail.item(0, 7).text(), '2026-11-05 09:30:00')
         page.close()

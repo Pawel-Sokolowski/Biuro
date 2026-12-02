@@ -2,6 +2,7 @@
 from app.remote.boundary import endpoint as office_endpoint
 from datetime import date, datetime, timedelta
 import json
+from app.accounting.report_types import ANNUAL_TAX_KEYS, form_key
 from zoneinfo import ZoneInfo
 from app.companies.company_names import company_display_name
 from app.integrations.enova.document_counts import (
@@ -137,7 +138,9 @@ def validate_declarations(rows, source, months):
         source_system = str(row.get('source_system') or 'enova').strip().casefold().replace('ł', 'l')
         if source_system not in ('enova', 'platnik'):
             raise ValueError('Nieznane źródło deklaracji.')
-        identity = (month, department, form, employee_id)
+        source_id = str(row.get('source_id') or '').strip()
+        annual = form_key(form) in ANNUAL_TAX_KEYS
+        identity = (month, department, form, employee_id, source_id if annual else '')
         if identity in seen:
             raise ValueError('Zapytanie deklaracji musi wybrać jeden aktualny stan formularza (uwzględniając korekty).')
         seen.add(identity)
@@ -148,6 +151,10 @@ def validate_declarations(rows, source, months):
                  'employee_id': employee_id, 'employee_name': employee_name, 'source_system': source_system,
                  'sent_at': filing_timestamp(row.get('sent_at')), 'upo': upo,
                  'upo_at': filing_timestamp(row.get('upo_at'))}
+        if annual and source_id:
+            entry['source_id'] = source_id[:64]
+        if annual and row.get('document_number'):
+            entry['document_number'] = str(row['document_number'])[:128]
         # Data utworzenia deklaracji w Enovie (opcjonalna kolumna odczytu).
         if row.get('created_at'):
             entry['created_at'] = filing_timestamp(row.get('created_at'))

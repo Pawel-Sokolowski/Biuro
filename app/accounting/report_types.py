@@ -1,11 +1,17 @@
 """Report identifiers independent of source spelling (RCA / ZUS RCA)."""
 import re
 
+ANNUAL_TAX_FORMS = {
+    'accounting': ('CIT-8', 'CIT-8E', 'PIT-28', 'PIT-36', 'PIT-36L'),
+    'payroll': ('PIT-11', 'PIT-4R', 'PIT-8AR'),
+}
+ANNUAL_TAX_KEYS = frozenset(code.replace('-', '') for forms in ANNUAL_TAX_FORMS.values() for code in forms)
+
 # Kolejność i brzmienie etykiet widocznych dla użytkownika (Raporty).
 DEFAULT_FORMS = {'accounting': ('JPK_VAT', 'VAT-UE', 'VAT-27', 'VAT-9M',
-                                'VAT-8', 'PIT', 'CIT-8', 'CIT-8E'),
+                                'VAT-8', 'PIT'),
                  'payroll': ('ZUS RCA', 'ZUS DRA', 'ZUS RSA', 'ZUS RPA', 'ZUS RZA',
-                             'ZUS ZUA', 'ZUS ZZA', 'ZUS ZWUA', 'ZUS ZIUA', 'ZUS ZCNA', 'PIT-11', 'PIT-4R')}
+                             'ZUS ZUA', 'ZUS ZZA', 'ZUS ZWUA', 'ZUS ZIUA', 'ZUS ZCNA')}
 
 # Nazwy formularzy w interfejsie — zawsze skrót, nie opis słowny.
 FORM_LABELS = {'JPKVAT': 'JPK_VAT', 'JPK_VAT': 'JPK_VAT',

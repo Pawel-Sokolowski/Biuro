@@ -72,6 +72,31 @@ class BulkMailTests(DbTestCase):
             self.assertTrue(send_bulk_batch(value, value.recipients)['blocked'])
             self.assertEqual(smtp.call_count, 1)
 
+    def test_signed_campaign_preserves_html_and_does_not_duplicate_a_manual_signature(self):
+        from app.remote.codec import decode, encode
+
+        body = 'Komunikat <dla klientów>'
+        with mock.patch('app.email.signature.get_employee_signature',
+                        return_value=('Jan Kowalski', '<p><b>Jan Kowalski</b></p>')) as signature:
+            plain, html = bulk_mail.signed_bulk_body(1, body)
+            signature.assert_called_once_with(1)
+            self.assertIn('&lt;dla klientów&gt;', html)
+            self.assertEqual(plain, body + '\n\nJan Kowalski')
+            self.assertEqual(bulk_mail.signed_bulk_body(1, plain), (plain, None))
+        from dataclasses import replace
+        value = decode(encode(replace(plan(1), body=plain, html_body=html)))
+        with (
+            mock.patch.object(bulk_mail, 'allowed_tabs', return_value=['E-mail']),
+            mock.patch.object(bulk_mail.email_storage, 'get_email_accounts_for_employee',
+                              return_value=[{'id': 10, 'email': value.sender}]),
+            mock.patch.object(bulk_mail, 'list_mailing_companies',
+                              return_value=[{'id': 0, 'adres_email': 'client0@example.com'}]),
+            mock.patch.object(bulk_mail, 'send_email_smtp', return_value=(True, 'OK')) as smtp,
+        ):
+            self.assertTrue(send_bulk_batch(value, value.recipients)['ok'])
+            self.assertEqual(smtp.call_args.kwargs['html_body'], html)
+        self.assertNotIn('html_body', encode(plan(1))['fields'])
+
     def test_lost_account_access_blocks_smtp(self):
         with mock.patch.object(bulk_mail, 'allowed_tabs', return_value=['E-mail']), \
                 mock.patch.object(bulk_mail.email_storage, 'get_email_accounts_for_employee', return_value=[]), \
@@ -225,12 +250,18 @@ class BulkMailTests(DbTestCase):
         with mock.patch('app.email.bulk_mail_dialog.QInputDialog.getText',
                         return_value=('tester@example.com', True)), \
                 mock.patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                mock.patch('app.email.signature.get_employee_signature',
+                           return_value=('Jan Kowalski', '<p><b>Jan Kowalski</b></p>')), \
                 mock.patch('app.email.bulk_mail_dialog.send_email_smtp', return_value=(True, 'OK')) as send, \
                 mock.patch.object(dialog.sender, 'start') as start:
             dialog.test_button.click()
             self.assertTrue(wait_until(lambda: not dialog._test_busy))
-            send.assert_called_once_with(10, ['tester@example.com'], '[TEST] Informacja', 'Treść próbna',
-                                         attachments=['notice.pdf'], save_copy=True, require_attachments=True)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args,
+                             (10, ['tester@example.com'], '[TEST] Informacja', 'Treść próbna\n\nJan Kowalski'))
+            self.assertIn('<b>Jan Kowalski</b>', send.call_args.kwargs['html_body'])
+            self.assertEqual(send.call_args.kwargs['attachments'], ['notice.pdf'])
+            self.assertTrue(send.call_args.kwargs['require_attachments'])
             start.assert_not_called()
         self.assertEqual(dialog._selected, {1, 2})
         self.assertTrue(dialog.send_button.isEnabled())

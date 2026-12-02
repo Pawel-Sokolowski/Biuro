@@ -39,6 +39,8 @@ def encode(value, depth=0):
         from app.remote.value_types import TYPES
         if name in TYPES:
             values = {f.name: child(getattr(value,f.name)) for f in fields(value)}
+            if name == 'app.email.bulk_mail.BulkMailPlan' and values.get('html_body') is None:
+                values.pop('html_body', None)
             if name=='app.db.dao_active_timers.ActiveTimer':
                 values['base_seconds'] = value.elapsed()
                 values.pop('monotonic_start',None)

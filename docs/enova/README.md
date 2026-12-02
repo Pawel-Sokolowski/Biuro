@@ -484,11 +484,15 @@ uprawnień do modułów.
 Tabela pokazuje firmę i przypisaną księgową/kadrową biura. Szczegóły deklaracji
 pokazują osobno pracowników firmy, status, datę wysyłki, referencję UPO i datę UPO.
 Filtry: do wysłania, wysłane, oczekujące na UPO, przyjęte z UPO, odrzucone.
-Opcjonalne kolumny `declarations_query`: `employee_id`, `employee_name`
-(obie podane albo obie puste) i `source_system` (`enova`, domyślnie, albo
-`platnik`). Każdy pracownik ma osobny aktualny wiersz. Puste dane pracownika
-oznaczają formularz całej firmy/zestawu. Zestawienie wielu formularzy pokazuje
-liczbę przyjętych i liczbę UPO; nie nadaje wszystkim statusu jednego pracownika.
+Opcjonalne kolumny `declarations_query` to `employee_id`, `employee_name`
+oraz `source_system` (`enova` domyślnie albo `platnik`). Adapter PIT-11 czyta
+imię i nazwisko z powiązanej kartoteki w Enovie. Gdy nie ma danych z kartoteki,
+może odczytać nazwisko i imię podatnika z XML PIT-11. Wtedy `employee_name`
+może wystąpić bez `employee_id`, o ile zapytanie zwraca `source_id` deklaracji.
+Gdy oba źródła są puste, raport PIT-11 wyświetla „Nie ustalono pracownika”.
+Po aktualizacji adaptera pobierz ponownie deklaracje za dany rok, żeby uzupełnić
+zapisane odczyty. Zestawienie wielu formularzy pokazuje liczbę przyjętych
+i liczbę UPO.
 `source_system` to pochodzenie danych z zapytania, **nie gotowy osobny konektor
 Płatnika**. Mapowanie tabel i statusów Płatnika nadal wymaga weryfikacji.
 

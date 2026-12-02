@@ -131,15 +131,18 @@ def validate_declarations(rows, source, months):
         form = str(row['form'] or '').strip().upper()
         if department not in DEPARTMENTS or not form or len(form) > 64:
             raise ValueError('Nieprawidłowy dział lub rodzaj deklaracji.')
+        source_id = str(row.get('source_id') or '').strip()
+        key = form_key(form)
         employee_id = str(row.get('employee_id') or '').strip()
         employee_name = str(row.get('employee_name') or '').strip()
-        if bool(employee_id) != bool(employee_name):
+        # A PIT-11 XML can identify its taxpayer by name without a personnel card.
+        xml_recipient = key == 'PIT11' and bool(source_id) and bool(employee_name) and not employee_id
+        if bool(employee_id) != bool(employee_name) and not xml_recipient:
             raise ValueError('Deklaracja pracownika wymaga identyfikatora i nazwy pracownika.')
         source_system = str(row.get('source_system') or 'enova').strip().casefold().replace('ł', 'l')
         if source_system not in ('enova', 'platnik'):
             raise ValueError('Nieznane źródło deklaracji.')
-        source_id = str(row.get('source_id') or '').strip()
-        annual = form_key(form) in ANNUAL_TAX_KEYS
+        annual = key in ANNUAL_TAX_KEYS
         identity = (month, department, form, employee_id, source_id if annual else '')
         if identity in seen:
             raise ValueError('Zapytanie deklaracji musi wybrać jeden aktualny stan formularza (uwzględniając korekty).')

@@ -52,6 +52,8 @@ class CheckingRulesTests(TestCase):
         self.assertEqual(entries[0]['document_number'], 'PIT11/2024/12/01')
         with self.assertRaises(ValueError):
             validate_declarations([rows[0], rows[0]], SOURCE, ['2024-12'])
+        with self.assertRaises(ValueError):
+            validate_declarations([{**annual, 'employee_name': 'Anna Kowalska'}], SOURCE, ['2024-12'])
 
     def test_unknown_tax_status_preserves_raw_code_without_inventing_dates_or_acceptance(self):
         row = {'nip': NIP, 'miesiac': '2026-11', 'department': 'accounting', 'form': 'VAT-UE',
@@ -243,15 +245,25 @@ class CheckingIntegrationTests(DbTestCase):
     def test_annual_tax_report_uses_year_and_keeps_predictions_separate_from_filings(self):
         from app.accounting.accounting_ui import AccountingPage
         from app.accounting.annual_tax import read_year
+        from app.services.declaration_year import read_enova
 
         other = self.make_company('Spółka roczna', forma_opodatkowania='CIT 9%')
         form = {'department': 'payroll', 'form': 'PIT-11', 'status': 'accepted', 'upo': 'REF'}
         with get_conn() as conn:
-            for year, entries in ((2023, [form]), (2024, [{**form, 'source_id': '1'}, {**form, 'source_id': '2'}])):
-                save_snapshot(conn, 'enova_checking', self.company, f'{year}-12', {'declarations': entries})
+            save_snapshot(conn, 'enova_checking', self.company, '2023-12', {'declarations': [form]})
+        declaration = {**form, 'nip': NIP, 'miesiac': '2024-12'}
+        rows = [
+            {**declaration, 'source_id': '1', 'employee_id': '41', 'employee_name': 'Anna Kowalska'},
+            {**declaration, 'source_id': '2', 'employee_name': 'Jan Nowak', 'status': 'not_sent', 'upo': ''},
+            {**declaration, 'source_id': '3'},
+        ]
+        with patch('app.services.declaration_year.fetch_counts', return_value=rows):
+            result = read_enova({}, {**SOURCE, 'declarations_query': 'declarations.sql'}, self.company, ['2024-12'])
+        self.assertEqual(result['documents'], 3)
         payload = read_year(self.admin, 2024, 'payroll')
         company = next(row for row in payload['companies'] if row['id'] == self.company)
-        self.assertEqual([entry['source_id'] for entry in company['declarations']], ['1', '2'])
+        self.assertEqual([entry['source_id'] for entry in company['declarations']], ['1', '2', '3'])
+        self.assertEqual([entry['employee_id'] for entry in company['declarations']], ['41', '', ''])
         self.assertIn('PIT-11', company['expected'])
         following = read_year(self.admin, 2025, 'payroll')
         company = next(row for row in following['companies'] if row['id'] == self.company)
@@ -274,8 +286,13 @@ class CheckingIntegrationTests(DbTestCase):
         self.assertEqual(panel.year.value(), 2024)
         panel.rows = payload['companies']
         panel.render()
-        self.assertEqual(panel.table.rowCount(), 2)
-        self.assertEqual(panel.table.item(0, 6).text(), 'Przyjęty (UPO)')
+        self.assertEqual(panel.table.rowCount(), 3)
+        self.assertEqual({panel.table.item(row, 5).text(): panel.table.item(row, 6).text() for row in range(3)},
+                         {'Anna Kowalska': 'Przyjęty (UPO)', 'Jan Nowak': 'Niewysłany',
+                          'Nie ustalono pracownika': 'Przyjęty (UPO)'})
+        panel.set_search('Nowak')
+        self.assertEqual(panel.table.rowCount(), 1)
+        self.assertEqual(panel.table.item(0, 5).text(), 'Jan Nowak')
         panel.table.selectRow(0)
         self.assertEqual(page.selected_company_ids(), [self.company])
         selector.setCurrentIndex(selector.findData('documents'))

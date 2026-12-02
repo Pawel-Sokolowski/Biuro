@@ -107,9 +107,12 @@ class AnnualTaxPanel(QWidget):
                 document = entry.get('document_number')
                 if not document and entry.get('source_id'):
                     document = f"ID {entry['source_id']}"
+                employee = entry.get('employee_name')
+                if entry['form'] == 'PIT-11' and entry.get('period') and not employee:
+                    employee = 'Nie ustalono pracownika'
                 values = [
                     name, company['nip'], entry['form'], entry.get('period'),
-                    document, entry.get('employee_name'),
+                    document, employee,
                     entry.get('status_text') or STATUSES.get(entry.get('status'), 'Nie sprawdzono'),
                     entry.get('sent_at'), entry.get('upo'), entry.get('upo_at'),
                 ]

@@ -18,6 +18,15 @@
 #ifnexist MyBuildDir + "\_internal\PyQt6\Qt6\plugins\platforms\qwindows.dll"
   #error "Qt Windows platform plugin missing from the PyInstaller distribution"
 #endif
+#ifnexist MyBuildDir + "\_internal\msvcp140_1.dll"
+  #error "MSVCP140_1.dll missing from the PyInstaller distribution"
+#endif
+#ifnexist MyBuildDir + "\_internal\PyQt6\Qt6\bin\Qt6WebEngineCore.dll"
+  #error "Qt6WebEngineCore.dll missing from the PyInstaller distribution"
+#endif
+#ifnexist MyBuildDir + "\_internal\PyQt6\Qt6\bin\QtWebEngineProcess.exe"
+  #error "QtWebEngineProcess.exe missing from the PyInstaller distribution"
+#endif
 #ifexist MyBuildDir + "\_internal\numpy\__init__.py"
   #error "Unexpected NumPy files in the distribution; remove dist\Biuro and rebuild with packaging\biuro.spec"
 #endif

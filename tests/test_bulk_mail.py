@@ -216,6 +216,42 @@ class BulkMailTests(DbTestCase):
         self.assertEqual(accepted.recipients,('other@example.com','partner@example.com'))
         self.assertFalse(dialog.holiday_filter.isEnabled())
 
+    def test_test_send_uses_only_the_confirmed_address_and_leaves_campaign_ready(self):
+        dialog = self.dialog()
+        dialog._select_visible()
+        dialog.subject.setText('Informacja')
+        dialog.body.setPlainText('Treść próbna')
+        dialog.attachments = ['notice.pdf']
+        with mock.patch('app.email.bulk_mail_dialog.QInputDialog.getText',
+                        return_value=('tester@example.com', True)), \
+                mock.patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                mock.patch('app.email.bulk_mail_dialog.send_email_smtp', return_value=(True, 'OK')) as send, \
+                mock.patch.object(dialog.sender, 'start') as start:
+            dialog.test_button.click()
+            self.assertTrue(wait_until(lambda: not dialog._test_busy))
+            send.assert_called_once_with(10, ['tester@example.com'], '[TEST] Informacja', 'Treść próbna',
+                                         attachments=['notice.pdf'], save_copy=True, require_attachments=True)
+            start.assert_not_called()
+        self.assertEqual(dialog._selected, {1, 2})
+        self.assertTrue(dialog.send_button.isEnabled())
+        self.assertIsNone(dialog._result)
+
+    def test_test_send_rejects_multiple_addresses_and_honors_cancel(self):
+        dialog = self.dialog()
+        dialog.subject.setText('Temat')
+        dialog.body.setPlainText('Treść')
+        with mock.patch('app.email.bulk_mail_dialog.QInputDialog.getText') as prompt, \
+                mock.patch.object(QMessageBox, 'warning') as warning, \
+                mock.patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Cancel), \
+                mock.patch.object(dialog._test_jobs, 'submit') as submit:
+            prompt.return_value = ('a@example.com; b@example.com', True)
+            dialog.test_button.click()
+            warning.assert_called_once()
+            prompt.return_value = ('tester@example.com', True)
+            dialog.test_button.click()
+            submit.assert_not_called()
+        self.assertFalse(dialog._test_busy)
+
     def test_dialog_requires_confirmation_and_freezes_the_accepted_plan(self):
         dialog = self.dialog()
         dialog._select_visible()
@@ -268,6 +304,25 @@ class MailingCompanyQueryTests(DbTestCase):
         with get_conn() as connection:
             contact = connection.execute('SELECT email FROM company_contacts WHERE firma_id = %s', (row['id'],)).fetchone()
         self.assertEqual(contact['email'], 'client@example.com')
+
+    def test_company_card_contacts_are_used_when_the_company_has_no_main_address(self):
+        from app.db.dao_companies import list_mailing_companies, save_contact
+        company = self.make_company('Klient z kontaktami', forma_dzialalnosci='Spółka z o.o.')
+        preferred = self.make_company('Klient z adresem głównym', adres_email='office@example.com')
+        for address in ('one@example.com', 'two@example.com', 'three@example.com', 'ONE@example.com', 'błędny adres'):
+            save_contact(company, {'email': address})
+        save_contact(preferred, {'email': 'personal@example.com'})
+
+        rows = {row['id']: row for row in list_mailing_companies(1)}
+        self.assertEqual(client_addresses(rows[company]['adres_email']),
+                         ('one@example.com', 'two@example.com', 'three@example.com'))
+        self.assertEqual(rows[preferred]['adres_email'], 'office@example.com')
+        dialog = BulkMailDialog(1, [{'id': 10, 'email': 'office@example.com'}])
+        self.addCleanup(dialog.close)
+        dialog.search.setText('two@example.com')
+        dialog._select_visible()
+        self.assertEqual(dialog._selected, {company})
+        self.assertIn('Unikalne adresy: 3', dialog.count.text())
 
     def test_contact_query_returns_activity_and_tax_fields_and_no_anonymous_rows(self):
         from app.db.dao_companies import list_mailing_companies

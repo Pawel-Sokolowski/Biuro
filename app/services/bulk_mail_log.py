@@ -1,7 +1,6 @@
 """Trwały zapis wysyłki masowej: kto, kiedy, co i do kogo wysłano.
 
-Każda partia jest dopisywana od razu, więc awaria aplikacji w trakcie wysyłki
-nie gubi informacji o tym, do kogo wiadomość już poszła.
+Każda wiadomość jest rezerwowana przed SMTP, a jej wynik zapisywany osobno.
 """
 from __future__ import annotations
 
@@ -25,8 +24,11 @@ def _stamp() -> str:
 def _plan_json(plan):
     values = asdict(plan)
     values.pop('attachments')
-    if plan.html_body is None:
-        values.pop('html_body', None)
+    # Starsze kampanie zapisywały tu numer partii UDW, a nie pozycję odbiorcy.
+    values['delivery'] = 'individual'
+    for key in ('html_body', 'document_month'):
+        if values.get(key) is None:
+            values.pop(key, None)
     return json.dumps(values, ensure_ascii=False, sort_keys=True)
 
 
@@ -48,7 +50,7 @@ def start_run(plan, attachment_names=()) -> int:
         ).fetchone()[0]
 
 
-def _claim_batch(run_id, plan, batch_no, recipients):
+def _claim_message(run_id, plan, message_no, address):
     with get_conn() as conn:
         run = conn.execute(f'SELECT plan_json, finished_at, attachments FROM {_TABLE} WHERE id=%s AND actor_id=%s FOR UPDATE',
                            (run_id, plan.actor_id)).fetchone()
@@ -57,38 +59,57 @@ def _claim_batch(run_id, plan, batch_no, recipients):
         if len(plan.attachments) != len(json.loads(run['attachments'])):
             raise ValueError('Zmieniono zestaw załączników kampanii.')
         previous = conn.execute(f'SELECT status, info FROM {_BATCHES} WHERE run_id=%s AND batch_no=%s',
-                                (run_id, batch_no)).fetchone()
+                                (run_id, message_no)).fetchone()
         if previous:
             state = previous['status']
             return {'ok': state == 'sent', 'blocked': state == 'blocked',
-                    'info': previous['info'] or 'Wynik tej partii wymaga sprawdzenia.'}
-        if run['finished_at'] or (batch_no and not conn.execute(
+                    'info': previous['info'] or 'Wynik wysłania tej wiadomości wymaga sprawdzenia.'}
+        if run['finished_at'] or (message_no and not conn.execute(
                 f"SELECT 1 FROM {_BATCHES} WHERE run_id=%s AND batch_no=%s AND status='sent'",
-                (run_id, batch_no - 1)).fetchone()):
-            raise ValueError('Kampania jest zakończona albo poprzednia partia nie została wysłana.')
+                (run_id, message_no - 1)).fetchone()):
+            raise ValueError('Kampania jest zakończona albo poprzednia wiadomość nie została wysłana.')
         conn.execute(f"INSERT INTO {_BATCHES}(run_id, batch_no, recipients, status, created_at) VALUES (%s,%s,%s,'sending',%s)",
-                     (run_id, batch_no, json.dumps(recipients, ensure_ascii=False), _stamp()))
+                     (run_id, message_no, json.dumps([address], ensure_ascii=False), _stamp()))
 
 
-@office_endpoint('app.services.bulk_mail_log.send_campaign_batch')
-def send_campaign_batch(run_id, plan, batch_no):
+def _send_campaign_message(run_id, plan, message_no, address):
     from app.email.bulk_mail import send_bulk_batch
-    recipients = plan.recipients
-    if type(batch_no) is not int or not 0 <= batch_no < (len(recipients) + plan.batch_size - 1) // plan.batch_size:
-        raise ValueError('Nieprawidłowy numer partii.')
-    offset = batch_no * plan.batch_size
-    recipients = recipients[offset:offset + plan.batch_size]
-    previous = _claim_batch(run_id, plan, batch_no, recipients)
+    previous = _claim_message(run_id, plan, message_no, address)
     if previous is not None:
         return previous
     try:
-        result = send_bulk_batch(plan, recipients)
+        result = send_bulk_batch(plan, (address,))
     except Exception:
         result = {'ok': False, 'blocked': False, 'info': 'Nie udało się potwierdzić wyniku wysyłki.'}
     state = 'sent' if result['ok'] else 'blocked' if result['blocked'] else 'uncertain'
     with get_conn() as conn:
         conn.execute(f'UPDATE {_BATCHES} SET status=%s, info=%s WHERE run_id=%s AND batch_no=%s',
-                     (state, result['info'], run_id, batch_no))
+                     (state, result['info'], run_id, message_no))
+    return result
+
+
+@office_endpoint('app.services.bulk_mail_log.send_campaign_batch')
+def send_campaign_batch(run_id, plan, batch_no, *, message_no=None):
+    recipients = plan.recipients
+    if type(batch_no) is not int or not 0 <= batch_no < (len(recipients) + plan.batch_size - 1) // plan.batch_size:
+        raise ValueError('Nieprawidłowy numer partii.')
+    offset = batch_no * plan.batch_size
+    end = min(offset + plan.batch_size, len(recipients))
+    if message_no is not None:
+        if type(message_no) is not int or not offset <= message_no < end:
+            raise ValueError('Nieprawidłowy numer wiadomości w partii.')
+        return _send_campaign_message(run_id, plan, message_no, recipients[message_no])
+
+    # Starsze klienty wysyłają całą partię jednym wywołaniem.
+    for index in range(offset, end):
+        result = _send_campaign_message(run_id, plan, index, recipients[index])
+        if not result['ok']:
+            if index > offset:
+                # Starszy klient zna jeden zbiorczy wynik i nie może uznać
+                # częściowo wysłanej partii za w całości niewysłaną.
+                return {'ok': False, 'blocked': False,
+                        'info': f'Potwierdzono {index - offset} z {end - offset} wysyłek w tej partii. {result["info"]}'}
+            return result
     return result
 
 

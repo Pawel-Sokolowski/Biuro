@@ -11,16 +11,21 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog,
     QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
-    QTableWidget, QTextEdit, QVBoxLayout,
+    QTableWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from app.db.dao_companies import list_mailing_companies
-from app.email.bulk_mail import BulkMailPlan, BulkMailSender, client_addresses, filter_companies, signed_bulk_body
+from app.email.bulk_mail import (
+    BulkMailPlan, BulkMailSender, client_addresses, filter_companies, overdue_documents, signed_bulk_body,
+)
 from app.companies.company_names import company_display_name
 from app.companies.holiday_eligibility import list_candidates
 from app.email.email_actions import send_email_smtp
+from app.monthly_view.month_picker import MonthPicker
+from app.remote.state import client
 from app.utils.background import CommandRunner, TaskRunner
 from app.utils.month_names import MONTHS_PL
+from app.utils.months import previous_month
 from app.utils.table_sorting import SortableItem, apply_header_sort, enable_header_sort
 
 logger = logging.getLogger(__name__)
@@ -38,6 +43,8 @@ class BulkMailDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('Mail masowy do klientów')
         self.resize(1100, 850)
+        self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
+        self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
         self.actor_id = actor_id
         self.companies = list_mailing_companies(actor_id)
         self._selected = set()
@@ -50,6 +57,8 @@ class BulkMailDialog(QDialog):
         self.holiday_reader = TaskRunner(self)
         self.holiday_payload = None
         self.holiday_loading = False
+        self.document_reader = TaskRunner(self)
+        self.document_deadlines = {}
         for company in self.companies:
             try:
                 self._addresses[company['id']] = client_addresses(company.get('adres_email'))
@@ -118,15 +127,37 @@ class BulkMailDialog(QDialog):
         self.holiday_note.setWordWrap(True)
         self.holiday_note.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.holiday_note)
+        document_controls = QHBoxLayout()
+        self.document_filter = QCheckBox('Termin dostarczenia dokumentów minął')
+        self.document_filter.setToolTip('Pokaż firmy, które nadal nie dostarczyły kompletu dokumentów.')
+        self.document_month = MonthPicker(previous_month(today.date().isoformat()[:7]))
+        self.document_month.setEnabled(False)
+        connection = client()
+        self._document_supported = connection is None or 'bulk_mail_document_deadline' in connection.server_features
+        if not self._document_supported:
+            self.document_filter.setEnabled(False)
+            self.document_filter.setToolTip('Zaktualizuj usługę Biuro na serwerze, aby korzystać z filtra terminu.')
+        self.document_note = QLabel()
+        self.document_note.setWordWrap(True)
+        self.document_filter.toggled.connect(self._documents_changed)
+        self.document_month.monthChanged.connect(self._documents_changed)
+        for widget in (self.document_filter, QLabel('Dokumenty za:'), self.document_month, self.document_note):
+            document_controls.addWidget(widget)
+        document_controls.addStretch()
+        layout.addLayout(document_controls)
         self.search = QLineEdit()
         self.search.setPlaceholderText('Szukaj firmy po nazwie, NIP-ie lub adresie e-mail…')
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._render)
         layout.addWidget(self.search)
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         enable_header_sort(self.table)
-        self.table.setHorizontalHeaderLabels(['Wyślij', 'Firma', 'Kontaktowy e-mail', 'Działalność', 'Opodatkowanie','Wakacje ZUS — osoby / wynik'])
-        self.table.setColumnHidden(5,True)
+        self.table.setHorizontalHeaderLabels([
+            'Wyślij', 'Firma', 'Kontaktowy e-mail', 'Działalność', 'Opodatkowanie',
+            'Wakacje ZUS — osoby / wynik', 'Termin dokumentów',
+        ])
+        self.table.setColumnHidden(5, True)
+        self.table.setColumnHidden(6, True)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -147,20 +178,28 @@ class BulkMailDialog(QDialog):
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
-        pacing = QHBoxLayout()
+        options = QToolButton()
+        options.setText('Opcje dodatkowe')
+        options.setCheckable(True)
+        layout.addWidget(options, alignment=Qt.AlignmentFlag.AlignLeft)
+        pacing_panel = QWidget()
+        pacing = QHBoxLayout(pacing_panel)
+        pacing.setContentsMargins(0, 0, 0, 0)
+        pacing_panel.hide()
+        options.toggled.connect(pacing_panel.setVisible)
         self.batch_size, self.pause = QSpinBox(), QSpinBox()
         self.batch_size.setRange(1, 50)
         self.batch_size.setValue(25)
         self.pause.setRange(10, 3600)
         self.pause.setValue(60)
         self.pause.setSuffix(' s')
-        pacing.addWidget(QLabel('Adresów w partii:'))
+        pacing.addWidget(QLabel('Wiadomości w partii:'))
         pacing.addWidget(self.batch_size)
         pacing.addWidget(QLabel('Przerwa między partiami:'))
         pacing.addWidget(self.pause)
         pacing.addStretch()
-        layout.addLayout(pacing)
-        privacy = QLabel('Adresy klientów trafią do ukrytej kopii (UDW). W polu „Do” będzie tylko konto nadawcze. '
+        layout.addWidget(pacing_panel)
+        privacy = QLabel('Każdy adres otrzyma osobną wiadomość z własnym adresem w polu „Do”. '
                          'Dostosuj tempo do limitów swojego serwera pocztowego.')
         privacy.setWordWrap(True)
         layout.addWidget(privacy)
@@ -196,7 +235,8 @@ class BulkMailDialog(QDialog):
         self.sender.finished.connect(self._finished)
         self._controls = (self.account, self.subject, self.body, self.test_button, self.activity, self.tax,
                           self.active_only, self.search, self.table, self.select_all, self.select_none, self.batch_size, self.pause,
-                          self.holiday_filter,self.holiday_year,self.holiday_month,self.holiday_mode,self.holiday_edit)
+                          self.holiday_filter,self.holiday_year,self.holiday_month,self.holiday_mode,self.holiday_edit,
+                          self.document_filter, self.document_month)
         self.holiday_filter.toggled.connect(self._holiday_changed)
         self.holiday_year.valueChanged.connect(self._holiday_changed)
         self.holiday_month.currentIndexChanged.connect(self._holiday_changed)
@@ -257,6 +297,31 @@ class BulkMailDialog(QDialog):
         if dialog.exec()==QDialog.DialogCode.Accepted:
             self._holiday_changed()
 
+    def _documents_changed(self, *_):
+        enabled = self.document_filter.isChecked()
+        self.document_month.setEnabled(enabled)
+        self.table.setColumnHidden(6, not enabled)
+        self.document_reader.invalidate()
+        self.document_deadlines = {}
+        if not enabled:
+            self.document_note.clear()
+            self._render()
+            return
+        month = self.document_month.currentText()
+        actor_id = self.actor_id
+        self.document_note.setText('Sprawdzam terminy i dostarczenie dokumentów…')
+        self._render()
+
+        def loaded(deadlines):
+            self.document_deadlines = deadlines
+            self.document_note.setText('' if deadlines else 'Brak firm po terminie bez kompletu dokumentów.')
+            self._render()
+
+        def failed(_error):
+            self.document_note.setText('Nie udało się sprawdzić terminów. Wyłącz i włącz filtr, aby ponowić.')
+
+        self.document_reader.submit(lambda: overdue_documents(actor_id, month), loaded, failed, key=month)
+
     def _visible(self):
         rows = self.companies
         if self.holiday_filter.isChecked():
@@ -266,6 +331,8 @@ class BulkMailDialog(QDialog):
                 return []
             rows = [{**row,'adres_email':row['holiday_addresses'][mode]} for row in payload['companies']
                     if any(p['status']==mode for p in row['holiday_people'])]
+        if self.document_filter.isChecked():
+            rows = [row for row in rows if row['id'] in self.document_deadlines]
         return filter_companies(rows, query=self.search.text(), activity=self.activity.currentData(),
                                 tax=self.tax.currentData(),
                                 active_only=self.active_only.isChecked())
@@ -300,6 +367,8 @@ class BulkMailDialog(QDialog):
             item = SortableItem(detail)
             item.setToolTip(detail)
             self.table.setItem(index,5,item)
+            if self.document_filter.isChecked():
+                self.table.setItem(index, 6, SortableItem(self.document_deadlines[row['id']]))
         apply_header_sort(self.table)
         self.table.blockSignals(False)
         self._update_count()
@@ -419,7 +488,8 @@ class BulkMailDialog(QDialog):
                 self.pause.value(),
                 tuple(self.attachments),
                 self._holiday_period() if self.holiday_filter.isChecked() else None,
-                self.holiday_mode.currentData()
+                self.holiday_mode.currentData(),
+                document_month=self.document_month.currentText() if self.document_filter.isChecked() else None,
             )
 
             plain, html = signed_bulk_body(plan.actor_id, plan.body)
@@ -438,11 +508,12 @@ class BulkMailDialog(QDialog):
         review.setText(
             f'Wysłać „{plan.subject}” z {plan.sender}?\n'
             f'Firmy: {len(plan.companies)}, '
-            f'unikalne adresy: {len(plan.recipients)}.\n'
+            f'osobne wiadomości: {len(plan.recipients)}.\n'
             f'Partie: {ceil(len(plan.recipients) / plan.batch_size)}, '
             f'przerwy: {plan.pause_seconds} s.\n'
             f'Załączniki: {len(plan.attachments)}.\n'
-            'Rozwiń szczegóły, aby sprawdzić pełną listę firm i adresów.'
+            + (f'Dokumenty po terminie za {plan.document_month}.\n' if plan.document_month else '')
+            + 'Rozwiń szczegóły, aby sprawdzić pełną listę firm i adresów.'
         )
 
         names = {
@@ -480,6 +551,7 @@ class BulkMailDialog(QDialog):
             return
 
         self.holiday_reader.invalidate()
+        self.document_reader.invalidate()
         for control in self._controls:
             control.setEnabled(False)
 
@@ -495,7 +567,7 @@ class BulkMailDialog(QDialog):
                             + (f'Przerwa {self.pause.value()} s przed kolejną partią.' if progress['waiting'] else 'Wysyłanie partii…'))
 
     def _stop(self):
-        self.status.setText('Zatrzymywanie. Rozpoczęta partia zostanie dokończona; kolejne nie zostaną wysłane.')
+        self.status.setText('Zatrzymywanie po bieżącej wiadomości…')
         self.stop_button.setEnabled(False)
         self.sender.cancel()
 
@@ -507,12 +579,14 @@ class BulkMailDialog(QDialog):
         uncertain = sum(len(entry['recipients']) for entry in result['entries'] if entry['status'] == 'uncertain')
         self.progress.setValue(sent)
         self.status.setText(f'Wysłano: {sent}. Niepotwierdzony wynik: {uncertain}. Niewysłane: {result["remaining"]}. '
-                            'Nie wykonano automatycznych ponowień. Raport zawiera szczegóły każdej partii.')
+                            'Raport zawiera wynik dla każdego adresu.')
         if result.get('error'):
             self.status.setText(self.status.text() + ' ' + result['error'])
             if not result['entries']:
                 for control in self._controls:
                     control.setEnabled(True)
+                self.document_filter.setEnabled(self._document_supported)
+                self.document_month.setEnabled(self.document_filter.isChecked())
                 self.send_button.setEnabled(True)
         self.details.setPlainText('\n'.join(f'{STATUS_LABELS[entry["status"]]}: {", ".join(entry["recipients"])}\n{entry["info"]}'
                                             for entry in result['entries']))
@@ -564,6 +638,7 @@ class BulkMailDialog(QDialog):
             self._stop()
             return
         self.holiday_reader.invalidate()
+        self.document_reader.invalidate()
         super().reject()
 
     def closeEvent(self, event):
@@ -575,4 +650,5 @@ class BulkMailDialog(QDialog):
             event.ignore()
             return
         self.holiday_reader.invalidate()
+        self.document_reader.invalidate()
         super().closeEvent(event)

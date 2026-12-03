@@ -325,7 +325,9 @@ class OfficeHttpsTests(DbTestCase):
 
         self.client.login('admin@biuro.pl', 'Admin12345')
         self.assertIn('bulk_mail_signature', self.client.server_features)
-        company = self.make_company('Wysyłka HTTPS', adres_email='client@example.test')
+        self.assertIn('bulk_mail_individual_delivery', self.client.server_features)
+        addresses = ('client@example.test', 'other@example.test')
+        company = self.make_company('Wysyłka HTTPS', adres_email=', '.join(addresses))
         with get_conn() as conn:
             conn.execute("INSERT INTO konta_email(id,email) VALUES (10,'office@example.test')")
             conn.execute('INSERT INTO pracownik_konto_email(pracownik_id,konto_id) VALUES (1,10)')
@@ -333,9 +335,16 @@ class OfficeHttpsTests(DbTestCase):
         notice.write_text('Treść załącznika', encoding='utf-8')
         html = '<p>Treść</p><p><strong>Stopka</strong></p>'
         plan = BulkMailPlan(999, 10, 'office@example.test', 'Temat', 'Treść\n\nStopka',
-                            ((company, ('client@example.test',)),), attachments=(str(notice),), html_body=html)
-        with mock.patch('app.remote.state._client', self.client), \
-                mock.patch('app.email.bulk_mail.send_email_smtp', return_value=(True, 'OK')) as smtp:
+                            ((company, addresses),), attachments=(str(notice),), html_body=html)
+        with (
+            mock.patch('app.remote.state._client', self.client),
+            mock.patch('app.email.email_actions.open_smtp') as smtp,
+            mock.patch('app.email.sent_copies.stage_copy', side_effect=[11, 12]) as stage,
+            mock.patch('app.email.sent_copies.confirm_copy'),
+            mock.patch('app.email.sent_copies.flush_copy', return_value=True),
+        ):
+            transmit = smtp.return_value.__enter__.return_value.send_message
+            transmit.return_value = {}
             sender = BulkMailSender()
             results = []
             sender.finished.connect(results.append)
@@ -346,7 +355,7 @@ class OfficeHttpsTests(DbTestCase):
             self.assertEqual(history[0]['actor_id'], 1)
             self.assertEqual(history[0]['remaining'], 0, results[0]['entries'])
             self.assertEqual(history[0]['attachments'], ['notice.txt'])
-            self.assertEqual(history[0]['batches'][0]['status'], 'sent')
+            self.assertEqual([row['status'] for row in history[0]['batches']], ['sent', 'sent'])
             self.assertFalse(self.server.office_service.files.items)
             # Resubmit a completed campaign batch while retaining the original attachment identity.
             from dataclasses import replace
@@ -357,11 +366,23 @@ class OfficeHttpsTests(DbTestCase):
                 self.assertTrue(result['ok'])
             finally:
                 self.client.release_files(refs)
-            smtp.assert_called_once()
-            self.assertEqual(Path(smtp.call_args.kwargs['attachments'][0]).name, 'notice.txt')
-            self.assertTrue(smtp.call_args.kwargs['require_attachments'])
-            self.assertEqual(smtp.call_args.kwargs['html_body'], html)
-            self.assertEqual(smtp.call_args.kwargs['bcc'], ['client@example.test'])
+            self.assertEqual(transmit.call_count, 2)
+            self.assertEqual(stage.call_count, 2)
+            ids = set()
+            for address, call, copy in zip(addresses, transmit.call_args_list, stage.call_args_list, strict=True):
+                message = call.args[0]
+                self.assertEqual(call.kwargs['to_addrs'], [address])
+                self.assertEqual(copy.args[1]['To'], address)
+                self.assertEqual(message['To'], address)
+                self.assertIsNone(message['Cc'])
+                self.assertIsNone(message['Bcc'])
+                self.assertIsNone(copy.args[1]['Bcc'])
+                self.assertIn('<strong>Stopka</strong>', message.get_body(('html',)).get_content())
+                attachment, = message.iter_attachments()
+                self.assertEqual(attachment.get_filename(), 'notice.txt')
+                self.assertEqual(attachment.get_payload(decode=True), notice.read_bytes())
+                ids.add(message['Message-ID'])
+            self.assertEqual(len(ids), 2)
 
     def test_selected_invoice_details_for_1000_records_use_one_https_operation(self):
         from app.db.dao_conn import get_conn

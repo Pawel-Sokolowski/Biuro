@@ -1,16 +1,21 @@
-"""Explicit, paced BCC campaigns. An uncertain SMTP result is never retried."""
+"""Paced campaigns with one message per recipient."""
 from app.remote.boundary import endpoint as office_endpoint
+from calendar import monthrange
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from email.utils import getaddresses
 import re
+from zoneinfo import ZoneInfo
 
 from PyQt6.QtCore import QObject, QTimer, Qt, pyqtSignal
 
 from app.db.dao_companies import list_mailing_companies
-from app.email.email_actions import send_email_smtp
+from app.db.dao_conn import get_conn
+from app.email.email_actions import choose_copy_folder, send_email_smtp
 from app.email import email_storage
-from app.security.authorization import allowed_tabs
+from app.security.authorization import allowed_tabs, assigned_company_ids
 from app.utils.background import CommandRunner
+from app.utils.months import month_bounds
 
 
 def client_addresses(value):
@@ -41,6 +46,43 @@ def filter_companies(rows, *, query='', activity=None, tax=None, active_only=Tru
     return [row for row in rows if match(row)]
 
 
+def _document_period(month):
+    if not isinstance(month, str) or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month):
+        raise ValueError('Wybierz miesiąc dokumentów.')
+    return month_bounds(month)
+
+
+@office_endpoint('app.email.bulk_mail.overdue_documents')
+def overdue_documents(actor_id, month):
+    """Return deadlines for visible companies whose document set is still outstanding."""
+    if 'E-mail' not in allowed_tabs(actor_id):
+        raise PermissionError('Brak dostępu do modułu E-mail.')
+    start, end = _document_period(month)
+    deadline_month = date.fromisoformat(end)
+    today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
+    company_ids = sorted(assigned_company_ids(actor_id))
+    if not company_ids or deadline_month >= today:
+        return {}
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT f.id, f.dzien_dostarczania_dokumentow
+            FROM firmy f
+            LEFT JOIN statusy_miesieczne s ON s.firma_id = f.id AND s.miesiac = %s
+            WHERE f.id = ANY(%s) AND COALESCE(s.dokumenty_dostarczone, 0) = 0
+              AND (NULLIF(f.data_rozpoczecia_obslugi, '') IS NULL OR f.data_rozpoczecia_obslugi < %s)
+              AND (NULLIF(f.data_zakonczenia_obslugi, '') IS NULL OR f.data_zakonczenia_obslugi >= %s)
+        """, (month, company_ids, end, start)).fetchall()
+
+    last_day = monthrange(deadline_month.year, deadline_month.month)[1]
+    result = {}
+    for company_id, day in rows:
+        day = day if day in range(1, 32) else 7
+        deadline = deadline_month.replace(day=min(day, last_day))
+        if deadline < today:
+            result[company_id] = deadline.isoformat()
+    return result
+
+
 def signed_bulk_body(actor_id, body):
     """Use the same employee signature and HTML rendering as the compose dialog."""
     from app.email.signature import get_employee_signature, html_to_text, merge_signature
@@ -68,8 +110,11 @@ class BulkMailPlan:
     holiday_month: str | None = None
     holiday_mode: str = 'eligible'
     html_body: str | None = None
+    document_month: str | None = None
 
     def __post_init__(self):
+        if self.document_month is not None:
+            _document_period(self.document_month)
         if self.holiday_month is not None:
             from app.companies.holiday_eligibility import context
             context(self.holiday_month)
@@ -79,7 +124,7 @@ class BulkMailPlan:
             raise ValueError('Uzupełnij temat i treść wiadomości.')
 
         if not 1 <= self.batch_size <= 50 or not 10 <= self.pause_seconds <= 3600:
-            raise ValueError('Partia: 1–50 adresów; przerwa: 10–3600 sekund.')
+            raise ValueError('Partia: 1–50 wiadomości. Przerwa: 10–3600 sekund.')
 
         if len(client_addresses(self.sender)) != 1:
             raise ValueError('Niepoprawny adres nadawcy.')
@@ -106,7 +151,8 @@ class BulkMailPlan:
 @office_endpoint('app.email.bulk_mail.send_bulk_batch')
 def send_bulk_batch(plan, recipients):
     try:
-        if not recipients or not set(recipients) <= set(plan.recipients) or len(recipients) > plan.batch_size:
+        addresses = set(recipients)
+        if not 0 < len(addresses) == len(recipients) <= plan.batch_size or not addresses <= set(plan.recipients):
             raise ValueError('Lista partii musi pochodzić z zatwierdzonej kampanii.')
         if 'E-mail' not in allowed_tabs(plan.actor_id):
             raise PermissionError('Utracono dostęp do modułu E-mail.')
@@ -128,6 +174,13 @@ def send_bulk_batch(plan, recipients):
         else:
             companies = {row['id']:row for row in list_mailing_companies(plan.actor_id)}
 
+        if plan.document_month is not None:
+            overdue = overdue_documents(plan.actor_id, plan.document_month)
+            batch = {address.casefold() for address in recipients}
+            if any(company_id not in overdue and any(address.casefold() in batch for address in addresses)
+                   for company_id, addresses in plan.companies):
+                raise ValueError('Status dokumentów lub termin się zmienił. Odśwież filtr i sprawdź odbiorców.')
+
         for company_id, confirmed in plan.companies:
             current = companies.get(company_id)
 
@@ -143,17 +196,21 @@ def send_bulk_batch(plan, recipients):
             'info': str(exc)
         }
 
-    ok, info = send_email_smtp(
-        plan.account_id,
-        [plan.sender],
-        plan.subject,
-        plan.body,
-        bcc=list(recipients),
-        save_copy=True,
-        attachments=list(plan.attachments),
-        **({'require_attachments': True} if plan.attachments else {}),
-        **({'html_body': plan.html_body} if plan.html_body else {})
-    )
+    for address in recipients:
+        folder = choose_copy_folder(plan.account_id, plan.sender, [address], plan.subject)
+        ok, info = send_email_smtp(
+            plan.account_id,
+            [address],
+            plan.subject,
+            plan.body,
+            save_copy=True,
+            attachments=list(plan.attachments),
+            **({'copy_folder': folder} if folder else {}),
+            **({'require_attachments': True} if plan.attachments else {}),
+            **({'html_body': plan.html_body} if plan.html_body else {})
+        )
+        if not ok:
+            break
 
     return {
         'ok': ok,
@@ -181,6 +238,7 @@ class BulkMailSender(QObject):
         if self.running:
             raise RuntimeError('Wysyłka już trwa.')
         self.plan = plan
+        self._recipients = plan.recipients
         self._index = 0
         self._stopped = False
         self.report = []
@@ -193,8 +251,8 @@ class BulkMailSender(QObject):
         from dataclasses import replace
 
         def begin():
-            if connection and 'bulk_mail_history' not in connection.server_features:
-                raise ValueError('Zaktualizuj worker, aby wysłać kampanię i zapisać jej historię.')
+            if connection and 'bulk_mail_individual_delivery' not in connection.server_features:
+                raise ValueError('Zaktualizuj serwer Biura i zaloguj się ponownie, aby wysłać osobne wiadomości do klientów.')
             if connection and plan.html_body is not None and 'bulk_mail_signature' not in connection.server_features:
                 raise ValueError('Zaktualizuj serwer Biura i zaloguj się ponownie, aby wysłać kampanię ze stopką.')
             transport_plan = plan
@@ -231,35 +289,36 @@ class BulkMailSender(QObject):
     def _next(self):
         if not self.running or self._busy:
             return
-        if self._stopped or self._index >= len(self.plan.recipients):
+        if self._stopped or self._index >= len(self._recipients):
             self._finish()
             return
-        batch = self.plan.recipients[self._index:self._index + self.plan.batch_size]
-        batch_no = self._index // self.plan.batch_size
+        message_no = self._index
+        recipient = self._recipients[message_no]
+        batch_no = message_no // self.plan.batch_size
         self._busy = True
-        self.progress.emit({'done': self._index, 'total': len(self.plan.recipients), 'waiting': False})
+        self.progress.emit({'done': self._index, 'total': len(self._recipients), 'waiting': False})
         def done(result):
             self._busy = False
             status = 'sent' if result['ok'] else 'blocked' if result['blocked'] else 'uncertain'
-            entry = {'recipients': batch, 'status': status, 'info': result['info']}
-            if status == 'uncertain':
-                # SMTP nie potwierdził wysyłki: nie wiemy, czy wiadomość poszła.
-                # Partia zostaje w raporcie jako niepewna, ale bez automatycznego
-                # ponowienia — użytkownik decyduje, czy wysłać ponownie.
-                entry['retry_allowed'] = True
-            self.report.append(entry)
+            self.report.append({'recipients': (recipient,), 'status': status, 'info': result['info']})
             if status != 'blocked':
-                self._index += len(batch)
-            if not result['ok'] or self._stopped or self._index >= len(self.plan.recipients):
+                self._index += 1
+            if not result['ok'] or self._stopped or self._index >= len(self._recipients):
                 self._finish()
                 return
-            self.progress.emit({'done': self._index, 'total': len(self.plan.recipients), 'waiting': True})
-            self._timer.start(self.plan.pause_seconds * 1000)
+            if self._index % self.plan.batch_size == 0:
+                self.progress.emit({'done': self._index, 'total': len(self._recipients), 'waiting': True})
+                self._timer.start(self.plan.pause_seconds * 1000)
+            else:
+                self._next()
         def failed(exc):
             done({'ok': False, 'blocked': False, 'info': str(exc)})
         try:
             from app.services.bulk_mail_log import send_campaign_batch
-            self._jobs.submit(lambda: send_campaign_batch(self._run_id, self._transport_plan, batch_no), done, failed)
+            self._jobs.submit(
+                lambda: send_campaign_batch(self._run_id, self._transport_plan, batch_no, message_no=message_no),
+                done, failed,
+            )
         except Exception as exc:
             done({'ok': False, 'blocked': True, 'info': str(exc)})
 
@@ -286,5 +345,5 @@ class BulkMailSender(QObject):
     def _complete(self, error=''):
         self._busy = False
         self.running = False
-        self.finished.emit({'entries': list(self.report), 'remaining': len(self.plan.recipients) - self._index,
-                            'stopped': self._stopped, 'total': len(self.plan.recipients), 'error': error})
+        self.finished.emit({'entries': list(self.report), 'remaining': len(self._recipients) - self._index,
+                            'stopped': self._stopped, 'total': len(self._recipients), 'error': error})

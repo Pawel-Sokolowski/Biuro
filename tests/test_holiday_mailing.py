@@ -166,7 +166,8 @@ class HolidayMailingDataTests(DbTestCase):
         with patch('app.email.email_storage.get_email_accounts_for_employee',return_value=[{'id':10,'email':plan.sender}]), \
              patch('app.email.bulk_mail.send_email_smtp',return_value=(True,'OK')) as smtp:
             self.assertTrue(send_bulk_batch(plan,plan.recipients)['ok'])
-        self.assertEqual(smtp.call_args.kwargs['bcc'],['second@example.com'])
+        self.assertEqual(smtp.call_args.args[1], ['second@example.com'])
+        self.assertNotIn('bcc', smtp.call_args.kwargs)
 
     def test_permissions_and_owner_identity_cannot_be_selected_from_another_company(self):
         with patch.object(rules,'allowed_tabs',return_value=[]):

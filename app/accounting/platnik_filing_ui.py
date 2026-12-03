@@ -1,4 +1,4 @@
-"""Operator controls for sending selected sets and importing ZUS receipts."""
+"""Operator controls for local Płatnik actions and ZUS status import."""
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QDialog, QFormLayout, QLabel, QLineEdit, QMessageBox,
                              QPushButton, QVBoxLayout)
@@ -62,8 +62,8 @@ def open_pin_settings(parent):
 class PlatnikFilingDialog(QDialog):
     def __init__(self, sync_results, show_result, parent=None, *, receipt_plan=None):
         super().__init__(parent)
-        self.setWindowTitle('Płatnik — wysyłka i potwierdzenia')
-        self.resize(540, 340)
+        self.setWindowTitle('Płatnik — informacje i status zestawów')
+        self.resize(540, 400)
         self.runner = CommandRunner(self)
         self.session = None
         self.running = False
@@ -71,8 +71,8 @@ class PlatnikFilingDialog(QDialog):
         self.receipt_plan = receipt_plan
         layout = QVBoxLayout(self)
         instructions = QLabel(
-            'Agent wybiera kolejno płatników i otwiera ich wysłane zestawy z oczekującym potwierdzeniem. '
-            'Wysyłka wymaga wskazania zestawów i zatwierdzenia listy w Płatniku.'
+            'Aby pobrać informacje, wybierz płatnika w Płatniku. '
+            'Aby sprawdzić jeden zestaw, otwórz go w widoku „Zestawy wysłane”.'
         )
         instructions.setWordWrap(True)
         layout.addWidget(instructions)
@@ -80,10 +80,12 @@ class PlatnikFilingDialog(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.send = self._button(layout, 'Wyślij wybrane zestawy do ZUS', lambda: self._start('send'))
+        self.information = self._button(layout, 'Pobierz nowe informacje z ZUS', self._download_information)
+        self.set_status = self._button(layout, 'Sprawdź otwarty zestaw w ZUS', self._check_open_set)
         self.receipts = self._button(layout, 'Pobierz potwierdzenia wszystkich firm', self._download_receipts)
-        self.resume = self._button(layout, 'Wznów otwarty kreator', self._resume)
         self.refresh = self._button(layout, 'Pobierz wyniki do Biuro przez SQL', lambda: self._sync())
+        self.send = self._button(layout, 'Wyślij wybrane zestawy do ZUS', lambda: self._start('send'))
+        self.resume = self._button(layout, 'Wznów otwarty kreator', self._resume)
         self.pin_settings = self._button(layout, 'PIN certyfikatu…', lambda: open_pin_settings(self))
         self._set_running(False)
 
@@ -96,13 +98,47 @@ class PlatnikFilingDialog(QDialog):
 
     def _set_running(self, running):
         self.running = running
-        for button in (self.send, self.receipts, self.refresh, self.pin_settings):
+        for button in (self.information, self.set_status, self.send, self.receipts, self.refresh, self.pin_settings):
             button.setEnabled(not running)
         self.resume.setEnabled(not running and self.session is not None)
 
     def reject(self):
         if not self.running:
             super().reject()
+
+    def _download_information(self):
+        if self.session is not None:
+            self.status.setText('Najpierw zakończ otwarty kreator Płatnika.')
+            return
+
+        def work():
+            from app.integrations.platnik.gui_information import download_information
+
+            with automation():
+                return download_information()
+
+        self._run(work, self.status.setText, 'Płatnik — pobieram informacje z ZUS…')
+
+    def _check_open_set(self):
+        if self.session is not None:
+            self.status.setText('Najpierw zakończ otwarty kreator Płatnika.')
+            return
+
+        def work():
+            from app.integrations.platnik.gui_company_receipts import download_open_set_receipt
+
+            with automation():
+                return download_open_set_receipt()
+
+        def done(result):
+            number = result['set_number']
+            if result['registered']:
+                text = f'Zestaw nr {number} — potwierdzenie ZUS zarejestrowano w Płatniku.'
+            else:
+                text = f'Zestaw nr {number} — Płatnik nie zarejestrował potwierdzenia. Sprawdź raport kreatora.'
+            self.status.setText(text)
+
+        self._run(work, done, 'Płatnik — sprawdzam status otwartego zestawu w ZUS…')
 
     def _download_receipts(self):
         if self.session is not None:

@@ -322,12 +322,12 @@ class AccountingPage(QWidget):
 
         if sys.platform == 'win32':
             actions = FlowLayout()
-            self.platnik_gui_button = QPushButton('Uruchom agenta Płatnika (GUI)')
-            self.platnik_gui_button.setToolTip('Odczytaj rejestr w Płatniku uruchomionym na tym komputerze.')
+            self.platnik_gui_button = QPushButton('Odczytaj skonfigurowany rejestr Płatnika')
+            self.platnik_gui_button.setToolTip('Odczytaj tabelę rejestru według profilu agenta GUI.')
             self.platnik_gui_button.clicked.connect(self._run_platnik_gui_read)
             actions.addWidget(self.platnik_gui_button)
-            self.platnik_filing_button = QPushButton('Wyślij i pobierz UPO…')
-            self.platnik_filing_button.setToolTip('Otwórz obsługę wysyłki, potwierdzeń i PIN-u certyfikatu.')
+            self.platnik_filing_button = QPushButton('Informacje i status w Płatniku…')
+            self.platnik_filing_button.setToolTip('Pobierz informacje z ZUS lub sprawdź status otwartego zestawu.')
             self.platnik_filing_button.clicked.connect(self._open_platnik_filing)
             actions.addWidget(self.platnik_filing_button)
             layout.addLayout(actions)
@@ -685,6 +685,7 @@ class AccountingPage(QWidget):
         from app.services.platnik_gui import receipt_plan
 
         company_ids = self.selected_company_ids() or None
+        month = self.month.monthText()
         connection = client()
         sql_supported = connection is None or 'checking_run_now' in connection.server_features
 
@@ -696,7 +697,6 @@ class AccountingPage(QWidget):
             ]
             if not ids:
                 raise ValueError('Brak dostępnych firm do pobrania wyników SQL.')
-            month = datetime.now(ZoneInfo('Europe/Warsaw')).strftime('%Y-%m')
             return run_now(self.actor_id, 'platnik_declarations', ids, month)
 
         receipts_supported = connection is None or 'platnik_receipt_plan' in connection.server_features

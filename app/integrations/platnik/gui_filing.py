@@ -86,8 +86,18 @@ def automation():
         pythoncom.CoUninitialize()
 
 
-def filing_config():
+def filing_config(*, open_only=False):
     from app.integrations.platnik.gui_agent import default_profile, load_config
+
+    if open_only:
+        try:
+            executable = discover_executable(main_class=MAIN_WINDOW_CLASS)
+        except ReadError as error:
+            if error.code != 'AppUnavailable':
+                raise
+            raise ReadError('AppUnavailable', detail='Otwórz jedno okno Płatnika na tym samym pulpicie Windows co Biuro.') from None
+        return {'executable': executable, 'backend': 'win32', 'window': {'class_name': MAIN_WINDOW_CLASS},
+                'running_only': True}
 
     profile = default_profile()
     if not profile.is_file():

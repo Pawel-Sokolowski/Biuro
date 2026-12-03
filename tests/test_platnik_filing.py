@@ -4,8 +4,10 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
-from app.integrations.platnik import gui_filing as filing, gui_menu_text, gui_pin
+from app.integrations.platnik import gui_diagnostic_capture, gui_filing as filing, gui_menu_text, gui_pin
+from app.integrations.platnik import gui_company_receipts, gui_desktop
 from app.integrations.platnik.gui_company_receipts import column_rows
+from app.integrations.platnik.gui_evidence import ReadError
 
 
 GROUP_SEND = 'Kreator grupowego wysyłania zestawów do ZUS'
@@ -23,6 +25,22 @@ def window(title='', *, classname='TfKreatorWysylki', handle=1, enabled=True):
 
 
 class FilingTests(TestCase):
+    def test_read_actions_use_the_open_window_without_a_profile(self):
+        executable = Path('/custom-location/p2.exe')
+        main = window(classname=filing.MAIN_WINDOW_CLASS)
+        unrelated = window(classname='OtherWindow')
+        desktop = Mock()
+        desktop.return_value.windows.return_value = [unrelated, main]
+        with patch.dict('sys.modules', {'pywinauto': SimpleNamespace(Desktop=desktop)}), \
+             patch.object(gui_diagnostic_capture, 'interactive_desktop', return_value=True), \
+             patch.object(gui_diagnostic_capture, 'process_image', return_value=executable) as image, \
+             patch('app.integrations.platnik.gui_agent.load_config') as load_profile:
+            config = filing.filing_config(open_only=True)
+        self.assertEqual(config, {'executable': executable, 'backend': 'win32',
+                                  'window': {'class_name': filing.MAIN_WINDOW_CLASS}, 'running_only': True})
+        image.assert_called_once_with(PID)
+        load_profile.assert_not_called()
+
     def test_receipt_set_number_is_read_only_from_the_number_column(self):
         lines = [
             [('Numer', (100, 202, 28, 10)), ('Nazwa', (154, 202, 25, 10))],
@@ -153,3 +171,49 @@ class FilingTests(TestCase):
         save.assert_called_once_with(gui_pin.PIN_TARGET, 'test-only', 'Płatnik certificate PIN')
         delete.assert_called_once_with(gui_pin.PIN_TARGET)
         self.assertEqual(read.call_args_list, [call(gui_pin.PIN_TARGET), call(gui_pin.PIN_TARGET)])
+
+
+class SingleReceiptTests(TestCase):
+    def test_receipt_wait_accepts_final_step_only_on_expected_window(self):
+        wrapper = window('Kreator potwierdzania zestawów — krok 5/5', handle=51)
+        app = Mock()
+        app.window.return_value.wrapper_object.return_value = wrapper
+        with patch.object(gui_desktop, 'interactive_desktop', return_value=True):
+            self.assertEqual(gui_desktop.wait_for_confirmation_step(app, '[35]', expected_handle=51), (wrapper, 5))
+            with self.assertRaises(ReadError):
+                gui_desktop.wait_for_confirmation_step(app, '[35]', expected_handle=52)
+        self.assertEqual(app.window.call_args.kwargs['class_name'], 'TfKreatorWysylki')
+
+    def test_receipt_can_reach_final_step_without_stopping_at_three(self):
+        details = window('Zestaw dokumentów nr 17', classname='TfZestaw', handle=11)
+        wizard = window('Kreator potwierdzania zestawów - krok 1/5', handle=22)
+        plan = filing.WIZARDS['kreator potwierdzania zestawów']
+        pywinauto = SimpleNamespace(Application=Mock())
+        timings = SimpleNamespace(TimeoutError=TimeoutError)
+        with patch.dict('sys.modules', {'pywinauto': pywinauto, 'pywinauto.timings': timings}), \
+             patch.object(gui_company_receipts, 'process_image', return_value=EXE), \
+             patch.object(gui_company_receipts, 'find_wizard', return_value=None), \
+             patch.object(gui_company_receipts, '_open_receipt_menu') as open_menu, \
+             patch.object(gui_company_receipts, '_wait', side_effect=[(wizard, plan, 1), True]), \
+             patch.object(gui_company_receipts, 'wait_for_confirmation_step', return_value=(wizard, 5)), \
+             patch.object(gui_company_receipts, 'advance_wizard') as advance:
+            self.assertTrue(gui_company_receipts._download_receipt(details, EXE))
+        open_menu.assert_called_once_with(details)
+        self.assertEqual([request.args[1] for request in advance.call_args_list], [1, 5])
+        self.assertEqual(advance.call_args.kwargs['message'], 'potwierdzenie zostało zarejestrowane')
+        self.assertTrue(all(request.kwargs['expected_handle'] == wizard.handle for request in advance.call_args_list))
+
+    def test_open_set_action_requires_one_verified_numbered_set(self):
+        details = window('Zestaw dokumentów nr 17', classname='TfZestaw', handle=11)
+        timings = SimpleNamespace(TimeoutError=TimeoutError)
+        with patch.dict('sys.modules', {'pywinauto.timings': timings}), \
+             patch.object(gui_company_receipts, 'filing_config', return_value={'executable': EXE}), \
+             patch.object(gui_company_receipts, 'process_image', return_value=EXE), \
+             patch.object(gui_company_receipts, 'desktop_windows', return_value=[details]), \
+             patch.object(gui_company_receipts, '_download_receipt', return_value=False) as read:
+            self.assertEqual(gui_company_receipts.download_open_set_receipt(), {'set_number': 17, 'registered': False})
+            details.window_text.return_value = 'Inny dokument'
+            with self.assertRaises(ReadError):
+                gui_company_receipts.download_open_set_receipt()
+        read.assert_called_once_with(details, EXE)
+        details.post_message.assert_not_called()

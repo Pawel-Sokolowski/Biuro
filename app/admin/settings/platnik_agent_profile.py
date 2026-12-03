@@ -25,8 +25,9 @@ class PlatnikAgentProfile(QWidget):
         self.path = default_profile()
         profile = self.saved_profile = load_profile(self.path)
         layout = QVBoxLayout(self)
-        note = QLabel('„Wczytaj z Płatnika” pokazuje kontrolki otwartego rejestru. '
-                      'Odczyt UIA wymaga wzorców Grid i Table.')
+        note = QLabel('Ten profil służy do odczytu tabeli rejestru. „Wczytaj z Płatnika” pokazuje '
+                      'kontrolki otwartego rejestru. Odczyt UIA wymaga wzorców Grid i Table. '
+                      'Pobieranie informacji i sprawdzanie otwartego zestawu wykrywa okna automatycznie.')
         note.setWordWrap(True)
         layout.addWidget(note)
         form = QFormLayout()

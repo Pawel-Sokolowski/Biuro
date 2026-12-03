@@ -4,7 +4,7 @@ import re
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from app.db.checking_storage import save_snapshot
-from app.integrations.enova.document_counts import fetch_counts, normalize_nip
+from app.integrations.enova.document_counts import fetch_counts, normalize_nip, validate_source_read
 
 STATUSES = {'failed': 'Błąd przetwarzania', 'cancelled': 'Anulowany', 'unknown': 'Nieustalony — sprawdź źródło', 'prepared': 'Przygotowany', 'processing': 'Przetwarzany', 'not_sent': 'Niewysłany', 'sent': 'Wysłany', 'accepted': 'Przyjęty (UPO)', 'rejected': 'Odrzucony', 'not_applicable': 'Nie dotyczy'}
 
@@ -56,7 +56,9 @@ def import_jpk(conn, config, source, company_id, months, day, *, apply, force=Fa
     if apply and not force and checked and json.loads(checked[0]) == signature:
         return {'mode': 'skipped'}
     query_source = {**source, 'count_query': source['jpk_query']}
-    statuses = validate_jpk(fetch_counts(config, query_source, months, result_kind='jpk'), source, months)
+    statuses = validate_source_read(
+        config, query_source, months, lambda: fetch_counts(config, query_source, months, result_kind='jpk'),
+        lambda rows: validate_jpk(rows, source, months), result_kind='jpk')
     if apply:
         stamp = datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()
         for month, value in statuses.items():

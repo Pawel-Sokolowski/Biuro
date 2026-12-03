@@ -19,6 +19,7 @@ _ATTRIB_FIELDS = {0: "temat_zawiera", 1: "nadawca_zawiera", 6: "do", 8: "do"}
 _SUPPORTED_OPS = {0, 2}
 _ACTION_MOVE, _ACTION_DELETE, _ACTION_MARK_READ = 1, 3, 4
 _FIELDS = ("od", "do", "nadawca_zawiera", "temat_zawiera", "tresc_zawiera")
+_ADDRESS = re.compile(r"[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+")
 
 
 def _folder_from_uri(uri: str, delimiter: Optional[str]) -> str:
@@ -106,39 +107,38 @@ def import_thunderbird_filters(konto_id: int, data: Any) -> Tuple[int, int, List
         if row:
             delimiter = row[0]
         rules, skipped = parse_thunderbird_filters(data, delimiter)
-        owner = conn.execute("SELECT pracownik_id FROM konta_email WHERE id = %s", (konto_id,)).fetchone()
+        # Concurrent imports into the same account must discover each other's rules.
+        owner = conn.execute("SELECT pracownik_id FROM konta_email WHERE id = %s FOR NO KEY UPDATE",
+                             (konto_id,)).fetchone()
         owner_id = owner[0] if owner else None
-        added = duplicates = 0
+        existing = conn.execute(
+            'SELECT od, "do", nadawca_zawiera, temat_zawiera, tresc_zawiera, folder_docelowy '
+            'FROM reguly_filtrow WHERE konto_id = %s AND firma_id IS NULL', (konto_id,),
+        ).fetchall()
+        seen = {(*(value or "" for value in row[:-1]), row[-1]) for row in existing}
+        duplicates = 0
+        new_rows = []
         for rule in rules:
-            exists = conn.execute(
-                """
-                SELECT 1 FROM reguly_filtrow
-                WHERE konto_id = %s AND firma_id IS NULL
-                  AND COALESCE(od, '') = COALESCE(%s, '') AND COALESCE("do", '') = COALESCE(%s, '')
-                  AND COALESCE(nadawca_zawiera, '') = COALESCE(%s, '')
-                  AND COALESCE(temat_zawiera, '') = COALESCE(%s, '')
-                  AND COALESCE(tresc_zawiera, '') = COALESCE(%s, '')
-                  AND folder_docelowy = %s
-                """,
-                (konto_id, rule["od"], rule["do"], rule["nadawca_zawiera"], rule["temat_zawiera"],
-                 rule["tresc_zawiera"], rule["folder_docelowy"]),
-            ).fetchone()
-            if exists:
+            conditions = tuple(rule[field] for field in _FIELDS)
+            folder = rule["folder_docelowy"]
+            key = (*(value or "" for value in conditions), folder)
+            if key in seen:
                 duplicates += 1
                 continue
-            conn.execute(
+            seen.add(key)
+            new_rows.append((owner_id, konto_id, *conditions, folder,
+                             rule["oznacz_jako_przeczytane"], rule["aktywna"]))
+        if new_rows:
+            conn.cursor().executemany(
                 """
                 INSERT INTO reguly_filtrow (pracownik_id, konto_id, firma_id, od, "do", nadawca_zawiera,
                     temat_zawiera, tresc_zawiera, folder_docelowy, oznacz_jako_przeczytane, usun, aktywna)
                 VALUES (%s, %s, NULL, %s, %s, %s, %s, %s, %s, %s, 0, %s)
                 """,
-                (owner_id, konto_id, rule["od"], rule["do"], rule["nadawca_zawiera"], rule["temat_zawiera"],
-                 rule["tresc_zawiera"], rule["folder_docelowy"], rule["oznacz_jako_przeczytane"],
-                 rule["aktywna"]),
+                new_rows,
             )
-            added += 1
         conn.commit()
-        return added, duplicates, skipped
+        return len(new_rows), duplicates, skipped
     finally:
         conn.close()
 
@@ -147,7 +147,8 @@ def _norm(value: Any) -> str:
     return (value or "").casefold()
 
 
-def rule_matches(rule: Dict[str, Any], header: Dict[str, Any], via_recipient: bool = False) -> bool:
+def rule_matches(rule: Dict[str, Any], header: Dict[str, Any], via_recipient: bool = False,
+                 *, address_cache: Optional[Dict[str, set[str]]] = None) -> bool:
     # via_recipient: warunki "od/nadawca" sprawdzane wśród odbiorców (To i DW),
     # by rozpoznać wiadomość wychodzącą do klienta albo przesłaną przez Saldeo do klienta.
     """Wszystkie wypeĹ‚nione pola reguĹ‚y muszÄ… pasowaÄ‡ (reguĹ‚y z treĹ›ciÄ… wiadomoĹ›ci pomijamy)."""
@@ -165,8 +166,14 @@ def rule_matches(rule: Dict[str, Any], header: Dict[str, Any], via_recipient: bo
         needle = _norm(rule.get(field)).strip()
         if needle:
             used = True
-            if field in ('od','do') and re.fullmatch(r'[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+',needle):
-                matched = needle in {address.casefold() for _,address in getaddresses([str(haystack or '').replace(';',',')])}
+            if field in ('od', 'do') and _ADDRESS.fullmatch(needle):
+                value = str(haystack or '')
+                addresses = address_cache.get(value) if address_cache is not None else None
+                if addresses is None:
+                    addresses = {address.casefold() for _, address in getaddresses([value.replace(';', ',')])}
+                    if address_cache is not None:
+                        address_cache[value] = addresses
+                matched = needle in addresses
             else:
                 matched = needle in _norm(haystack)
             if not matched:
@@ -176,12 +183,13 @@ def rule_matches(rule: Dict[str, Any], header: Dict[str, Any], via_recipient: bo
 
 def find_rule(rules: List[Dict[str, Any]], header: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Reguła klienta (jego adres wśród odbiorców) wygrywa z regułą po nadawcy, np. Saldeo."""
+    address_cache = {}
     for rule in rules:
-        if rule_matches(rule, header, via_recipient=True) or (
-            _norm(rule.get("do")).strip() and rule_matches(rule, header)
+        if rule_matches(rule, header, via_recipient=True, address_cache=address_cache) or (
+            _norm(rule.get("do")).strip() and rule_matches(rule, header, address_cache=address_cache)
         ):
             return rule
-    return next((rule for rule in rules if rule_matches(rule, header)), None)
+    return next((rule for rule in rules if rule_matches(rule, header, address_cache=address_cache)), None)
 
 
 def _active_rules(konto_id: int) -> List[Dict[str, Any]]:

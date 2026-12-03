@@ -26,7 +26,7 @@ def _progress():
 def run(stop=None, *, now=None):
     from app.integrations.enova.checking import CheckingBusy, run_checking_import
     from app.integrations.enova.connection_settings import load_connection
-    from app.integrations.enova.document_counts import requested_months, run_import
+    from app.integrations.enova.document_counts import requested_months, run_import, source_reads
 
     warsaw = ZoneInfo('Europe/Warsaw')
     now = now.astimezone(warsaw) if now is not None else datetime.now(warsaw)
@@ -53,25 +53,26 @@ def run(stop=None, *, now=None):
         return {'mode': 'not_configured'}
     months = requested_months(now.date(), config['months_back'])
     attempted, busy = False, False
-    for key, importer in (('documents', run_import), ('checking', run_checking_import)):
-        if stop is not None and stop.is_set():
-            return {'mode': 'cancelled'}
-        pending = [source for database, source in sources.items() if database not in progress[key]]
-        if not pending:
-            continue
-        attempted = True
-        try:
-            rows = importer({**config, 'sources': pending}, apply=True, today=now.date(), months=months, stop=stop)
-        except CheckingBusy:
-            busy = True
-            continue
-        except Exception as error:
-            logger.error('enova_weekly_import_failed phase=%s error_type=%s', key, type(error).__name__)
-            continue
-        successes = {row['database'] for row in rows if row['ok'] and not row.get('hr_failed')}
-        if successes:
-            progress[key] = sorted(set(progress[key]) | successes)
-            set_setting(KEY, json.dumps(progress))
+    with source_reads(share_results=True):
+        for key, importer in (('documents', run_import), ('checking', run_checking_import)):
+            if stop is not None and stop.is_set():
+                return {'mode': 'cancelled'}
+            pending = [source for database, source in sources.items() if database not in progress[key]]
+            if not pending:
+                continue
+            attempted = True
+            try:
+                rows = importer({**config, 'sources': pending}, apply=True, today=now.date(), months=months, stop=stop)
+            except CheckingBusy:
+                busy = True
+                continue
+            except Exception as error:
+                logger.error('enova_weekly_import_failed phase=%s error_type=%s', key, type(error).__name__)
+                continue
+            successes = {row['database'] for row in rows if row['ok'] and not row.get('hr_failed')}
+            if successes:
+                progress[key] = sorted(set(progress[key]) | successes)
+                set_setting(KEY, json.dumps(progress))
 
     if stop is not None and stop.is_set():
         return {'mode': 'cancelled'}

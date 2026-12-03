@@ -130,5 +130,5 @@ class ChatToastTests(DbTestCase):
              patch.object(chat_ui, 'mark_conversation_read') as mark:
             page.showMinimized()
             QApplication.processEvents()
-            page._poll_new_messages()
+            page._poll_async()
         mark.assert_not_called()

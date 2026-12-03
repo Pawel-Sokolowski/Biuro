@@ -284,12 +284,17 @@ class ChatAndDashboardRefreshTests(DbTestCase):
             scroll = bar.value()
             page._seen_ids[100] = 100
             added = {**messages[-1], 'id': 101, 'tresc': 'New message'}
-            with mock.patch.object(chat_ui, 'is_participant', return_value=True), \
+            page._reads.invalidate()
+            page._poll_busy = False
+            with mock.patch.object(page._reads, 'submit', side_effect=lambda read, done, error: done(read())), \
                     mock.patch.object(chat_ui, 'get_latest_message_ids', return_value={100: {'id': 101}}), \
-                    mock.patch.object(chat_ui, 'get_messages', return_value=[*messages, added]), \
+                    mock.patch.object(chat_ui, 'read_chat_page', return_value={
+                        'authorized': True, 'reset': False, 'messages': [added], 'attachments': {},
+                    }) as read_page, \
                     mock.patch.object(chat_ui, 'mark_conversation_read'), \
                     mock.patch.object(chat_ui, 'get_unread_counts', return_value={}):
-                page._poll_new_messages()
+                page._poll_async()
+            read_page.assert_called_once_with(100, actor_id=1, after_id=100, limit=100)
             self.assertIs(next(label for label in page.findChildren(QLabel) if label.text() == messages[0]['tresc']), original)
             self.assertEqual(bar.value(), scroll)
             self.assertEqual(page.chat_input.toPlainText(), 'Draft in progress')

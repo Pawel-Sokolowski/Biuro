@@ -1,4 +1,6 @@
 import unittest
+from email.utils import getaddresses
+from unittest.mock import patch
 
 from app.email.email_rules import find_rule, rule_matches
 
@@ -25,6 +27,14 @@ class RulePriorityTests(unittest.TestCase):
 
     def test_no_rule_returns_none(self):
         self.assertIsNone(find_rule([SALDEO], {"sender": "a@b.pl", "recipient": "c@d.pl", "subject": ""}))
+
+    def test_exact_address_rules_parse_each_header_value_once(self):
+        header = {"sender": "Sender <a@b.pl>", "recipient": "c@d.pl; Copy <e@f.pl>"}
+        rules = [{"od": f"sender{i}@b.pl", "do": "e@f.pl"} for i in range(10)]
+        matched = {"od": "a@b.pl", "do": "e@f.pl"}
+        with patch("app.email.email_rules.getaddresses", wraps=getaddresses) as parse:
+            self.assertIs(find_rule([*rules, matched], header), matched)
+            self.assertEqual(parse.call_count, 2)
 
 
 if __name__ == "__main__":

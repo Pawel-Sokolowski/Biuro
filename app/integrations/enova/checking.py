@@ -6,7 +6,8 @@ from app.accounting.report_types import ANNUAL_TAX_KEYS, form_key
 from zoneinfo import ZoneInfo
 from app.companies.company_names import company_display_name
 from app.integrations.enova.document_counts import (
-    fetch_counts, normalize_nip, requested_months, resolve_source, store_document_type_names, validate_rows, whole_count,
+    fetch_counts, normalize_nip, requested_months, resolve_source, source_reads, store_document_type_names,
+    validate_rows, validate_source_read, whole_count,
 )
 from app.integrations.enova.counting_rules import load_rules, effective_divisor
 from app.integrations.enova.jpk import STATUSES, filing_timestamp
@@ -266,7 +267,9 @@ def sync_checking(conn, config, source, company, day, *, divisor, apply, months=
     checked = conn.execute('SELECT wartosc FROM app_settings WHERE klucz=%s', (key,)).fetchone()
     if apply and not force and checked and json.loads(checked[0]) == signature:
         return {'mode': 'skipped'}
-    counts = validate_rows(_counts(config, report_source, months, 'counts', force=force), report_source, months, divisor)
+    counts = validate_source_read(
+        config, report_source, months, lambda: _counts(config, report_source, months, 'counts', force=force),
+        lambda rows: validate_rows(rows, report_source, months, divisor), result_kind='counts')
     if any(count.report_breakdown is None for count in counts):
         raise ValueError('Brak podziału na rodzaje dokumentów w odczycie sprawdzania.')
     payroll = None
@@ -323,7 +326,7 @@ def run_checking_import(config, *, apply=False, today=None, months=None, force=F
     day = today or datetime.now(ZoneInfo('Europe/Warsaw')).date()
     results = []
     rules = load_rules()
-    with get_conn() as conn:
+    with source_reads(), get_conn() as conn:
         if apply and not conn.execute('SELECT pg_try_advisory_xact_lock(748210)').fetchone()[0]:
             raise CheckingBusy('Import sprawdzania jest już uruchomiony.')
         for source in config['sources']:

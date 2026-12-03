@@ -86,6 +86,7 @@ class AlembicDeploymentTests(unittest.TestCase):
             self.assertTrue({'idx_dokumenty_data_firma', 'idx_uslugi_firma_miesiac_fakturowane',
                              'idx_company_notes_firma_data_id', 'idx_zadania_pracownik_status_termin',
                              'idx_czasomierze_pracownik_start', 'idx_czasomierze_pracownik_miesiac'} <= indexes)
+            self.assertIn('idx_email_unread_account_folder', indexes)
             self.assertEqual(history(), [])
         finally:
             drop_test_schema(schema, previous)

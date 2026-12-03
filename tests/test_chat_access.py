@@ -28,7 +28,7 @@ class ChatAccessTests(DbTestCase):
 
         for page in self._pages:
             self.assertTrue(wait_until(
-                lambda: not (page._reads._jobs or page._conversation_reads._jobs or page._writes._jobs)))
+                lambda: not (page._reads._jobs or page._conversation_reads._jobs or page._message_reads._jobs or page._writes._jobs)))
             page.close()
         super().tearDown()
 
@@ -74,6 +74,59 @@ class ChatAccessTests(DbTestCase):
             cm.add_message_with_attachments(
                 cid, self.a, "", [{"nazwa": "x", "dane": b"0" * (cm.MAX_ATTACHMENT_BYTES + 1)}])
 
+    def test_chat_page_authorizes_and_pages_timestamp_ties_and_attachment_metadata(self):
+        from app.db.dao_conn import get_conn
+
+        cid = cm.create_conversation('Kanał', self.owner, [self.a])
+        first = cm.add_message(cid, self.a, 'oldest')
+        second = cm.add_message_with_attachments(cid, self.a, 'second', [{'nazwa': 'x.txt', 'dane': b'data'}])
+        third = cm.add_message(cid, self.a, 'third')
+        with get_conn() as conn:
+            conn.execute('UPDATE wiadomosci_chat SET data_wysylki=%s WHERE konwersacja_id=%s',
+                         ('2026-12-01 09:00:00', cid))
+        latest = cm.read_chat_page(cid, actor_id=self.owner, limit=2)
+        self.assertTrue(latest['can_manage'])
+        self.assertTrue(latest['more'])
+        self.assertEqual([row['id'] for row in latest['messages']], [second, third])
+        self.assertEqual(latest['attachments'][second][0]['nazwa'], 'x.txt')
+        self.assertNotIn('dane', latest['attachments'][second][0])
+        before = (latest['messages'][0]['data_wysylki'], second)
+        older = cm.read_chat_page(cid, actor_id=self.owner, before=before, limit=2)
+        self.assertFalse(older['more'])
+        self.assertEqual([row['id'] for row in older['messages']], [first])
+        delta = cm.read_chat_page(cid, actor_id=self.owner, after_id=first, limit=1)
+        self.assertTrue(delta['more'])
+        self.assertEqual([row['id'] for row in delta['messages']], [second])
+        self.assertEqual(cm.read_chat_page(cid, actor_id=self.b), {'authorized': False})
+        cm.update_conversation(cid, 'Kanał', [], self.owner)
+        self.assertEqual(cm.read_chat_page(cid, actor_id=self.a), {'authorized': False})
+        with get_conn() as conn:
+            conn.execute('DELETE FROM wiadomosci_chat WHERE konwersacja_id=%s', (cid,))
+        self.assertTrue(cm.read_chat_page(cid, actor_id=self.owner, after_id=third)['reset'])
+
+    def test_history_prepends_widgets_asynchronously_without_redrawing_visible_messages(self):
+        from PyQt6.QtWidgets import QLabel
+        from app.db.dao_conn import get_conn
+        from tests.test_review_optimizations import wait_until
+
+        cid = cm.create_conversation('Kanał', self.owner, [self.a])
+        older, visible = [cm.add_message(cid, self.a, text) for text in ('Starsza', 'Widoczna')]
+        with get_conn() as conn:
+            conn.execute('UPDATE wiadomosci_chat SET data_wysylki=%s WHERE konwersacja_id=%s',
+                         ('2026-12-01 09:00:00', cid))
+        page = self._chat_page(cid, self.a)
+        page.page_size = 1
+        page.load_messages()
+        self.assertTrue(wait_until(lambda: page._rendered_messages is not None))
+        visible_label = next(label for label in page.findChildren(QLabel) if label.text() == 'Widoczna')
+        self.assertEqual([row['id'] for row in page._rendered_messages], [visible])
+        page.load_more_history()
+        self.assertTrue(wait_until(lambda: not page.loading_history))
+        self.assertEqual([row['id'] for row in page._rendered_messages], [older, visible])
+        self.assertIs(next(label for label in page.findChildren(QLabel) if label.text() == 'Widoczna'), visible_label)
+        self.assertFalse(page.has_more_history)
+        self.assertEqual(page.messages_layout.count(), 3)  # day, sender group, stretch
+
     def test_manage_permissions_and_update(self):
         cid = cm.create_conversation("Kanał", self.owner, [self.a])
         self.assertTrue(cm.can_manage_conversation(cid, self.owner))
@@ -115,6 +168,7 @@ class ChatAccessTests(DbTestCase):
         self.assertEqual(got, [cid])
 
     def test_ui_smoke(self):
+        from tests.test_review_optimizations import wait_until
         from PyQt6.QtWidgets import QApplication
         from PyQt6.QtCore import Qt
         _app = QApplication.instance() or QApplication(["biuro-tests"])
@@ -135,10 +189,11 @@ class ChatAccessTests(DbTestCase):
 
         page = self._new_chat_page(self.a)
         select(page, cid)
+        self.assertTrue(wait_until(lambda: page.btn_delete.isEnabled()))
         self.assertFalse(page.btn_manage.isEnabled())
         page_owner = self._new_chat_page(self.owner)
         select(page_owner, cid)
-        self.assertTrue(page_owner.btn_manage.isEnabled())
+        self.assertTrue(wait_until(lambda: page_owner.btn_manage.isEnabled()))
         page_b = self._new_chat_page(self.b)
         self.assertNotIn(cid, ids(page_b))
 

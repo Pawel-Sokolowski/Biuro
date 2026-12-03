@@ -1,3 +1,4 @@
+from datetime import datetime
 import re
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -6,6 +7,7 @@ from app.db.checking_storage import read_snapshot, save_snapshot
 from app.db.dao_conn import get_conn
 from app.integrations.platnik.declarations import REQUIRED, source_query, normalize, import_months, import_year, decoded_snapshot, read_year, fetch
 from app.integrations.platnik.form_catalog import ADDITIONAL_MONTHLY, ANNUAL, MONTHLY, requirements
+from app.integrations.platnik import links
 from app.integrations.enova.accounting import list_accounting, declaration_entries
 from tests.base import DbTestCase
 
@@ -15,6 +17,24 @@ ROW = {'form': 'ZUS DRA', 'source_id': 1, 'payer_id': 7, 'nip': NIP, 'report_id'
 
 
 class PlatnikDeclarationRulesTests(TestCase):
+    def test_payer_catalogue_is_reused_only_for_an_identical_source_config_and_scope(self):
+        connection = Mock()
+        cursor = connection.cursor.return_value
+        cursor.fetchmany.side_effect = [[(NIP, identity)] for identity in (7, 8, 9, 10)]
+        config = {'server': 'fixture', 'database': 'platnik', 'username': 'readonly'}
+        different_user = {**config, 'username': 'other'}
+        other_nip = '9999999999'
+        cache = links.PayerCatalogueCache()
+        with patch.object(links, 'connect', return_value=connection), \
+             patch.object(links, 'source_key', side_effect=['old', 'old', 'old', 'old', 'new']) as identity:
+            reads = [(config, [NIP]), (config, [NIP]), (different_user, [NIP]),
+                     (different_user, [NIP, other_nip]), (different_user, [NIP, other_nip])]
+            payer_ids = [links.catalogue(settings, nips, payer_cache=cache)[1][NIP]
+                         for settings, nips in reads]
+        self.assertEqual(payer_ids, [[7], [7], [8], [9], [10]])
+        self.assertEqual(identity.call_count, 5)
+        self.assertEqual(cursor.execute.call_count, 4)
+
     def test_catalog_accepts_columns_documented_in_zus_1_6(self):
         cursor = Mock()
         metadata = [(table, col) for table, cols in REQUIRED.items() for col in cols]
@@ -103,7 +123,6 @@ class PlatnikDeclarationRulesTests(TestCase):
         self.assertIn('r.filing_status_raw,r.sent_at,r.upo,r.upo_at,', query)
 
     def test_saved_upo_proves_acceptance_and_preserves_receipt_number_and_date(self):
-        from datetime import datetime
         row = {**ROW, 'filing_status_raw': 'X', 'sent_at': datetime(2026, 11, 20, 10, 30),
                'upo': 'RECEIPT-123', 'upo_at': datetime(2026, 11, 21, 12, 0)}
         entry = normalize([row], ['2026-11'], [NIP])[NIP]['2026-11'][0]
@@ -155,6 +174,39 @@ class PlatnikDeclarationSnapshotTests(DbTestCase):
         with patch('app.integrations.platnik.declarations.load', return_value={'enabled': False}), \
              patch('app.integrations.platnik.declarations.fetch', return_value=rows):
             return import_months(['2026-10', '2026-11'], company_ids=[self.company])
+
+    def test_scheduled_reads_share_payer_candidates_but_keep_independent_results(self):
+        from app.integrations.platnik.declarations import worker_job
+
+        connection = Mock()
+        cursor = connection.cursor.return_value
+        cursor.fetchmany.return_value = [(NIP, 7), ('9999999999', 8)]
+        config = {'enabled': True, 'server': 'fixture', 'database': 'platnik'}
+        annual = {**ROW, 'form': 'ZUS IWA', 'rok': '2026'}
+        with patch.object(links, 'connect', return_value=connection), \
+             patch.object(links, 'source_key', return_value='fixture-db') as identity, \
+             patch.object(links, 'registry_available', return_value=False) as registry, \
+             patch('app.integrations.platnik.declarations.datetime') as clock, \
+             patch('app.integrations.platnik.declarations.load', return_value=config) as load_config, \
+             patch('app.integrations.platnik.declarations.fetch',
+                   side_effect=[[ROW], ValueError('Poprzedni rok niedostępny'), [annual]]) as read, \
+             patch('app.integrations.platnik.insurance.refresh', return_value=('unavailable', {})) as refresh:
+            clock.now.return_value = datetime(2026, 12, 1)
+            with self.assertRaisesRegex(ValueError, '2025: Poprzedni rok niedostępny'):
+                worker_job()
+        cursor.execute.assert_called_once()
+        self.assertEqual(cursor.execute.call_args.args[0], links.PAYER_CANDIDATES)
+        self.assertEqual(load_config.call_count, 3)
+        self.assertEqual(identity.call_count, 3)
+        registry.assert_called_once()
+        refresh.assert_called_once()
+        self.assertEqual([call.args[1] for call in read.call_args_list], [['2026-11', '2026-12'], ['2025'], ['2026']])
+        self.assertTrue(all(call.kwargs['expected_source'] == 'fixture-db' for call in read.call_args_list))
+        with get_conn() as conn:
+            monthly = decoded_snapshot(read_snapshot(conn, 'platnik_declarations', self.company, '2026-11'))
+            yearly = decoded_snapshot(read_snapshot(conn, 'platnik_declarations', self.company, '2026'))
+        self.assertEqual(monthly['declarations'][0]['form'], 'ZUS DRA')
+        self.assertEqual(yearly['declarations'][0]['form'], 'ZUS IWA')
 
     def test_ambiguous_registry_keeps_old_company_data_and_reports_partial_import(self):
         from app.integrations.platnik.insurance import SOURCE

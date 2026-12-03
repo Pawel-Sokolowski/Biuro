@@ -52,6 +52,18 @@ class RulesTests(DbTestCase):
         self.assertEqual(import_thunderbird_filters(1, TB_FILTERS)[:2], (3, 0))
         self.assertEqual(import_thunderbird_filters(1, TB_FILTERS)[:2], (0, 3))
 
+    def test_duplicate_input_keeps_the_first_rule_and_import_order(self):
+        from app.db.dao_conn import get_conn
+        from app.email.email_rules import import_thunderbird_filters
+
+        _, first, second = TB_FILTERS["filters"]
+        disabled = {**first, "enabled": False}
+        self.assertEqual(import_thunderbird_filters(1, [disabled, second, first]), (3, 1, []))
+        with get_conn() as conn:
+            rows = conn.execute('SELECT nadawca_zawiera, "do", aktywna FROM reguly_filtrow ORDER BY id').fetchall()
+        self.assertEqual(rows, [("biuro@saldeo.pl", "a@gmail.com", 0), ("a@gmail.com", None, 1),
+                                (None, "a@gmail.com", 1)])
+
     def test_apply_rules_moves_matching_to_existing_folder(self):
         from app.email import email_rules
 

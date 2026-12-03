@@ -215,33 +215,21 @@ class FakturyLogic:
         company = self._get_company(firma_id)
         if not company:
             return []
-        vat_rate = self._accounting_vat()
-        vat_mult = 1 + vat_rate / 100
-
         extra = self._get_extra_services(firma_id, miesiac)
-
         pozycje: List[Dict[str, Any]] = []
-
-        glowny = company.get("glowny_cennik")
-        pricing = self._get_main_pricing(glowny) if glowny else None
-
-        zdrowotna_val = 0.0
-        wliczona = bool(company.get("wliczac_zdrowotna", 0))
-        from app.db.dao_companies import count_zdrowotna_units
-        zdrowotna_sztuk = count_zdrowotna_units(firma_id)
-        if pricing:
-            zdrowotna_val = self._to_float(company.get("zdrowotna", 0.0)) or \
-                self._to_float(pricing.get("zdrowotna", 0.0))
 
         # ---------------- Usługa księgowa ----------------
         # Zakres fakturowania wynika z wypełnionych cenników: księgowość (cennik/stała kwota),
         # kadry (cennik/stała kwota); usługi dodatkowe są fakturowane zawsze.
         fakt_on = int(company.get("fakturowac") or 0) == 1
-        ks_on = fakt_on
-        kd_on = fakt_on
         stala_ks = self._to_float(company.get("stala_kwota_ksiegowosc"))
         stala_kd = self._to_float(company.get("stala_kwota_kadry"))
-        if ks_on and stala_ks > 0:
+        fixed_accounting = fakt_on and stala_ks > 0
+        glowny = company.get("glowny_cennik")
+        pricing = self._get_main_pricing(glowny) if fakt_on and not fixed_accounting and glowny else None
+        vat_rate = self._accounting_vat() if fixed_accounting or pricing else 0
+        vat_mult = 1 + vat_rate / 100
+        if fixed_accounting:
             pozycje.append({
                 "nazwa": "Usługa księgowa",
                 "ilosc": 1,
@@ -252,11 +240,8 @@ class FakturyLogic:
                 "kategoria": "księgowość",
                 "generated": True
             })
-            ks_full = False
-        else:
-            ks_full = ks_on and bool(pricing)
 
-        if ks_full:
+        if pricing:
             netto = self._to_float(company.get("cena_netto_ksiegowosc", 0.0)) or \
                 self._to_float(pricing.get("cena_netto_ksiegowosc", 0.0))
             brutto = round(netto * vat_mult, 2)
@@ -273,7 +258,7 @@ class FakturyLogic:
             })
 
         # ---------------- Dokumenty ponad limit ----------------
-        if ks_full:
+        if pricing:
             ilosc_dok = self._get_document_count_for_invoice(firma_id, miesiac, 0)
             limit = int(company.get("limit_dokumentow") or 0)
             if ilosc_dok > limit:
@@ -301,9 +286,12 @@ class FakturyLogic:
                 })
 
         # ---------------- Zdrowotna ----------------
-        if ks_full and not wliczona:
+        if pricing and not company.get("wliczac_zdrowotna"):
+            zdrowotna_val = self._to_float(company.get("zdrowotna", 0.0)) or \
+                self._to_float(pricing.get("zdrowotna", 0.0))
             if zdrowotna_val > 0:
-                sztuk = zdrowotna_sztuk
+                from app.db.dao_companies import count_zdrowotna_units
+                sztuk = count_zdrowotna_units(firma_id)
                 pozycje.append({
                     "nazwa": "Zdrowotna",
                     "ilosc": sztuk,
@@ -316,7 +304,7 @@ class FakturyLogic:
                 })
 
         # ---------------- Kadry ----------------
-        if kd_on:
+        if fakt_on and (stala_kd > 0 or any(company.get(f"{kind}_cennik") for kind in ("uop", "uz", "uod"))):
             payroll_period = _invoice_period_label(miesiac)
             payroll_company = company if stala_kd > 0 else {**company, **get_month_contracts(firma_id, miesiac)}
             for position in self._kadry_positions(payroll_company, stala_kd):
@@ -434,12 +422,25 @@ class FakturyLogic:
     # ---------------- SAVE SINGLE ----------------
     def generate_and_save_invoice(self, firma_id: int, miesiac: str) -> Dict[str, Any]:
         existing = get_invoice_for_company_month(firma_id, miesiac)
+        return self._generate_and_save_invoice(firma_id, miesiac, existing)
+
+    def _generate_and_save_invoice(
+        self, firma_id: int, miesiac: str, existing: Optional[dict], *, only_extra_services: bool = False,
+    ) -> Dict[str, Any]:
         if existing and existing.get("eksportowana"):
             return generate_extra_services_invoice(firma_id, miesiac)
         generated_positions = self.generate_invoice_positions(firma_id, miesiac)
+        if only_extra_services:
+            generated_positions = [
+                position for position in generated_positions
+                if (position.get("kategoria") or "").lower() != "księgowość"
+                or (position.get("nazwa") or "").lower() not in (
+                    "usługa księgowa", "zdrowotna", "dokumenty ponad limit", "praca księgowa",
+                )
+            ]
         if not existing:
             generated_positions.extend(self._get_archived_manual_positions(firma_id, miesiac))
-        if not existing and not generated_positions:
+        if not generated_positions and (not existing or only_extra_services):
             return {"id": None, "created": False, "skipped": True, "firma_id": firma_id,
                     "miesiac": miesiac, "pozycje": [], "kwota_netto": 0.0, "kwota_brutto": 0.0}
         if existing:
@@ -448,52 +449,30 @@ class FakturyLogic:
             except Exception:
                 existing_positions = []
 
-            merged = self._merge_positions(existing_positions, generated_positions)
-
-            kwota_netto, kwota_brutto = totals(merged)
-
-            invoice_id = create_or_update_invoice(
-                firma_id=firma_id,
-                miesiac=miesiac,
-                pozycje=merged,
-                kwota_netto=kwota_netto,
-                kwota_brutto=kwota_brutto,
-                existing_invoice_id=existing["id"], expected_revision=existing.get("revision")
-            )
-
-            return {
-                "id": invoice_id,
-                "created": False,
-                "firma_id": firma_id,
-                "miesiac": miesiac,
-                "pozycje": merged,
-                "kwota_netto": kwota_netto,
-                "kwota_brutto": kwota_brutto
-            }
+            positions = self._merge_positions(existing_positions, generated_positions)
         else:
-            for p in generated_positions:
-                p.setdefault("generated", True)
-
-            kwota_netto, kwota_brutto = totals(generated_positions)
-
-            invoice_id = create_or_update_invoice(
-                firma_id=firma_id,
-                miesiac=miesiac,
-                pozycje=generated_positions,
-                kwota_netto=kwota_netto,
-                kwota_brutto=kwota_brutto,
-                existing_invoice_id=None
-            )
-
-            return {
-                "id": invoice_id,
-                "created": True,
-                "firma_id": firma_id,
-                "miesiac": miesiac,
-                "pozycje": generated_positions,
-                "kwota_netto": kwota_netto,
-                "kwota_brutto": kwota_brutto
-            }
+            positions = generated_positions
+            for position in positions:
+                position.setdefault("generated", True)
+        kwota_netto, kwota_brutto = totals(positions)
+        invoice_id = create_or_update_invoice(
+            firma_id=firma_id,
+            miesiac=miesiac,
+            pozycje=positions,
+            kwota_netto=kwota_netto,
+            kwota_brutto=kwota_brutto,
+            existing_invoice_id=existing["id"] if existing else None,
+            expected_revision=existing.get("revision") if existing else None,
+        )
+        return {
+            "id": invoice_id,
+            "created": not bool(existing),
+            "firma_id": firma_id,
+            "miesiac": miesiac,
+            "pozycje": positions,
+            "kwota_netto": kwota_netto,
+            "kwota_brutto": kwota_brutto,
+        }
 
     # ---------------- SAVE MONTH ----------------
     @scoped
@@ -516,15 +495,24 @@ class FakturyLogic:
         query = f"SELECT f.*, {company_label_sql('f')} AS nazwa_wyswietlana FROM firmy f"
         with get_conn() as conn:
             rows = conn.execute(query + where, params).fetchall()
-            # Read shared pricing once for this batch, with no cache across jobs.
-            pricing = conn.execute('SELECT * FROM cenniki').fetchall() if rows else []
-            payroll = conn.execute('SELECT klucz, COALESCE(cena_netto_kadry,cena) AS cena_netto_kadry, opis FROM cenniki_kadry').fetchall() if rows else []
+            # Only pricing plans referenced by the billed companies are relevant to this job.
+            billed = [company for company in rows if company['fakturowac'] == 1]
+            pricing_keys = {company['glowny_cennik'] for company in billed if company['glowny_cennik']}
+            payroll_keys = {company[field] for company in billed for field in ('uop_cennik', 'uz_cennik', 'uod_cennik')
+                            if company[field]}
+            pricing = conn.execute('SELECT * FROM cenniki WHERE klucz=ANY(%s)',
+                                   (list(pricing_keys),)).fetchall() if pricing_keys else []
+            payroll = conn.execute('SELECT klucz, COALESCE(cena_netto_kadry,cena) AS cena_netto_kadry, opis '
+                                   'FROM cenniki_kadry WHERE klucz=ANY(%s)',
+                                   (list(payroll_keys),)).fetchall() if payroll_keys else []
         for company in rows:
             prime_cached(self._get_company, dict(company), company['id'])
-        for entry in pricing:
-            prime_cached(self._get_main_pricing, dict(entry), entry['klucz'])
-        for entry in payroll:
-            prime_cached(self._get_payroll_pricing, dict(entry), entry['klucz'])
+        pricing_by_key = {entry['klucz']: dict(entry) for entry in pricing}
+        for key in pricing_keys:
+            prime_cached(self._get_main_pricing, pricing_by_key.get(key), key)
+        payroll_by_key = {entry['klucz']: dict(entry) for entry in payroll}
+        for key in payroll_keys:
+            prime_cached(self._get_payroll_pricing, payroll_by_key.get(key), key)
 
         processed = 0
         created = 0
@@ -543,96 +531,19 @@ class FakturyLogic:
                 if not company:
                     continue
 
-                existing_issued = get_invoice_for_company_month(fid, miesiac)
-                if existing_issued and existing_issued.get("eksportowana"):
-                    result = self.generate_and_save_invoice(fid, miesiac)
-                    if result.get("skipped"):
-                        skipped += 1
-                        skipped_details.append(self._skip_description(fid, miesiac))
-                    else:
-                        processed += 1
-                        created += int(bool(result.get("created")))
-                        updated += int(not result.get("created"))
-                    continue
-
-                fakturowac_flag = bool(company.get("fakturowac", 0))
-
-                if fakturowac_flag:
-                    # pełna faktura
-                    result = self.generate_and_save_invoice(fid, miesiac)
-                    if result.get("skipped"):
-                        skipped += 1
-                        skipped_details.append(self._skip_description(fid, miesiac))
-                        continue
+                existing = get_invoice_for_company_month(fid, miesiac)
+                only_extra_services = not company.get("fakturowac") and not (existing and existing.get("eksportowana"))
+                result = self._generate_and_save_invoice(fid, miesiac, existing, only_extra_services=only_extra_services)
+                if not result.get("skipped"):
                     processed += 1
-                    if result.get("created"):
-                        created += 1
-                    else:
-                        updated += 1
-
+                    created += int(bool(result.get("created")))
+                    updated += int(not result.get("created"))
+                elif only_extra_services:
+                    # Opłacona z góry firma bez dodatkowych pozycji nie wymaga faktury.
+                    processed += 1
                 else:
-                    # tylko dodatkowe usługi + praca stoper
-                    all_generated = self.generate_invoice_positions(fid, miesiac)
-
-                    filtered = []
-                    for p in all_generated:
-                        name = (p.get("nazwa") or "").lower()
-                        cat = (p.get("kategoria") or "").lower()
-
-                        if cat == "księgowość" and name in (
-                            "usługa księgowa",
-                            "zdrowotna",
-                            "dokumenty ponad limit",
-                            "praca księgowa"
-                        ):
-                            continue
-
-                        filtered.append(p)
-
-                    existing = get_invoice_for_company_month(fid, miesiac)
-                    if not existing:
-                        filtered.extend(self._get_archived_manual_positions(fid, miesiac))
-                    if not filtered:
-                        processed += 1
-                        continue
-
-                    if existing:
-                        try:
-                            existing_positions = json.loads(existing.get("pozycje_json") or "[]")
-                        except Exception:
-                            existing_positions = []
-
-                        merged = self._merge_positions(existing_positions, filtered)
-                        kw_net, kw_br = totals(merged)
-
-                        invoice_id = create_or_update_invoice(
-                            firma_id=fid,
-                            miesiac=miesiac,
-                            pozycje=merged,
-                            kwota_netto=kw_net,
-                            kwota_brutto=kw_br,
-                            existing_invoice_id=existing["id"], expected_revision=existing.get("revision")
-                        )
-
-                        processed += 1
-                        updated += 1
-
-                    else:
-                        for p in filtered:
-                            p.setdefault("generated", True)
-                        kw_net, kw_br = totals(filtered)
-
-                        invoice_id = create_or_update_invoice(
-                            firma_id=fid,
-                            miesiac=miesiac,
-                            pozycje=filtered,
-                            kwota_netto=kw_net,
-                            kwota_brutto=kw_br,
-                            existing_invoice_id=None
-                        )
-
-                        processed += 1
-                        created += 1
+                    skipped += 1
+                    skipped_details.append(self._skip_description(fid, miesiac))
 
             except InvoiceLockedError:
                 skipped += 1

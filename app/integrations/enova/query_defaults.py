@@ -1,7 +1,7 @@
 """Resolve shipped adapters separately from user-owned SQL overrides."""
 from pathlib import Path
 
-ADAPTER_REVISION = 10
+ADAPTER_REVISION = 11
 DOCUMENTS_QUERY = 'monthly-documents.sql'
 
 

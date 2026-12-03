@@ -40,7 +40,7 @@ Company AS (
       AND NOT EXISTS (SELECT 1 FROM ValidNips)
 ),
 SourceDocuments AS (
-    SELECT d.ID, d.OkresTo, d.NumerNumer, d.NumerSymbol, d.Bufor,
+    SELECT d.ID, d.OkresTo, d.NumerNumer, d.NumerSymbol, d.Bufor, d.Podmiot, d.PodmiotType,
            COALESCE(NULLIF(UPPER(REPLACE(REPLACE(e.XmlDocument.value(
                '(//*[local-name()="KodFormularza"]/text())[1]', 'nvarchar(64)'), N'-', N''), N' ', N'')), N''),
                CASE WHEN nr.FormKey IN (N'CIT8', N'CIT8R', N'CIT8E', N'PIT11', N'PIT4R', N'PIT8AR',
@@ -83,9 +83,27 @@ Ranked AS (
 ),
 Results AS (
     SELECT d.*, t.StatusETransmisji, x.Confirmation,
-           x.Confirmation.value('(//*[local-name()="NumerReferencyjny"]/text())[1]', 'nvarchar(256)') AS Receipt
+           x.Confirmation.value('(//*[local-name()="NumerReferencyjny"]/text())[1]', 'nvarchar(256)') AS Receipt,
+           employee.ID AS EmployeeID,
+           COALESCE(employee_name.Name, recipient_name.Name) AS EmployeeName
     FROM Ranked d
     LEFT JOIN dbo.EDeklaracje e ON e.ID = d.ElectronicID
+    -- Podmiot is polymorphic. A record with the same ID in a different table
+    -- cannot identify an employee.
+    LEFT JOIN dbo.Pracownicy employee ON d.FormName = N'PIT-11'
+        AND d.PodmiotType = N'Pracownicy' AND employee.ID = d.Podmiot
+    CROSS APPLY (SELECT NULLIF(LTRIM(RTRIM(employee.Imie)), N'') + N' '
+        + NULLIF(LTRIM(RTRIM(employee.Nazwisko)), N'') AS Name) employee_name
+    -- For older filings without an employee link, read only the taxpayer name
+    -- from the filed PIT-11. Podmiot1 is the payer, and UPO identifies the filing.
+    CROSS APPLY (SELECT CASE WHEN d.FormName = N'PIT-11' AND employee_name.Name IS NULL
+        THEN LTRIM(CAST(e.Dokument AS nvarchar(max))) END AS Body) filing
+    CROSS APPLY (SELECT TRY_CONVERT(xml, CASE WHEN LEFT(filing.Body, 5) = N'<?xml' AND CHARINDEX(N'?>', filing.Body) > 0
+        THEN SUBSTRING(filing.Body, CHARINDEX(N'?>', filing.Body) + 2, 2147483647) ELSE filing.Body END) AS Document) xml_filing
+    CROSS APPLY (SELECT NULLIF(LTRIM(RTRIM(xml_filing.Document.value(
+        '(/*[local-name()="Deklaracja"]/*[local-name()="Podmiot2"]/*[local-name()="OsobaFizyczna"]/*[local-name()="ImiePierwsze"]/text())[1]', 'nvarchar(64)'))), N'') + N' '
+        + NULLIF(LTRIM(RTRIM(xml_filing.Document.value(
+        '(/*[local-name()="Deklaracja"]/*[local-name()="Podmiot2"]/*[local-name()="OsobaFizyczna"]/*[local-name()="Nazwisko"]/text())[1]', 'nvarchar(128)'))), N'') AS Name) recipient_name
     CROSS APPLY (SELECT CAST(e.Potwierdzenie AS nvarchar(max)) AS Body) u
     CROSS APPLY (SELECT TRY_CONVERT(xml, CASE WHEN LEFT(u.Body, 5) = N'<?xml' AND CHARINDEX(N'?>', u.Body) > 0
         THEN SUBSTRING(u.Body, CHARINDEX(N'?>', u.Body) + 2, 2147483647) ELSE u.Body END) AS Confirmation) x
@@ -99,6 +117,8 @@ SELECT c.nip, CONVERT(char(7), d.OkresTo, 120) AS miesiac,
        CASE WHEN d.FormName IN (N'PIT-11', N'PIT-4R', N'PIT-8AR') THEN N'payroll'
             ELSE N'accounting' END AS department, d.FormName AS form, d.FormKey AS form_variant,
        CONVERT(nvarchar(32), d.ID) AS source_id,
+       CASE WHEN d.EmployeeName IS NOT NULL THEN CONVERT(nvarchar(32), d.EmployeeID) END AS employee_id,
+       d.EmployeeName AS employee_name,
        CASE WHEN d.NumerSymbol LIKE N'%/%' THEN d.NumerSymbol END AS document_number,
        CASE WHEN d.StatusEDeklaracji = 100 THEN N'cancelled'
             WHEN d.StatusETransmisji BETWEEN 400 AND 499 THEN N'rejected'

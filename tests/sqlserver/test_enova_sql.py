@@ -39,7 +39,8 @@ class ShippedEnovaSqlTests(unittest.TestCase):
             CREATE TABLE dbo.RaportyESP (ID int PRIMARY KEY);
             CREATE TABLE dbo.Zaplaty (ID int PRIMARY KEY, Raport int, RaportType nvarchar(64));
             CREATE TABLE dbo.Deklaracje (ID int PRIMARY KEY, OkresTo datetime, NumerNumer int,
-                Bufor bit, Definicja int, NumerSymbol nvarchar(64), Deklaracja int);
+                Bufor bit, Definicja int, NumerSymbol nvarchar(64), Deklaracja int,
+                Podmiot int NULL, PodmiotType nvarchar(64) NULL);
             CREATE TABLE dbo.EDeklaracje (ID int PRIMARY KEY, Deklaracja int, StatusEDeklaracji int,
                 Dokument ntext, Potwierdzenie ntext);
             CREATE TABLE dbo.ETransmisje (ID int PRIMARY KEY, EDeklaracja int, Typ int,
@@ -89,9 +90,11 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         cursor.close()
         return rows
 
-    def declaration(self, identity=1, status=4, confirmation=None, form='VAT-UE', number=1):
-        self.writer.execute("INSERT INTO dbo.Deklaracje VALUES (?, '2026-11-30', ?, 0, 1, 'custom', 0)", identity, number)
-        xml = '<?xml version="1.0" encoding="utf-8"?><Deklaracja xmlns="urn:synthetic-mf"><KodFormularza>' + form + '</KodFormularza></Deklaracja>'
+    def declaration(self, identity=1, status=4, confirmation=None, form='VAT-UE', number=1, payload=''):
+        self.writer.execute("INSERT INTO dbo.Deklaracje (ID,OkresTo,NumerNumer,Bufor,Definicja,NumerSymbol,Deklaracja) "
+                            "VALUES (?, '2026-11-30', ?, 0, 1, 'custom', 0)", identity, number)
+        xml = ('<?xml version="1.0" encoding="utf-8"?><Deklaracja xmlns="urn:synthetic-mf"><KodFormularza>'
+               + form + '</KodFormularza>' + payload + '</Deklaracja>')
         self.writer.execute('INSERT INTO dbo.EDeklaracje VALUES (?, ?, ?, ?, ?)', identity, identity, status, xml, confirmation)
 
     def jpk(self, identity=1, status=100, gateway=3, correction=0, confirmation=None, form='JPK_V7M'):
@@ -117,7 +120,7 @@ class ShippedEnovaSqlTests(unittest.TestCase):
                 (6,5,'2026-11-10',101,N'DokumentyST'),(7,5,'2026-11-10',102,N'DokumentyST'),
                 (8,5,'2026-11-10',103,N'DokumentyST'),(9,8,'2026-11-10',NULL,NULL),
                 (10,7,'2026-11-10',101,N'Deklaracje');
-            INSERT INTO dbo.Deklaracje VALUES
+            INSERT INTO dbo.Deklaracje (ID,OkresTo,NumerNumer,Bufor,Definicja,NumerSymbol,Deklaracja) VALUES
                 (101,'2026-11-30',1,0,7,N'VAT7',0),(102,'2026-11-30',2,0,7,N'VAT7',0),
                 (103,'2026-11-30',1,0,6,N'CIT-8',0),(104,'2026-11-30',1,1,9,N'CIT-2',0);
             INSERT INTO dbo.JednolitePK VALUES (1,'2026-11-30',0,100,3,NULL,N'JPK_VAT',1);
@@ -152,7 +155,8 @@ class ShippedEnovaSqlTests(unittest.TestCase):
                 (6,6,'2026-11-05',102,N'Deklaracje'),(7,7,'2026-11-05',103,N'Deklaracje');
             INSERT INTO dbo.Dziennik VALUES (2,'2026-11-05',1,2),(3,'2026-11-05',2,3),(4,'2026-11-05',3,4),
                 (5,'2026-11-05',4,5),(6,'2026-11-05',5,6),(7,'2026-11-05',6,7),(8,'2026-11-05',0,NULL);
-            INSERT INTO dbo.Deklaracje VALUES (101,'2026-11-30',1,0,5,N'DRA',0),
+            INSERT INTO dbo.Deklaracje (ID,OkresTo,NumerNumer,Bufor,Definicja,NumerSymbol,Deklaracja) VALUES
+                (101,'2026-11-30',1,0,5,N'DRA',0),
                 (102,'2026-11-30',1,0,6,N'PIT-5',0),(103,'2026-11-30',1,0,7,N'VAT7',0);
         ''')
         counts, empty = self.monthly_documents('KPIR', end=date(2027, 1, 1))
@@ -193,7 +197,8 @@ class ShippedEnovaSqlTests(unittest.TestCase):
                                      ELSE 'CIT8R/2024/12/01' END
         """)
         self.writer.execute("""
-            INSERT INTO dbo.Deklaracje VALUES (4, '2024-12-31', 3, 0, 1, 'PIT11/2024/12/03', 0)
+            INSERT INTO dbo.Deklaracje (ID,OkresTo,NumerNumer,Bufor,Definicja,NumerSymbol,Deklaracja)
+            VALUES (4, '2024-12-31', 3, 0, 1, 'PIT11/2024/12/03', 0)
         """)
         rows = self.query('declarations.sql', start=date(2024, 1, 1), end=date(2025, 1, 1))
         self.assertEqual({(row['form'], row['department'], row['source_id'], row['upo']) for row in rows},
@@ -201,6 +206,29 @@ class ShippedEnovaSqlTests(unittest.TestCase):
                           ('CIT-8', 'accounting', '3', 'CIT-REF'), ('PIT-11', 'payroll', '4', '')})
         self.assertEqual({row['miesiac'] for row in rows}, {'2024-12'})
         self.assertIn('PIT11/2024/12/01', {row['document_number'] for row in rows})
+
+    def test_pit_11_reads_typed_employee_or_only_taxpayer_name_from_xml(self):
+        payer = ('<Podmiot1><OsobaFizyczna><ImiePierwsze>Zenon</ImiePierwsze>'
+                 '<Nazwisko>Płatnik</Nazwisko></OsobaFizyczna></Podmiot1>')
+        taxpayer = ('<Podmiot2 rola="Podatnik"><OsobaFizyczna xmlns:t="urn:synthetic-types">'
+                    '<t:PESEL>00000000000</t:PESEL><t:ImiePierwsze>Ewa</t:ImiePierwsze>'
+                    '<t:Nazwisko>Żółć</t:Nazwisko></OsobaFizyczna></Podmiot2>')
+        self.declaration(identity=1, form='PIT-11', confirmation=receipt('LINKED'))
+        self.declaration(identity=2, form='PIT-11', confirmation=receipt('XML'), payload=payer + taxpayer)
+        self.declaration(identity=3, form='PIT-11', confirmation=receipt('UNRESOLVED'), payload=payer)
+        self.declaration(identity=4, form='PIT-4R', confirmation=receipt('COMPANY'), payload=payer + taxpayer)
+        self.writer.execute("""
+            INSERT INTO dbo.Pracownicy VALUES (5, N'Jan', N'Kowalski');
+            UPDATE dbo.Deklaracje SET Podmiot = 5,
+                PodmiotType = CASE WHEN ID IN (1, 4) THEN N'Pracownicy' ELSE N'Kontrahenci' END;
+        """)
+        rows = {row['upo']: row for row in self.query('declarations.sql')}
+        self.assertEqual((rows['LINKED']['employee_id'], rows['LINKED']['employee_name']), ('5', 'Jan Kowalski'))
+        self.assertEqual((rows['XML']['employee_id'], rows['XML']['employee_name']), (None, 'Ewa Żółć'))
+        self.assertEqual((rows['UNRESOLVED']['employee_id'], rows['UNRESOLVED']['employee_name']), (None, None))
+        self.assertEqual((rows['COMPANY']['employee_id'], rows['COMPANY']['employee_name']), (None, None))
+        self.assertTrue(all(row['status'] == 'accepted' for row in rows.values()))
+        self.assertNotIn('00000000000', str(rows))
 
     def test_latest_pending_correction_does_not_inherit_an_older_upo(self):
         self.declaration(identity=1, confirmation=receipt(), number=1)

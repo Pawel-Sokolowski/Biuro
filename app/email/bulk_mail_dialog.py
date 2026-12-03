@@ -193,13 +193,13 @@ class BulkMailDialog(QDialog):
         self.pause.setRange(10, 3600)
         self.pause.setValue(60)
         self.pause.setSuffix(' s')
-        pacing.addWidget(QLabel('Adresów w partii:'))
+        pacing.addWidget(QLabel('Wiadomości w partii:'))
         pacing.addWidget(self.batch_size)
         pacing.addWidget(QLabel('Przerwa między partiami:'))
         pacing.addWidget(self.pause)
         pacing.addStretch()
         layout.addWidget(pacing_panel)
-        privacy = QLabel('Adresy klientów trafią do ukrytej kopii (UDW). W polu „Do” będzie tylko konto nadawcze. '
+        privacy = QLabel('Każdy adres otrzyma osobną wiadomość z własnym adresem w polu „Do”. '
                          'Dostosuj tempo do limitów swojego serwera pocztowego.')
         privacy.setWordWrap(True)
         layout.addWidget(privacy)
@@ -508,7 +508,7 @@ class BulkMailDialog(QDialog):
         review.setText(
             f'Wysłać „{plan.subject}” z {plan.sender}?\n'
             f'Firmy: {len(plan.companies)}, '
-            f'unikalne adresy: {len(plan.recipients)}.\n'
+            f'osobne wiadomości: {len(plan.recipients)}.\n'
             f'Partie: {ceil(len(plan.recipients) / plan.batch_size)}, '
             f'przerwy: {plan.pause_seconds} s.\n'
             f'Załączniki: {len(plan.attachments)}.\n'
@@ -567,7 +567,7 @@ class BulkMailDialog(QDialog):
                             + (f'Przerwa {self.pause.value()} s przed kolejną partią.' if progress['waiting'] else 'Wysyłanie partii…'))
 
     def _stop(self):
-        self.status.setText('Zatrzymywanie. Rozpoczęta partia zostanie dokończona; kolejne nie zostaną wysłane.')
+        self.status.setText('Zatrzymywanie po bieżącej wiadomości…')
         self.stop_button.setEnabled(False)
         self.sender.cancel()
 
@@ -579,7 +579,7 @@ class BulkMailDialog(QDialog):
         uncertain = sum(len(entry['recipients']) for entry in result['entries'] if entry['status'] == 'uncertain')
         self.progress.setValue(sent)
         self.status.setText(f'Wysłano: {sent}. Niepotwierdzony wynik: {uncertain}. Niewysłane: {result["remaining"]}. '
-                            'Nie wykonano automatycznych ponowień. Raport zawiera szczegóły każdej partii.')
+                            'Raport zawiera wynik dla każdego adresu.')
         if result.get('error'):
             self.status.setText(self.status.text() + ' ' + result['error'])
             if not result['entries']:

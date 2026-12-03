@@ -452,15 +452,19 @@ Odbiorcy pochodzą z kontaktowego adresu firmy (`adres_email`). Kolumna
 pola oraz kontaktów firmy. Adresy do faktur są odrębnym ustawieniem.
 Firmy bez poprawnego kontaktowego adresu są widoczne, ale nie można ich zaznaczyć.
 Zmiana filtrów odznacza firmy poza wynikiem, a powtarzające się adresy są łączone.
+Filtr **Termin dostarczenia dokumentów minął** pokazuje firmy bez oznaczonego
+kompletu za wybrany miesiąc, po upływie indywidualnego terminu. Domyślny termin
+to 7. dzień następnego miesiąca.
 
 Przed wysłaniem wyświetlane jest potwierdzenie z pełną listą firm i adresów oraz
-treścią wiadomości. Domyślnie partia obejmuje **25 adresów**, a przerwa po jej
-zakończeniu trwa **60 sekund**; oba ustawienia można zmienić. Klienci trafiają
-do UDW/BCC, a pole Do zawiera tylko konto nadawcze. Kopie są zapisywane w wysłanych.
+treścią wiadomości. Każdy unikalny adres otrzymuje osobną wiadomość z własnym
+adresem w polu **Do**. Kopia każdej wiadomości trafia do **Wysłanych**.
+W **Opcjach dodatkowych** można zmienić domyślną wielkość partii (25 wiadomości)
+i przerwę między partiami (60 sekund).
 
 Wysyłka działa poza wątkiem interfejsu. **Zatrzymaj wysyłkę** i zamykanie okna
-wstrzymują dalsze partie; rozpoczęta partia zostaje dokończona. Konto i zatwierdzone
-adresy są ponownie sprawdzane przed każdą partią. Po błędzie SMTP nie ma
+wstrzymują wysyłkę po bieżącej wiadomości. Konto i zatwierdzone adresy są
+ponownie sprawdzane przed wysłaniem każdej wiadomości. Po błędzie SMTP nie ma
 automatycznych ponowień — wynik mógł nie dotrzeć mimo przyjęcia wiadomości.
 Raport rozróżnia wysłane, niepotwierdzone i niewysłane adresy i można zapisać go do CSV.
 Po zakończeniu nową kampanię rozpoczyna się przez ponowne otwarcie okna.

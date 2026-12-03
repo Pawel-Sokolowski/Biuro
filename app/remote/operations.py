@@ -3,7 +3,7 @@ OPERATIONS = {
  'app.services.bulk_mail_log.start_run': {'arguments': ['plan', 'attachment_names'],
                                          'capability': 'tab:E-mail', 'function': 'start_run',
                                          'module': 'app.services.bulk_mail_log'},
- 'app.services.bulk_mail_log.send_campaign_batch': {'arguments': ['run_id', 'plan', 'batch_no'],
+ 'app.services.bulk_mail_log.send_campaign_batch': {'arguments': ['run_id', 'plan', 'batch_no', 'message_no'],
                                                     'capability': 'tab:E-mail', 'function': 'send_campaign_batch',
                                                     'module': 'app.services.bulk_mail_log'},
  'app.services.bulk_mail_log.finish_run': {'arguments': ['run_id', 'actor_id', 'stopped'], 'actors': ['actor_id'],

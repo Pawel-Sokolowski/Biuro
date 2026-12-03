@@ -60,19 +60,23 @@ class BulkMailTests(DbTestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 plan(**kwargs)
 
-    def test_batch_uses_bcc_and_rechecks_the_confirmed_company_contacts(self):
+    def test_batch_sends_separate_messages_and_rechecks_the_confirmed_company_contacts(self):
         value = plan(2)
         rows = [{'id': i, 'adres_email': f'client{i}@example.com'} for i in range(2)]
         with mock.patch.object(bulk_mail, 'allowed_tabs', return_value=['E-mail']), \
                 mock.patch.object(bulk_mail.email_storage, 'get_email_accounts_for_employee', return_value=[{'id': 10, 'email': value.sender}]), \
                 mock.patch.object(bulk_mail, 'list_mailing_companies', return_value=rows), \
+                mock.patch.object(bulk_mail, 'choose_copy_folder', side_effect=['Klient', None]), \
                 mock.patch.object(bulk_mail, 'send_email_smtp', return_value=(True, 'OK')) as smtp:
             self.assertTrue(send_bulk_batch(value, value.recipients)['ok'])
-            smtp.assert_called_once_with(10, [value.sender], value.subject, value.body,
-                                         bcc=list(value.recipients), save_copy=True, attachments=[])
+            self.assertEqual(smtp.call_args_list, [
+                mock.call(10, [value.recipients[0]], value.subject, value.body,
+                          save_copy=True, attachments=[], copy_folder='Klient'),
+                mock.call(10, [value.recipients[1]], value.subject, value.body, save_copy=True, attachments=[]),
+            ])
             rows[0]['adres_email'] = 'changed@example.com'
             self.assertTrue(send_bulk_batch(value, value.recipients)['blocked'])
-            self.assertEqual(smtp.call_count, 1)
+            self.assertEqual(smtp.call_count, 2)
 
     def test_signed_campaign_preserves_html_and_does_not_duplicate_a_manual_signature(self):
         from app.remote.codec import decode, encode
@@ -127,29 +131,49 @@ class BulkMailTests(DbTestCase):
         with mock.patch.object(sender._jobs, 'submit', side_effect=lambda work, done, fail: done(work())), \
                 mock.patch.object(bulk_mail, 'send_bulk_batch', return_value={'ok': True, 'blocked': False, 'info': 'OK'}) as send:
             sender.start(plan(batch_size=2))
-            self.assertEqual(send.call_args.args[1], ('client0@example.com', 'client1@example.com'))
+            self.assertEqual([call.args[1] for call in send.call_args_list],
+                             [('client0@example.com',), ('client1@example.com',)])
             self.assertGreater(sender._timer.remainingTime(), 59000)
             sender._timer.stop()
             sender._next()
-            self.assertEqual(send.call_args.args[1], ('client2@example.com', 'client3@example.com'))
+            self.assertEqual([call.args[1] for call in send.call_args_list[-2:]],
+                             [('client2@example.com',), ('client3@example.com',)])
             sender._timer.stop()
             sender._next()
-        self.assertEqual(send.call_count, 3)
+        self.assertEqual(send.call_count, 5)
         self.assertFalse(sender.running)
         self.assertFalse(sender._timer.isActive())
         self.assertEqual(result[0]['remaining'], 0)
 
     def test_uncertain_result_stops_without_automatic_retry(self):
+        from app.services.bulk_mail_log import history, send_campaign_batch
+
         sender = self.sender()
         result = []
+        campaign = plan(batch_size=3)
         sender.finished.connect(result.append)
         with mock.patch.object(sender._jobs, 'submit', side_effect=lambda work, done, fail: done(work())), \
-                mock.patch.object(bulk_mail, 'send_bulk_batch', return_value={'ok': False, 'blocked': False, 'info': 'Connection lost'}) as send:
-            sender.start(plan(batch_size=2))
+                mock.patch.object(bulk_mail, 'send_bulk_batch', side_effect=[
+                    {'ok': True, 'blocked': False, 'info': 'OK'},
+                    {'ok': False, 'blocked': False, 'info': 'Connection lost'},
+                ]) as send:
+            sender.start(campaign)
             sender._next()
-        self.assertEqual(send.call_count, 1)
+            run = history()[0]
+            replay = send_campaign_batch(run['id'], campaign, 0, message_no=1)
+            self.assertFalse(replay['ok'])
+            legacy_replay = send_campaign_batch(run['id'], campaign, 0)
+            self.assertFalse(legacy_replay['ok'])
+            self.assertFalse(legacy_replay['blocked'])
+            self.assertIn('Potwierdzono 1 z 3 wysyłek', legacy_replay['info'])
+            with self.assertRaises(ValueError):
+                send_campaign_batch(run['id'], campaign, 0, message_no=2)
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(run['remaining'], 3)
+        self.assertEqual([entry['status'] for entry in run['batches']], ['sent', 'uncertain'])
         self.assertEqual(result[0]['remaining'], 3)
-        self.assertEqual(result[0]['entries'][0]['status'], 'uncertain')
+        self.assertEqual([(entry['recipients'], entry['status']) for entry in result[0]['entries']],
+                         [(('client0@example.com',), 'sent'), (('client1@example.com',), 'uncertain')])
         self.assertFalse(sender._timer.isActive())
 
     def test_cancel_between_batches_stops_the_timer_and_keeps_unsent_recipients(self):
@@ -161,11 +185,11 @@ class BulkMailTests(DbTestCase):
             sender.start(plan(batch_size=2))
             sender.cancel()
             sender._next()
-        self.assertEqual(send.call_count, 1)
+        self.assertEqual(send.call_count, 2)
         self.assertEqual(results[0]['remaining'], 3)
         self.assertFalse(sender._timer.isActive())
 
-    def test_cancel_waits_for_inflight_write_and_skips_remaining_batches(self):
+    def test_cancel_waits_for_inflight_write_and_skips_remaining_messages(self):
         sender = self.sender()
         entered, release = threading.Event(), threading.Event()
         result, threads = [], []
@@ -185,7 +209,7 @@ class BulkMailTests(DbTestCase):
             self.assertTrue(wait_until(lambda: not sender.running))
         self.assertNotEqual(threads[0], threading.get_ident())
         self.assertEqual(send_mock.call_count, 1)
-        self.assertEqual(result[0]['remaining'], 3)
+        self.assertEqual(result[0]['remaining'], 4)
         self.assertTrue(result[0]['stopped'])
 
     def dialog(self):

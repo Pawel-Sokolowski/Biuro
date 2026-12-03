@@ -48,6 +48,10 @@ class HolidayConditionsDialog(QDialog):
             self.answers[name] = widget
             form.addRow(label+':',widget)
         layout.addLayout(form)
+        self.evidence = QLabel()
+        self.evidence.setWordWrap(True)
+        self.evidence.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.evidence)
         self.period = QLabel()
         self.period.setWordWrap(True)
         self.period.setTextFormat(Qt.TextFormat.PlainText)
@@ -89,6 +93,7 @@ class HolidayConditionsDialog(QDialog):
         person = next((p for p in self.people if p['id']==self.person.currentData()),None)
         if not person:
             self.status.setText('Brak osób. Uzupełnij wspólników spółki cywilnej w kartotece firmy.')
+            self.evidence.hide()
             return
         values = person['values']
         self.code.setText(values.get('insurance_code') or person.get('suggested_code') or '')
@@ -96,6 +101,16 @@ class HolidayConditionsDialog(QDialog):
         for name,widget in self.answers.items():
             index = next((i for i in range(widget.count()) if widget.itemData(i) is values.get(name)),0)
             widget.setCurrentIndex(index)
+        evidence = person.get('platnik_evidence', {})
+        hints = []
+        if type(count := evidence.get('dra_insured_count')) is int:
+            hints.append(f'Potwierdzona DRA wykazuje {count} ubezpieczonych. Zweryfikuj liczbę za cały miesiąc odniesienia.')
+        if evidence.get('owner_social_reported') is True:
+            hints.append('Potwierdzony imienny RCA wykazuje składki emerytalne, rentowe i wypadkowe.')
+        if not hints and (values.get('insured_count') is None or values.get('social') is None):
+            hints.append('Wczytaj deklaracje Płatnika przez SQL za miesiąc odniesienia, aby sprawdzić DRA i imienny RCA.')
+        self.evidence.setText(' '.join(hints))
+        self.evidence.setVisible(bool(hints))
         self.status.setText('; '.join(person['reasons']) +
                             (f"\nWeryfikacja: pracownik #{values['actor_id']}, {values.get('updated_at','')}" if values.get('actor_id') else ''))
 

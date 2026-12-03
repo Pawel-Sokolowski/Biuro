@@ -90,7 +90,9 @@ class ProfileEditorTests(unittest.TestCase):
             self.assertEqual(saved['grid'], {'control_id': 42})
             self.assertEqual(load_config(page.path)['grid'], {'control_id': 42})
 
-    def test_describe_uses_window_without_validating_columns(self):
+    def test_describe_uses_stable_window_class_without_validating_columns(self):
+        from app.integrations.platnik.gui_filing import MAIN_WINDOW_CLASS
+
         with TemporaryDirectory() as directory:
             page = self.page(directory)
             executable = Path(directory) / 'Platnik.exe'
@@ -100,10 +102,15 @@ class ProfileEditorTests(unittest.TestCase):
             page.columns['nip'][0].setText('incomplete')
             with patch('app.integrations.platnik.gui_desktop.main_window') as main_window, patch(
                 'app.integrations.platnik.gui_desktop.describe',
-                return_value=[{'control_type': 'Table', 'class_name': 'List', 'auto_id': 'grid', 'control_id': 42}],
+                return_value=[{'control_type': 'Pane', 'class_name': 'TdxDBGrid', 'auto_id': 'grid',
+                               'control_id': 42, 'uia_patterns': ['LegacyIAccessible']}],
             ) as describe:
                 page.describe()
             main_window.assert_called_once_with({'executable': executable.resolve(), 'backend': 'uia',
-                                                 'window': {'title': 'Płatnik'}})
+                                                 'window': {'class_name': MAIN_WINDOW_CLASS}})
             describe.assert_called_once_with(main_window.return_value)
+            self.assertEqual(page.window_class.text(), MAIN_WINDOW_CLASS)
+            self.assertEqual(page.title.text(), '')
             self.assertIn('auto_id=grid', page.result.toPlainText())
+            self.assertIn('Do odczytu deklaracji użyj SQL', page.result.toPlainText())
+            self.assertEqual(page.grid.text(), '')

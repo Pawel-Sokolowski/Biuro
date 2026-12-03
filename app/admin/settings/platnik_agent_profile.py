@@ -40,9 +40,9 @@ class PlatnikAgentProfile(QWidget):
         self.backend.setCurrentText(profile.get('backend', 'uia'))
         window = profile.get('window') or {}
         self.title = QLineEdit(window.get('title', ''))
-        self.title.setPlaceholderText('Dokładny tytuł głównego okna Płatnika')
+        self.title.setPlaceholderText('Opcjonalny tytuł niestandardowego okna')
         self.window_class = QLineEdit(window.get('class_name', ''))
-        self.window_class.setPlaceholderText('Użyj klasy, jeśli tytuł zmienia się po wyborze płatnika')
+        self.window_class.setPlaceholderText('Wykrywana automatycznie dla głównego okna Płatnika')
         grid = profile.get('grid') or {}
         grid_value = grid.get('auto_id', '')
         if self.backend.currentText() == 'win32':
@@ -124,14 +124,21 @@ class PlatnikAgentProfile(QWidget):
         from app.integrations.platnik.gui_agent import validate_config
         from app.integrations.platnik.gui_desktop import describe, main_window
         from app.integrations.platnik.gui_evidence import ERRORS, ReadError
+        from app.integrations.platnik.gui_filing import MAIN_WINDOW_CLASS
 
+        settings = self.window_config()
+        locator = settings['window']
+        generic_title = locator.get('title', '').casefold() in ('', 'płatnik', 'platnik')
+        if generic_title and locator.get('class_name') in (None, MAIN_WINDOW_CLASS):
+            settings['window'] = {'class_name': MAIN_WINDOW_CLASS}
         try:
-            config = validate_config(self.window_config(), full=False)
+            config = validate_config(settings, full=False)
             controls = describe(main_window(config))
         except ReadError as error:
-            message = ERRORS[error.code]
-            if error.code == 'AppUnavailable':
-                message = 'Nie znaleziono okna pasującego do ścieżki oraz podanego tytułu lub klasy Płatnika.'
+            message = error.detail or ERRORS[error.code]
+            if error.code == 'AppUnavailable' and not error.detail:
+                message = ('Nie odnaleziono głównego okna Płatnika. Zaloguj się, zamknij okna dialogowe '
+                           'i kliknij „Wczytaj z Płatnika” ponownie. Sprawdź też ścieżkę do uruchomionego p2.exe.')
             QMessageBox.warning(self, 'Agent Płatnika', message)
             return
         except ImportError:
@@ -148,6 +155,16 @@ class PlatnikAgentProfile(QWidget):
                                 'Szczegóły zapisano w dzienniku Biuro.')
             return
         lines = []
+        if config['window'] == {'class_name': MAIN_WINDOW_CLASS}:
+            self.window_class.setText(MAIN_WINDOW_CLASS)
+            self.title.clear()
+            lines.append('Wykryto główne okno Płatnika. Klasa okna działa po zmianie płatnika.')
+        if any(item['class_name'] == 'TdxDBGrid' for item in controls) and not any(
+                item['class_name'] == 'SysListView32' if config['backend'] == 'win32'
+                else {'Grid', 'Table'} <= set(item.get('uia_patterns', ())) for item in controls):
+            lines.append('Tabela TdxDBGrid w tej konfiguracji nie udostępnia odczytu nagłówków i kolumn. '
+                         'Do odczytu deklaracji użyj SQL. Pobieranie informacji i sprawdzanie zestawów '
+                         'działają z poziomu „Informacje i status w Płatniku”.')
         for item in controls:
             line = (f"{item['control_type'] or '?'} | class={item['class_name'] or '-'} | "
                     f"auto_id={item['auto_id'] or '-'} | id={item['control_id']}")

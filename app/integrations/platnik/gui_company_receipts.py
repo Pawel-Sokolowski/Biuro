@@ -86,7 +86,9 @@ def _find_row(grid, headings, value, engine):
         points = [point for cell, point in rows if cell == label(value)]
         if len(points) == 1:
             return points[0]
-        if len(points) > 1 or rows == previous:
+        if len(points) > 1:
+            raise ReadError('ProfileMismatch', detail='W rejestrze Płatnika nie można jednoznacznie wskazać wiersza.')
+        if rows == previous:
             break
         previous = rows
         _key(grid, '{PGDN}')
@@ -135,7 +137,7 @@ def _context_loaded(main, symbol, engine):
     return False
 
 
-def select_company(main, payer, engine):
+def select_company(main, payer, engine, *, open_sent_sets=True):
     from pywinauto.win32defines import WM_CLOSE
 
     _key(main, '{F8}')
@@ -152,8 +154,10 @@ def select_company(main, payer, engine):
     if not _selected_nip(picker, payer['nip'], engine):
         raise ReadError('ProfileMismatch', detail='Nie udało się potwierdzić NIP-u wybranego płatnika.')
     click_on_control(grid, point, double=True)
-    _wait(lambda: _context_loaded(main, payer['symbol'], engine), 'Płatnik nie potwierdził zmiany kontekstu płatnika.')
-    _key(main, '{F7}')
+    _wait(lambda: _context_loaded(main, payer['symbol'], engine) and not _window(pid, 'TfWybierzPlatnika'),
+          'Płatnik nie potwierdził zmiany kontekstu płatnika.')
+    if open_sent_sets:
+        _key(main, '{F7}')
 
 
 def _open_receipt_menu(details):

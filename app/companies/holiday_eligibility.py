@@ -329,14 +329,19 @@ def read_conditions(actor_id, company_id, month):
     notes = decode_notes(stored.get(f"platnik_holiday_notes_{period['year']}_{company_id}"))
     people = _people(company)
     current_rows, previous_rows = _source_rows(stored.get(snapshot_key)), _source_rows(stored.get(previous_key))
+    from app.db.checking_storage import read_snapshot
+    from app.integrations.platnik.declarations import decoded_snapshot
     with get_conn() as conn:
         annual_rca = rca_holidays(conn, [company_id], period['year']).get(company_id, ())
+        reference = read_snapshot(conn, 'platnik_declarations', company_id, period['reference_month'])
+    contributions = decoded_snapshot(reference).get('contributions', {})
     for person in people:
         profile = profiles.get(person['id'], {})
         rows = [r for r in current_rows if person['payer_nip'] and r.get('nip')==person['payer_nip']]
         historical = [r for r in previous_rows if person['payer_nip'] and r.get('nip')==person['payer_nip']]
         person['values'] = profile if profile.get('payer_nip')==person['payer_nip'] else {}
         person['suggested_code'] = _suggested_code(person,notes,rows or historical)
+        person['platnik_evidence'] = contributions.get(person['payer_nip'], {}).get('holiday_evidence', {})
         person['revision'] = profile.get('revision',0)
         person['status'],person['reasons'] = assess_person(
             person, profile, rows, period, notes, annual_rca, known_code=person['suggested_code'])

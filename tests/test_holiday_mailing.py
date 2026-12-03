@@ -131,6 +131,23 @@ class HolidayMailingDataTests(DbTestCase):
         self.save(revision=1,insured_count=11)
         self.assertEqual(next(c for c in self.candidates() if c['id']==self.company)['holiday_addresses']['eligible'],'')
 
+    def test_conditions_show_latest_import_for_reference_month_and_payer_as_evidence(self):
+        from app.db.checking_storage import save_snapshot
+        from app.db.dao_conn import get_conn
+
+        with get_conn() as conn:
+            for period, insured_count in (('2026-10', 3), ('2026-11', 9)):
+                payload = {'contributions': {
+                    NIP: {'holiday_evidence': {'dra_insured_count': insured_count, 'owner_social_reported': True}},
+                    '1234567890': {'holiday_evidence': {'dra_insured_count': 10}},
+                }}
+                save_snapshot(conn, 'platnik_declarations', self.company, period, encrypt_password(json.dumps(payload)))
+
+        person = rules.read_conditions(1, self.company, MONTH)['people'][0]
+        self.assertEqual(person['platnik_evidence'], {'dra_insured_count': 3, 'owner_social_reported': True})
+        self.assertEqual(person['values'], {})
+        self.assertEqual(person['status'], 'review')
+
     def test_civil_partners_are_individual_and_only_the_unused_owner_gets_mail(self):
         from app.db.dao_companies import save_partner,get_partners
         company = self.make_company('SC test',nip='5555555555',forma_dzialalnosci='Spółka cywilna')

@@ -45,6 +45,18 @@ class ContributionReportTests(TestCase):
         for kwargs in ({'insured_count': 2, 'title': '051000'}, {'insured_count': 1, 'title': ''}):
             self.assertEqual(summarize([form('DRA', **kwargs)])['owner'], {})
 
+    def test_holiday_evidence_requires_accepted_current_reports_for_payer_and_owner(self):
+        accepted = {'status': 'accepted', 'upo': 'fixture'}
+        first = {**form('DRA', insured_count=9), **accepted}
+        current = {**form('DRA', '02', insured_count=11), **accepted}
+        owner = {**form('RCA', employee='7', owner=7, pension=10, disability=2, accident=1), **accepted}
+        other = {**form('RCA', employee='8', owner=7, pension=10, disability=2, accident=1), **accepted}
+        self.assertEqual(summarize([first, current, owner, other])['holiday_evidence'], {
+            'dra_insured_count': 11, 'owner_social_reported': True,
+        })
+        draft = {**form('DRA', '03', insured_count=10), 'status': 'draft'}
+        self.assertNotIn('holiday_evidence', summarize([first, current, draft, other]))
+
     def test_ambiguous_revisions_do_not_produce_a_total(self):
         for entries in ([form('DRA', health='1'), form('DRA', health='2')],
                         [form('DRA', '51', health='1')]):

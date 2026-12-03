@@ -165,7 +165,9 @@ class PlatnikSqlTests(unittest.TestCase):
         self.assertIsNone(pending['upo'])
         self.assertIsNone(pending['upo_at'])
         entry = normalize([pending], ['2026-11'], [NIP])[NIP]['2026-11'][0]
-        self.assertEqual(entry['status'], 'unknown')
+        self.assertEqual(entry['status'], 'sent')
+        self.assertEqual(entry['status_text'], 'Wysłany — brak UPO w Płatniku')
+        self.assertEqual(entry['filing_status_raw'], 'X')
         self.assertEqual(entry['sent_at'], '2026-11-20T10:30:00')
 
     def test_amount_columns_keep_zero_and_include_rca_budget_funding(self):

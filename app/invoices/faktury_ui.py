@@ -1039,18 +1039,15 @@ class FakturyPage(QWidget):
         if not ids:
             QMessageBox.information(self, "Wysyłka PDF", "Zaznacz faktury przyjęte w KSeF.")
             return
-        invoices = invoice_selection(ids, self.pracownik_id)
-        if len(invoices) != len(ids) or any(not invoice.get("ksef_numer") for invoice in invoices):
-            QMessageBox.warning(self, "Wysyłka PDF", "Najpierw wyślij faktury do KSeF i poczekaj na nadanie numerów.")
-            return
         try:
-            plan = review_delivery(self, ids, self.pracownik_id)
+            plan = review_delivery(self, ids, self.pracownik_id, accepted_only=True)
             if plan is None:
                 return
             queue_deliveries(plan[0], self.pracownik_id, plan[1])
         except (ValueError, PermissionError, KsefError) as exc:
             QMessageBox.warning(self, "Wysyłka PDF", str(exc))
             return
+        ids = [row['id'] for row in plan[0]]
         for invoice_id in ids:
             self._ksef_poll_counts[invoice_id] = 0
         self._start_ksef_batch(ids, send=False)

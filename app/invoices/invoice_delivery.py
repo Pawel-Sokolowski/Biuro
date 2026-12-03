@@ -18,27 +18,73 @@ def parse_recipients(value):
     return addresses
 
 
+def _invoice_buyer(invoice):
+    from app.db.dao_companies import get_company
+    from app.db.dao_kontrahenci import get_kontrahent
+
+    if invoice.get('firma_id'):
+        return get_company(invoice['firma_id']) or {}
+    if invoice.get('kontrahent_id'):
+        return get_kontrahent(invoice['kontrahent_id']) or {}
+    return {}
+
+
+def _invoice_recipients(invoice, buyer):
+    from app.companies.identities import is_civil, company_recipients
+    from app.db.dao_companies import get_partners
+    from app.utils.nip import normalize_nip
+
+    try:
+        snapshot_nip = normalize_nip(invoice.get('nabywca_nip'))
+        current_nip = normalize_nip(buyer.get('nip'))
+    except ValueError:
+        pass
+    else:
+        if snapshot_nip != current_nip:
+            raise ValueError('NIP na fakturze różni się od NIP-u przypisanego nabywcy. Sprawdź powiązanie faktury.')
+
+    billing = str(buyer.get('email_faktury') or '').strip()
+    if billing:
+        return parse_recipients(billing)
+    snapshot = str(invoice.get('nabywca_email') or '').strip()
+    contact = str(buyer.get('adres_email') or buyer.get('email') or '').strip()
+    if invoice.get('firma_id') and is_civil(buyer):
+        if contact or snapshot:
+            return parse_recipients(contact or snapshot)
+        try:
+            return company_recipients(buyer, get_partners(invoice['firma_id']))
+        except ValueError as exc:
+            raise ValueError('Uzupełnij e-mail do faktur w kartotece spółki albo popraw adresy wspólników.') from exc
+    return parse_recipients(snapshot or contact)
+
+
 @office_endpoint('app.invoices.invoice_delivery.delivery_plan')
 def delivery_plan(invoice_ids, actor_id):
     from app.invoices.ksef_submission import _authorized_invoice
-    from app.db.dao_companies import get_company
-    from app.db.dao_kontrahenci import get_kontrahent
+
     result = []
-    for invoice_id in invoice_ids:
-        invoice = _authorized_invoice(invoice_id, actor_id)
-        buyer = get_company(invoice['firma_id']) if invoice.get('firma_id') else get_kontrahent(invoice['kontrahent_id']) if invoice.get('kontrahent_id') else {}
-        buyer = buyer or {}
-        from app.companies.identities import is_civil, company_recipients
-        from app.db.dao_companies import get_partners
-        if invoice.get('firma_id') and is_civil(buyer):
-            address = ', '.join(company_recipients(buyer, get_partners(invoice['firma_id']), billing=True))
-        else:
-            address = buyer.get('email_faktury') or invoice.get('nabywca_email') or buyer.get('adres_email') or buyer.get('email')
+    for invoice_id in dict.fromkeys(invoice_ids):
         try:
-            recipients = parse_recipients(address)
-        except ValueError as exc:
-            raise ValueError(f"Faktura {invoice.get('numer') or invoice_id}: {exc}") from exc
-        result.append({'id':invoice_id, 'number':invoice.get('numer') or 'Robocza — numer zostanie nadany przy wystawieniu', 'recipients':recipients})
+            invoice = _authorized_invoice(invoice_id, actor_id)
+        except KsefError as exc:
+            result.append({'id': invoice_id, 'number': str(invoice_id), 'buyer': '', 'recipients': [], 'error': str(exc)})
+            continue
+        buyer = _invoice_buyer(invoice)
+        number = invoice.get('numer') or 'Robocza — numer zostanie nadany przy wystawieniu'
+        name = invoice.get('nabywca_pelna') or invoice.get('nabywca_skrocona') or buyer.get('nazwa') or ''
+        accepted = bool(invoice.get('ksef_numer')) and invoice.get('ksef_status') in (None, '', 'przyjeta')
+        plan = {'id': invoice_id, 'number': number, 'buyer': name, 'accepted': accepted, 'recipients': []}
+        status = invoice.get('invoice_email_status')
+        if status == 'sent':
+            plan['error'] = 'PDF już wysłano.'
+        elif status in ('sending', 'uncertain'):
+            plan['error'] = 'Sprawdź wynik poprzedniej wysyłki.'
+        else:
+            try:
+                plan['recipients'] = _invoice_recipients(invoice, buyer)
+            except ValueError as exc:
+                plan['error'] = str(exc)
+        result.append(plan)
     return result
 
 
@@ -48,19 +94,26 @@ def queue_deliveries(plans, actor_id, account_id):
     from app.invoices.ksef_submission import _authorized_invoice
     if account_id not in {account['id'] for account in get_email_accounts_for_employee(actor_id)}:
         raise PermissionError('Nie masz dostępu do wybranego konta nadawcy.')
+    if len({plan['id'] for plan in plans}) != len(plans):
+        raise ValueError('Plan zawiera powtórzoną fakturę.')
     for plan in plans:
         _authorized_invoice(plan['id'], actor_id)
-        parse_recipients(','.join(plan['recipients']))
     conn = get_conn()
     try:
-        for plan in plans:
-            row = conn.execute('SELECT invoice_email_status, invoice_email_recipients, invoice_email_account_id FROM faktury WHERE id=%s FOR UPDATE', (plan['id'],)).fetchone()
-            if not row:
-                raise ValueError('Faktura nie istnieje.')
+        # Use a fixed lock order for overlapping selections.
+        for plan in sorted(plans, key=lambda item: item['id']):
+            row = conn.execute('SELECT * FROM faktury WHERE id=%s FOR UPDATE', (plan['id'],)).fetchone()
+            if not row or row['cancelled_at']:
+                raise ValueError('Faktura została usunięta lub anulowana. Odśwież listę.')
+            invoice = dict(row)
+            current = _invoice_recipients(invoice, _invoice_buyer(invoice))
+            if current != plan['recipients']:
+                raise ValueError(f"Faktura {invoice.get('numer') or plan['id']}: adres odbiorcy się zmienił. Otwórz ponownie podgląd wysyłki.")
             encoded = json.dumps(plan['recipients'], ensure_ascii=False)
-            if row[0] in ('queued', 'preparing') and row[1] == encoded and row[2] == account_id:
+            if (row['invoice_email_status'] in ('queued', 'preparing')
+                    and row['invoice_email_recipients'] == encoded and row['invoice_email_account_id'] == account_id):
                 continue
-            if row[0] not in (None, '', 'failed_before_send', 'blocked_before_send', 'blocked_by_ksef'):
+            if row['invoice_email_status'] not in (None, '', 'failed_before_send', 'blocked_before_send', 'blocked_by_ksef'):
                 raise ValueError(f"Faktura {plan['number']}: e-mail jest już w kolejce, został wysłany albo wymaga sprawdzenia. Nie wysyłam drugi raz.")
             conn.execute('''UPDATE faktury SET invoice_email_status='queued', invoice_email_recipients=%s,
                             invoice_email_account_id=%s, invoice_email_actor_id=%s, invoice_email_error=NULL,
@@ -168,9 +221,6 @@ def deliver_if_queued(invoice_id, actor_id, xml_path):
         raise KsefError('PDF można wysłać dopiero po przyjęciu faktury w KSeF.')
     try:
         recipients = json.loads(invoice.get('invoice_email_recipients') or '[]')
-        # Każde odbiorca dostaje tę samą treść, ale wiadomość jest wysyłana do
-        # wszystkich naraz (jeden załącznik), więc adresy muszą być jawne w „Do".
-
         parse_recipients(','.join(recipients))
         account_id = invoice.get('invoice_email_account_id')
         if account_id not in {account['id'] for account in get_email_accounts_for_employee(actor_id)}:
@@ -222,44 +272,68 @@ def deliver_if_queued(invoice_id, actor_id, xml_path):
     return {'status':'sent','recipients':recipients,'path':pdf,'warning':warning}
 
 
-def review_delivery(parent, invoice_ids, actor_id):
+def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False):
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
-                                 QMessageBox, QTableWidget,  QVBoxLayout, QHeaderView)
+                                 QTableWidget, QVBoxLayout, QHeaderView)
     from app.email.email_storage import get_email_accounts_for_employee
-    plans = delivery_plan(invoice_ids,actor_id)
     from app.utils.table_sorting import SortableItem, enable_header_sort
 
+    plans = delivery_plan(invoice_ids, actor_id)
+    for plan in plans:
+        if accepted_only and not plan.get('accepted', True) and not plan.get('error'):
+            plan['error'] = 'Poczekaj na przyjęcie faktury i numer KSeF.'
+    ready = [plan for plan in plans if plan['recipients'] and not plan.get('error')]
+    skipped = len(plans) - len(ready)
     accounts = get_email_accounts_for_employee(actor_id)
     if not accounts:
         raise ValueError('Nie masz przypisanego konta pocztowego do wysyłki faktur.')
     dialog = QDialog(parent)
     dialog.setWindowTitle('Wysyłka faktur PDF do klientów')
-    dialog.resize(750,420)
+    dialog.resize(970, 500)
     layout = QVBoxLayout(dialog)
-    info = QLabel('PDF zostanie wygenerowany i wysłany dopiero po przyjęciu faktury w KSeF, z numerem i kodem QR. Sprawdź nadawcę i odbiorców.')
-    info.setWordWrap(True);layout.addWidget(info)
-    settings = QSettings('Biuro','OfficeManager')
+    info = QLabel(
+        f'Gotowe do wysyłki: {len(ready)}. Pominięte: {skipped}. '
+        'Każda faktura zostanie wysłana osobnym e-mailem do odbiorców wskazanych w jej wierszu. '
+        'Wysyłka PDF nastąpi po przyjęciu faktury w KSeF.'
+    )
+    info.setWordWrap(True)
+    layout.addWidget(info)
+    settings = QSettings('Biuro', 'OfficeManager')
     sender = QComboBox()
     for account in accounts:
-        sender.addItem(account['email'],account['id'])
+        sender.addItem(account['email'], account['id'])
     key = f'users/{actor_id}/invoice_sender'
-    sender.setCurrentIndex(max(0,sender.findData(settings.value(key,None))))
-    form = QFormLayout();form.addRow('Nadawca:',sender);layout.addLayout(form)
-    table = QTableWidget(len(plans),2)
+    sender.setCurrentIndex(max(0, sender.findData(settings.value(key, None))))
+    form = QFormLayout()
+    form.addRow('Nadawca:', sender)
+    layout.addLayout(form)
+
+    table = QTableWidget(len(plans), 4)
     enable_header_sort(table)
-    table.setHorizontalHeaderLabels(['Faktura','Adres e-mail do faktur'])
-    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    table.setHorizontalHeaderLabels(['Faktura', 'Nabywca', 'Adres do faktur', 'Wynik sprawdzenia'])
+    header = table.horizontalHeader()
+    header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+    header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-    for row,plan in enumerate(plans):
-        table.setItem(row,0,SortableItem(plan['number']))
-        table.setItem(row,1,SortableItem(', '.join(plan['recipients'])))
+    for row, plan in enumerate(plans):
+        values = (plan['number'], plan.get('buyer') or '—', ', '.join(plan['recipients']) or '—',
+                  plan.get('error') or 'Do wysłania')
+        for column, value in enumerate(values):
+            item = SortableItem(value)
+            item.setToolTip(value)
+            table.setItem(row, column, item)
     layout.addWidget(table)
-    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok|QDialogButtonBox.StandardButton.Cancel)
-    buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Potwierdź wysyłkę PDF')
+
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    confirm = buttons.button(QDialogButtonBox.StandardButton.Ok)
+    confirm.setText(f'Potwierdź wysyłkę PDF ({len(ready)})')
+    confirm.setEnabled(bool(ready))
     buttons.button(QDialogButtonBox.StandardButton.Cancel).setText('Anuluj')
-    buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);layout.addWidget(buttons)
-    if dialog.exec() != QDialog.DialogCode.Accepted:
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+    if dialog.exec() != QDialog.DialogCode.Accepted or not ready:
         return None
-    settings.setValue(key,sender.currentData())
-    return plans,sender.currentData()
+    settings.setValue(key, sender.currentData())
+    return ready, sender.currentData()

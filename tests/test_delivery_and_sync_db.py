@@ -9,6 +9,7 @@ import tempfile
 import threading
 from unittest.mock import Mock, patch
 from pypdf import PdfWriter
+from PyQt6.QtWidgets import QDialog, QTableWidget
 from app.db.dao_conn import get_conn
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_employees import add_email_account_for_employee
@@ -16,7 +17,7 @@ from app.db.dao_invoices import create_manual_invoice, get_invoice_by_id, mark_e
 from app.email.email_storage import (save_folder,save_message_headers,get_folder_id,get_cached_messages,
     load_raw_message,set_employee_assignment,count_unread_assigned_by_employee,resolve_assigned_message,mark_deleted)
 from app.email import email_sync
-from app.invoices.invoice_delivery import delivery_plan,queue_deliveries,deliver_if_queued
+from app.invoices.invoice_delivery import delivery_plan, queue_deliveries, deliver_if_queued, review_delivery
 from app.notifications import list_user_notifications
 from tests.base import DbTestCase
 
@@ -83,6 +84,7 @@ class DeliveryAndSyncDbTests(DbTestCase):
                 conn = get_conn()
                 try:
                     conn.execute("UPDATE faktury SET invoice_email_status='failed_before_send' WHERE id=%s", (self.invoice,))
+                    conn.execute("UPDATE firmy SET email_faktury=%s WHERE id=%s", ('invoices@client.com', self.company))
                     conn.commit()
                 finally:
                     conn.close()
@@ -91,16 +93,76 @@ class DeliveryAndSyncDbTests(DbTestCase):
                     conn = get_conn()
                     try:
                         conn.execute("UPDATE faktury SET invoice_email_status='failed_before_send' WHERE id=%s", (self.invoice,))
+                        conn.execute("UPDATE firmy SET email_faktury=%s WHERE id=%s", (recipient, self.company))
                         conn.commit()
                     finally:
                         conn.close()
-                    queue_deliveries([{'id':self.invoice, 'number':'FV/1', 'recipients':[recipient]}], 1, replacement_account)
+                    queue_deliveries(delivery_plan([self.invoice], 1), 1, replacement_account)
                     return str(self.pdf)
                 with patch('app.email.email_actions.get_smtp_config_for_account', return_value={'host':'smtp.invalid','user':'office@example.com'}), patch.object(delivery, 'official_pdf', side_effect=replace_plan), patch('app.email.email_actions._send_smtp_message') as smtp:
                     result = deliver_if_queued(self.invoice, 1, '/test/invoice.xml')
                 smtp.assert_not_called()
                 self.assertEqual(result['status'], 'uncertain')
                 self.assertEqual(get_invoice_by_id(self.invoice)['invoice_email_status'], 'queued')
+
+    def test_preview_skips_missing_address_and_sends_one_correct_pdf_per_company(self):
+        civil = self.make_company('Spółka cywilna', forma_dzialalnosci='Spółka cywilna',
+                                  email_faktury='billing@civil.example', adres_email='office@civil.example')
+        missing = self.make_company('Firma bez adresu')
+        second = create_manual_invoice('firma', civil, self.positions, '2026-11-02', '2026-11-02', '2026-11-11')
+        skipped = create_manual_invoice('firma', missing, self.positions, '2026-11-03', '2026-11-03', '2026-11-12')
+        for invoice, number in ((second, 'FV/2'), (skipped, 'FV/3')):
+            update_invoice_draft(invoice, self.positions, numer=number, data_wystawienia='2026-11-02')
+        mark_exported([second, skipped], 1)
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET ksef_status='przyjeta', ksef_numer='KSEF-' || id WHERE id = ANY(%s)",
+                         ([second, skipped],))
+
+        def accept(dialog):
+            table = dialog.findChild(QTableWidget)
+            shown = {table.item(row, 0).text(): (table.item(row, 1).text(), table.item(row, 2).text(),
+                                                table.item(row, 3).text()) for row in range(table.rowCount())}
+            self.assertEqual(shown['FV/1'][:2], ('Client', 'invoices@client.com'))
+            self.assertEqual(shown['FV/2'][:2], ('Spółka cywilna', 'billing@civil.example'))
+            self.assertEqual(shown['FV/3'][:2], ('Firma bez adresu', '—'))
+            self.assertIn('Podaj poprawny adres', shown['FV/3'][2])
+            return QDialog.DialogCode.Accepted
+
+        with patch.object(QDialog, 'exec', new=accept), \
+                patch('app.db.dao_companies.get_partners') as partners:
+            ready, sender = review_delivery(None, [self.invoice, skipped, second], 1, accepted_only=True)
+        partners.assert_not_called()
+        self.assertEqual([item['id'] for item in ready], [self.invoice, second])
+        swapped = [{**ready[0], 'recipients': ready[1]['recipients']}, ready[1]]
+        with self.assertRaisesRegex(ValueError, 'adres odbiorcy się zmienił'):
+            queue_deliveries(swapped, 1, sender)
+        self.assertFalse(get_invoice_by_id(self.invoice)['invoice_email_status'])
+        self.assertFalse(get_invoice_by_id(second)['invoice_email_status'])
+
+        queue_deliveries(ready, 1, sender)
+        other_pdf = Path(self._tmp) / 'civil.pdf'
+        writer = PdfWriter()
+        writer.add_blank_page(width=220, height=297)
+        writer.write(other_pdf)
+        files = {self.invoice: self.pdf, second: other_pdf}
+        deliveries = [
+            (self.invoice, 'invoices@client.com'),
+            (second, 'billing@civil.example'),
+        ]
+        with patch('app.email.email_actions.get_smtp_config_for_account',
+                   return_value={'host': 'smtp.invalid', 'user': 'office@example.com'}), \
+                patch('app.invoices.invoice_delivery.official_pdf', side_effect=lambda invoice, _: str(files[invoice['id']])), \
+                patch('app.email.email_actions._send_smtp_message', return_value=('sent', 'OK')) as smtp:
+            for invoice, _ in deliveries:
+                self.assertEqual(deliver_if_queued(invoice, 1, '/test/invoice.xml')['status'], 'sent')
+        self.assertEqual(smtp.call_count, 2)
+        for (invoice, recipient), sent in zip(deliveries, smtp.call_args_list):
+            message, recipients = sent.args[2:4]
+            attachment, = message.iter_attachments()
+            self.assertEqual(message['To'], recipient)
+            self.assertEqual(recipients, [recipient])
+            self.assertEqual(attachment.get_payload(decode=True), files[invoice].read_bytes())
+        self.assertFalse(get_invoice_by_id(skipped)['invoice_email_status'])
 
     def test_stale_draft_read_cannot_edit_issued_invoice_or_allocations(self):
         from app.db import dao_invoices as dao

@@ -1,8 +1,13 @@
 """Recorded, person-specific facts used by the ZUS holiday mailing filter."""
+from decimal import Decimal
+
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QComboBox,QDialog,QDialogButtonBox,QFormLayout,QLabel,QLineEdit,
-                            QMessageBox,QSpinBox,QVBoxLayout)
-from app.companies.holiday_eligibility import read_conditions,save_conditions,CONDITIONS,EligibilityConflict
+from PyQt6.QtWidgets import (QComboBox,QDialog,QDialogButtonBox,QFormLayout,QHBoxLayout,QLabel,QLineEdit,
+                            QMessageBox,QPushButton,QSpinBox,QVBoxLayout)
+from app.companies.holiday_eligibility import (
+    CONDITIONS, EligibilityConflict, read_conditions, read_income_evidence, save_conditions,
+)
+from app.remote.state import client
 from app.utils.background import TaskRunner,CommandRunner
 from app.utils.month_names import MONTHS_PL
 
@@ -19,6 +24,9 @@ class HolidayConditionsDialog(QDialog):
         self.reader,self.writer = TaskRunner(self),CommandRunner(self)
         self.people = []
         self.saving = False
+        self.income_payload = None
+        self.income_lookup = False
+        self.income_busy = False
         self.setWindowTitle('Warunki wakacji ZUS — '+month_label(month))
         self.resize(780,650)
         layout = QVBoxLayout(self)
@@ -29,6 +37,7 @@ class HolidayConditionsDialog(QDialog):
         form = QFormLayout()
         self.person = QComboBox()
         self.person.currentIndexChanged.connect(self.select_person)
+        self.person.currentIndexChanged.connect(self._show_income)
         form.addRow('Osoba / indywidualny płatnik:',self.person)
         self.code = QLineEdit()
         self.code.setPlaceholderText('Np. 05 10 00 — kod bazowy, nie kod ulgi')
@@ -46,7 +55,21 @@ class HolidayConditionsDialog(QDialog):
             for text,value in (('Brak danych',None),('Tak',True),('Nie',False)):
                 widget.addItem(text,value)
             self.answers[name] = widget
-            form.addRow(label+':',widget)
+            if name == 'income':
+                income_row = QHBoxLayout()
+                income_row.addWidget(widget, 1)
+                self.income_button = QPushButton('Pobierz przychody z Enovy')
+                self.income_button.setEnabled(False)
+                self.income_button.clicked.connect(self._read_income)
+                income_row.addWidget(self.income_button)
+                form.addRow(label+':', income_row)
+                self.income_note = QLabel()
+                self.income_note.setWordWrap(True)
+                self.income_note.setTextFormat(Qt.TextFormat.PlainText)
+                self.income_note.hide()
+                form.addRow('', self.income_note)
+            else:
+                form.addRow(label+':',widget)
         layout.addLayout(form)
         self.period = QLabel()
         self.period.setWordWrap(True)
@@ -77,6 +100,13 @@ class HolidayConditionsDialog(QDialog):
             self.person.addItem(person['name']+' — NIP '+(person['payer_nip'] or 'brak'),person['id'])
         self.person.blockSignals(False)
         period = payload['context']
+        connection = client()
+        if connection is not None and 'holiday_income_evidence' not in connection.server_features:
+            self.income_button.setToolTip('Zaktualizuj usługę Biuro na serwerze, aby odczytać przychody Enovy.')
+        else:
+            self.income_lookup = period.get('income_lookup', False)
+            if not self.income_lookup:
+                self.income_button.setToolTip('Odczyt kwot z PIT wymaga dostępu do danych finansowych.')
         years = ' i '.join(map(str,period['income_years']))
         self.period.setText(f"Miesiąc ulgi: {month_label(self.month)}. Wniosek: {month_label(period['application_month'])}. "
                             f"Liczbę osób i E/R/W sprawdź za {month_label(period['reference_month'])}. "
@@ -87,6 +117,8 @@ class HolidayConditionsDialog(QDialog):
 
     def select_person(self,*_):
         person = next((p for p in self.people if p['id']==self.person.currentData()),None)
+        self.income_button.setEnabled(bool(self.income_lookup and not self.saving and not self.income_busy
+                                           and person and person['payer_nip'] and not person.get('entity_excluded')))
         if not person:
             self.status.setText('Brak osób. Uzupełnij wspólników spółki cywilnej w kartotece firmy.')
             return
@@ -99,6 +131,62 @@ class HolidayConditionsDialog(QDialog):
         self.status.setText('; '.join(person['reasons']) +
                             (f"\nWeryfikacja: pracownik #{values['actor_id']}, {values.get('updated_at','')}" if values.get('actor_id') else ''))
 
+    def _read_income(self):
+        self.income_busy = True
+        self.income_button.setEnabled(False)
+        self.income_note.setText('Odczytuję roczne zeznania z Enovy…')
+        self.income_note.show()
+        actor_id, company_id, month = self.actor_id, self.company_id, self.month
+
+        def finished(payload):
+            self.income_busy = False
+            self.income_payload = payload
+            self.income_button.setEnabled(self.income_lookup and not self.saving)
+            self._show_income()
+
+        def failed(error):
+            self.income_busy = False
+            self.income_button.setEnabled(self.income_lookup and not self.saving)
+            message = str(error) if isinstance(error, (ValueError, PermissionError)) else 'Nie udało się odczytać przychodów z Enovy.'
+            self.income_note.setText(message)
+
+        self.reader.submit(lambda: read_income_evidence(actor_id, company_id, month), finished, failed)
+
+    def _show_income(self):
+        if self.income_payload is None or self.income_busy:
+            return
+        evidence = self.income_payload['people'].get(self.person.currentData(), {})
+        years = evidence.get('years', {})
+        lines = []
+        for year in self.income_payload['years']:
+            reports = years.get(str(year), {})
+            amounts = []
+            for form, entry in sorted(reports.items()):
+                if entry['amount'] is None:
+                    amounts.append(f'{form} — do weryfikacji')
+                else:
+                    amount = f"{Decimal(entry['amount']):,.2f}".replace(',', ' ').replace('.', ',')
+                    qualifier = '' if entry['complete'] else ' (część przychodu)'
+                    amounts.append(f'{form} {amount} zł{qualifier}')
+            lines.append(f'{year} · ' + (', '.join(amounts) or 'brak potwierdzonego zeznania z kwotą przychodu'))
+        limit = self.income_payload['limit']
+        rate_date = self.income_payload['rate_date']
+        if limit is not None:
+            amount = f"{Decimal(limit):,.2f}".replace(',', ' ').replace('.', ',')
+            lines.append(f'Limit {amount} zł według kursu NBP z {rate_date}.')
+        else:
+            lines.append(f'Brak kursu NBP z {rate_date}.')
+        suggestion = evidence.get('suggestion')
+        if type(suggestion) is bool:
+            widget = self.answers['income']
+            if widget.currentData() is None and not self.saving:
+                widget.setCurrentIndex(widget.findData(suggestion))
+            lines.append('Sprawdź, czy zeznania obejmują całą działalność. Zachowaj sprawdzony warunek.')
+        else:
+            lines.append('Sprawdź kompletność kwot i uzupełnij warunek ręcznie.')
+        self.income_note.setText('\n'.join(lines))
+        self.income_note.show()
+
     def save(self):
         if self.saving or not self.people:
             return
@@ -106,6 +194,7 @@ class HolidayConditionsDialog(QDialog):
         values = {name:widget.currentData() for name,widget in self.answers.items()}
         values.update({'insurance_code':self.code.text(),'insured_count':None if self.count.value()<0 else self.count.value()})
         self.saving = True
+        self.income_button.setEnabled(False)
         self.buttons.setEnabled(False)
         for control in (self.person,self.code,self.count,*self.answers.values()):
             control.setEnabled(False)
@@ -114,6 +203,7 @@ class HolidayConditionsDialog(QDialog):
 
     def failed(self,error):
         self.saving = False
+        self.income_button.setEnabled(self.income_lookup and not self.income_busy and bool(self.people))
         self.buttons.setEnabled(True)
         for control in (self.person,self.code,self.count,*self.answers.values()):
             control.setEnabled(True)

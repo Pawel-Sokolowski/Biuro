@@ -207,6 +207,24 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         self.assertEqual({row['miesiac'] for row in rows}, {'2024-12'})
         self.assertIn('PIT11/2024/12/01', {row['document_number'] for row in rows})
 
+    def test_holiday_revenue_reads_annual_pit_without_returning_rejected_or_nonbusiness_forms(self):
+        for identity, form, state, confirmation in (
+            (1, 'PIT-36', 4, receipt('ACCEPTED-PIT')),
+            (2, 'PIT-28', 3, None),
+            (3, 'PIT-36L', 4, receipt('REJECTED-PIT')),
+            (4, 'PIT-11', 4, receipt('PAYROLL')),
+        ):
+            self.declaration(identity, state, confirmation, form)
+            self.writer.execute("UPDATE dbo.Deklaracje SET OkresTo='2025-12-31', NumerSymbol=? WHERE ID=?",
+                                f'{form}/2025/12/01', identity)
+        self.writer.execute("INSERT INTO dbo.ETransmisje VALUES (1,3,2,'2026-03-10',400)")
+        rows = self.query('holiday-revenue.sql', start=date(2024, 1, 1), end=date(2026, 1, 1))
+        self.assertEqual([(row['source_id'], row['tax_year'], row['accepted']) for row in rows],
+                         [(1, 2025, True), (2, 2025, False)])
+        self.assertEqual(datetime.fromisoformat(rows[0]['accepted_at']),
+                         datetime.fromisoformat('2026-11-05T12:30:00+01:00'))
+        self.assertIsNone(rows[1]['accepted_at'])
+
     def test_pit_11_reads_typed_employee_or_only_taxpayer_name_from_xml(self):
         payer = ('<Podmiot1><OsobaFizyczna><ImiePierwsze>Zenon</ImiePierwsze>'
                  '<Nazwisko>Płatnik</Nazwisko></OsobaFizyczna></Podmiot1>')

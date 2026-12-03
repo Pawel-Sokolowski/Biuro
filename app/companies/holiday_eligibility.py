@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 from app.companies.company_names import company_display_name
 from app.db.dao_conn import get_conn
-from app.security.authorization import allowed_tabs, assigned_company_ids
+from app.security.authorization import allowed_tabs, assigned_company_ids, can
 from app.utils.crypto import encrypt_password, decrypt_password
 from app.utils.months import previous_month, month_bounds
 
@@ -314,10 +314,43 @@ def list_candidates(actor_id, month):
     return {'context':period, 'companies':result}
 
 
+@office_endpoint('app.companies.holiday_eligibility.read_income_evidence')
+def read_income_evidence(actor_id, company_id, month):
+    _access(actor_id, company_id)
+    if not can(actor_id, 'can_view_finances'):
+        raise PermissionError('Do odczytu kwot z zeznań PIT potrzebne jest uprawnienie do danych finansowych.')
+    from app.db.dao_companies import get_company
+    from app.integrations.enova.connection_settings import load_connection
+    from app.integrations.enova.document_counts import sources_by_nip
+    from app.integrations.enova.holiday_revenue import annual_limit, income_suggestion, read_revenue
+
+    period = context(month)
+    company = get_company(company_id)
+    if company is None:
+        raise ValueError('Firma nie istnieje.')
+    people = [person for person in _people(company) if person['payer_nip'] and not person.get('entity_excluded')]
+    nips = {person['payer_nip'] for person in people}
+    if not nips:
+        raise ValueError('Brak indywidualnego NIP-u do dopasowania zeznania PIT.')
+    config = load_connection()
+    sources = sources_by_nip(config['sources']).get(_nip(company.get('nip')), ())
+    if len(sources) != 1:
+        raise ValueError('Brak jednoznacznego powiązania firmy z bazą Enovy.')
+    years = period['income_years']
+    by_nip = read_revenue(config, sources[0], nips, years)
+    limit, rate_date = annual_limit(int(period['application_month'][:4]))
+    result = {}
+    for person in people:
+        revenue = by_nip.get(person['payer_nip'], {})
+        result[person['id']] = {'years': revenue, 'suggestion': income_suggestion(revenue, years, limit)}
+    return {'years': years, 'people': result, 'limit': str(limit) if limit is not None else None, 'rate_date': rate_date}
+
+
 @office_endpoint('app.companies.holiday_eligibility.read_conditions')
 def read_conditions(actor_id, company_id, month):
     _access(actor_id, company_id)
     period = context(month)
+    period['income_lookup'] = can(actor_id, 'can_view_finances')
     company = next((c for c in _companies(actor_id) if c['id']==company_id), None)
     if company is None:
         raise PermissionError('Brak dostępu do firmy.')

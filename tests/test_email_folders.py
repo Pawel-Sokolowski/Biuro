@@ -318,6 +318,19 @@ class ComposeDialogTests(unittest.TestCase):
         self.assertEqual(vals["to"], ["a@b.pl"])
         self.assertTrue(vals["body"].startswith("Odpowiedź"))
 
+    def test_reply_all_uses_visible_cc_when_a_sent_message_has_no_other_to_recipient(self):
+        from email import message_from_string
+        from app.email.mail_actions import _reply_all_recipients
+
+        original = message_from_string(
+            'From: Office <office@example.com>\n'
+            'To: undisclosed-recipients:;\n'
+            'Cc: Visitors: "last,first"@example.com, next@example.com;\n'
+            'Bcc: hidden@example.com\n\n'
+        )
+        self.assertEqual(_reply_all_recipients(original, 'office@example.com'),
+                         ('"last,first"@example.com', 'next@example.com'))
+
     def test_reply_quote_and_bcc(self):
         import email as _email
         from app.email.compose_dialog import ComposeDialog

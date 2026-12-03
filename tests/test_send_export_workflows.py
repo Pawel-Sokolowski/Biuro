@@ -2,6 +2,7 @@
 import tempfile
 import threading
 from pathlib import Path
+from email import message_from_string
 from unittest import mock
 
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox, QTextBrowser
@@ -75,6 +76,48 @@ class SendAndExportWorkflowTests(MailboxFixture):
         self.assertNotEqual(sent[0][0], main_thread)
         self.assertEqual(sent[0][1][:3], (1, ['client@example.com'], 'Accepted subject'))
         self.assertEqual(sent[0][2]['copy_folder'], 'Sent')
+
+    def test_reply_all_toolbar_prefills_visible_recipients_and_keeps_reply_headers(self):
+        page = self.page()
+        main_sender = {'id': 2, 'email': 'main@example.com'}
+        page.accounts.append(main_sender)
+        original = message_from_string(
+            'From: Customer <client@example.com>\n'
+            'Reply-To: Support <help@example.com>\n'
+            'To: Office <OFFICE@example.com>, "Last, First" <guest@example.com>, main@example.com\n'
+            'Cc: GUEST@EXAMPLE.COM, witness@example.com\n'
+            'Bcc: confidential@example.com\n'
+            'Subject: Details\n'
+            'Message-ID: <reply-source@example.com>\n'
+            'References: <first@example.com>\n\n'
+            'Original message'
+        )
+
+        def accept(dialog):
+            self.assertEqual(dialog.windowTitle(), 'Odpowiedz wszystkim')
+            values = dialog.values()
+            self.assertEqual(values['to'], ['help@example.com', 'guest@example.com'])
+            self.assertEqual(values['cc'], ['witness@example.com'])
+            self.assertEqual(values['bcc'], [])
+            self.assertEqual(values['subject'], 'Re: Details')
+            self.assertIn('Original message', values['body'])
+            return QDialog.DialogCode.Accepted
+
+        with mock.patch.object(page, '_current_original', return_value=original), \
+                mock.patch.object(page, '_reply_copy_folder', return_value='Client'), \
+                mock.patch('app.email.signature.choose_sender', return_value=main_sender), \
+                mock.patch('app.email.mail_actions.ComposeDialog.exec', new=accept), \
+                mock.patch('app.email.mail_actions.send_email_smtp', return_value=(True, 'OK')) as send:
+            page.btn_reply_all.click()
+            self.assertTrue(wait(lambda: QMessageBox.information.called))
+
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[:3], (2, ['help@example.com', 'guest@example.com'], 'Re: Details'))
+        self.assertEqual(send.call_args.kwargs['cc'], ['witness@example.com'])
+        self.assertIsNone(send.call_args.kwargs['bcc'])
+        self.assertEqual(send.call_args.kwargs['in_reply_to'], '<reply-source@example.com>')
+        self.assertEqual(send.call_args.kwargs['references'], '<first@example.com>')
+        self.assertEqual(send.call_args.kwargs['copy_folder'], 'Client')
 
     def test_export_queries_and_writes_off_thread_with_captured_controls(self):
         page = reports_ui.ReportsPage(1)

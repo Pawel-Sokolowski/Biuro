@@ -109,6 +109,8 @@ class MailArea:
             "Nowa wiadomość", QStyle.StandardPixmap.SP_FileIcon, page.on_new_message)
         page.btn_reply = page._create_mail_action(
             "Odpowiedz", QStyle.StandardPixmap.SP_ArrowBack, page.on_reply)
+        page.btn_reply_all = page._create_mail_action(
+            "Odpowiedz wszystkim", QStyle.StandardPixmap.SP_ArrowBack, page.on_reply_all)
         page.btn_forward = page._create_mail_action(
             "Przekaż", QStyle.StandardPixmap.SP_ArrowForward, page.on_forward)
         page.btn_archive = page._create_mail_action(
@@ -119,8 +121,8 @@ class MailArea:
             "Usuń", QStyle.StandardPixmap.SP_TrashIcon, page.on_delete)
         page.btn_more = page._create_mail_action(
             "Więcej", QStyle.StandardPixmap.SP_TitleBarUnshadeButton, page.on_more)
-        for button in (page.btn_new, page.btn_reply, page.btn_forward, page.btn_archive,
-                       page.btn_spam, page.btn_delete, page.btn_more):
+        for button in (page.btn_new, page.btn_reply, page.btn_reply_all, page.btn_forward,
+                       page.btn_archive, page.btn_spam, page.btn_delete, page.btn_more):
             page._mail_toolbar.addWidget(button)
 
         middle = QWidget()

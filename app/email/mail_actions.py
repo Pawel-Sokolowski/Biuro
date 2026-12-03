@@ -18,7 +18,7 @@ from app.email.email_rules import apply_rules_to_folder
 from app.email.email_rules import import_thunderbird_filters
 from app.email.email_storage import get_email_accounts_for_employee
 from app.email.email_sync import delete_email_remote
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from typing import List
 
 import json
@@ -34,6 +34,7 @@ from typing import Any, Dict, Optional
 
 from PyQt6.QtWidgets import QMessageBox
 
+from app.email.address_book import normalize_email
 from app.email.compose_dialog import ComposeDialog
 from app.email.email_helpers import (extract_html, extract_text, get_attachments,
                                      iter_message_attachments, safe_attachment_name,
@@ -44,26 +45,55 @@ from app.email.email_storage import (find_special_folder, get_assignment_map,
                                      set_employee_assignment)
 
 
+def _reply_all_recipients(original: email.message.Message, *own_addresses: str) -> tuple[str, str]:
+    def valid_addresses(values):
+        for _, address in getaddresses([str(value) for value in values if value]):
+            try:
+                yield normalize_email(address).casefold(), address
+            except ValueError:
+                continue
+
+    reply = list(valid_addresses(original.get_all("Reply-To", ())))
+    if not reply:
+        reply = list(valid_addresses(original.get_all("From", ())))
+    seen = {key for key, _ in valid_addresses(own_addresses)}
+    to, cc = [], []
+    for recipients, target in (
+        ([*reply, *valid_addresses(original.get_all("To", ()))], to),
+        (valid_addresses(original.get_all("Cc", ())), cc),
+    ):
+        for key, address in recipients:
+            if key not in seen:
+                target.append(address)
+                seen.add(key)
+    if not to and cc:
+        to.append(cc.pop(0))
+    return ", ".join(to), ", ".join(cc)
+
+
 class MailActionsMixin:
     def on_new_message(self) -> None:
         if self.current_account:
             self._open_compose("Nowa wiadomość")
     def on_reply(self) -> None:
+        self._compose_reply()
+
+    def on_reply_all(self) -> None:
+        self._compose_reply(reply_all=True)
+
+    def _compose_reply(self, *, reply_all: bool = False) -> None:
         original = self._current_original()
         if original is None:
             return
-        to_addr = (
-            parseaddr(str(original.get("Reply-To") or ""))[1]
-            or parseaddr(str(original.get("From") or ""))[1]
-        )
         subject = str(original.get("Subject") or "")
         if not subject.lower().startswith("re:"):
             subject = f"Re: {subject}"
         self._open_compose(
-            "Odpowiedź", reply_to=original, copy_folder=self._reply_copy_folder(),
-            to=to_addr, subject=subject,
-            html=self._quote_html(original, "reply"),
+            "Odpowiedz wszystkim" if reply_all else "Odpowiedź",
+            reply_to=original, reply_all=reply_all, copy_folder=self._reply_copy_folder(),
+            subject=subject, html=self._quote_html(original, "reply"),
         )
+
     def _reply_copy_folder(self) -> Optional[str]:
         """Odpowiedź zostaje w folderze oryginału (chyba że to kosz, spam albo szkice)."""
         folder = self.current_folder_local
@@ -127,11 +157,20 @@ class MailActionsMixin:
             paths.append(path)
         return paths
     def _open_compose(self, title: str, reply_to: Optional[email.message.Message] = None,
-                      copy_folder: Optional[str] = None, **kwargs) -> bool:
+                      copy_folder: Optional[str] = None, *, reply_all: bool = False, **kwargs) -> bool:
         """Pokazuje okno wiadomości; przy błędzie wysyłki zostawia je otwarte z treścią."""
         from app.email.signature import choose_sender
 
         sender = choose_sender(self.accounts, self.current_account) or self.current_account
+        if reply_all and reply_to is not None:
+            kwargs["to"], kwargs["cc"] = _reply_all_recipients(
+                reply_to, self.current_account.get("email", ""), sender.get("email", ""),
+            )
+        elif reply_to is not None and "to" not in kwargs:
+            kwargs["to"] = (
+                parseaddr(str(reply_to.get("Reply-To") or ""))[1]
+                or parseaddr(str(reply_to.get("From") or ""))[1]
+            )
         label = self._account_label()
         if sender is not self.current_account:
             name = sender.get("display_name") or ""

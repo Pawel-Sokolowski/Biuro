@@ -57,7 +57,8 @@ def amounts_sql(table, alias, available):
 
 def capture_amounts(entry, row, owner_id):
     if entry['form'] == 'ZUS DRA':
-        entry[COUNT_FIELD] = str(row.get(COUNT_FIELD) or '') == '1'
+        count = row.get(COUNT_FIELD)
+        entry[COUNT_FIELD] = int(count) if str(count).isascii() and str(count).isdecimal() else None
     elif entry['form'] != 'ZUS RCA' or owner_id is None or entry['employee_id'] != str(owner_id):
         return
     entry['contribution_amounts'] = {
@@ -120,7 +121,21 @@ def summarize(entries):
     dra = _latest([entry for entry in entries if entry['form'] == 'ZUS DRA'])
     rca = _latest([entry for entry in entries if entry['form'] == 'ZUS RCA'
                    and 'contribution_amounts' in entry], by_title=True)
+    company = _summary(dra)
+    owner = _summary(rca)
+    evidence = {}
+    if dra and len(dra) == 1 and dra[0].get('status') == 'accepted' and dra[0].get('upo'):
+        if (count := dra[0][COUNT_FIELD]) is not None:
+            evidence['dra_insured_count'] = count
+    if rca and any(
+            entry.get('status') == 'accepted' and entry.get('upo')
+            and all(entry['contribution_amounts'].get(key, 0) > 0 for key in ('pension', 'disability', 'accident'))
+            for entry in rca):
+        evidence['owner_social_reported'] = True
     if rca == [] and dra is not None and all(
-            entry[COUNT_FIELD] and (entry.get('insurance_code') or '').startswith('05') for entry in dra):
-        rca = dra
-    return {'company': _summary(dra), 'owner': _summary(rca)}
+            entry[COUNT_FIELD] == 1 and (entry.get('insurance_code') or '').startswith('05') for entry in dra):
+        owner = company
+    result = {'company': company, 'owner': owner}
+    if evidence:
+        result['holiday_evidence'] = evidence
+    return result

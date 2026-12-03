@@ -120,10 +120,12 @@ class InvoiceRefreshStateTests(DbTestCase):
         self.assertGreaterEqual(self.page.issued_table.columnWidth(2), 240)
 
     def test_extra_activities_load_once_when_tab_is_opened(self):
+        from tests.test_review_optimizations import wait_until
         self.assertIsNone(self.page.extra_activities)
         with mock.patch('app.tasks.extra_activities_ui.dao_services.list_extra_activities', return_value=[]) as listing:
             self.page.tabs.setCurrentWidget(self.page.tab_dodatkowe)
             self.assertEqual(self.page.extra_activities.month.currentText(), '2026-09')
+            self.assertTrue(wait_until(lambda: not self.page.extra_activities._reads._jobs))
             listing.assert_called_once()
             self.page.tabs.setCurrentWidget(self.page.tab_wystawione)
             self.page.tabs.setCurrentWidget(self.page.tab_dodatkowe)

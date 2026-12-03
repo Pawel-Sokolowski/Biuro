@@ -1164,7 +1164,9 @@ def payments_for_invoices(invoice_ids: list[int]) -> dict[int, list[dict[str, An
 
 
 @office_endpoint('app.db.dao_payments.list_settlements')
-def list_settlements(actor_id: int, firma_id: int | None = None, search: str = "", limit: int = 500) -> list[dict[str, Any]]:
+def list_settlements(
+    actor_id: int, firma_id: int | None = None, search: str = "", limit: int = 500, *, kontrahent_id: int | None = None,
+) -> list[dict[str, Any]]:
     """Rozliczenia faktur (od najnowszych) z danymi faktury i przelewu."""
     if not _allowed(actor_id):
         raise PermissionError("Brak uprawnień do przeglądania rozliczeń.")
@@ -1175,6 +1177,9 @@ def list_settlements(actor_id: int, firma_id: int | None = None, search: str = "
         if firma_id is not None:
             where += " AND i.firma_id = %s"
             params.append(firma_id)
+        if kontrahent_id is not None:
+            where += " AND i.kontrahent_id = %s"
+            params.append(kontrahent_id)
         name = f"COALESCE({company_label_sql('f')}, i.nabywca_pelna, '')"
         if search.strip():
             where += (f" AND (i.numer ILIKE %s OR {name} ILIKE %s"

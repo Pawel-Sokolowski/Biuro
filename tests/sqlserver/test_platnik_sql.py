@@ -7,6 +7,7 @@ import uuid
 from app.integrations.platnik.declarations import normalize, source_query
 from app.integrations.platnik.contributions import RCA_COLUMNS, summarize
 from app.integrations.platnik.form_catalog import ADDITIONAL_MONTHLY, ANNUAL, MONTHLY, requirements
+from app.integrations.platnik.information_plan import PAYER_INFORMATION
 from app.integrations.platnik.insurance import OWNER_CANDIDATES, QUERY as INSURANCE_QUERY, REQUIRED as REGISTRY_TABLES, normalize_periods
 from app.integrations.platnik.links import PAYER_CANDIDATES, source_key
 
@@ -23,7 +24,10 @@ SET_TABLES = {
     'ZESTAW': {'ID', 'ID_PLATNIK', 'DATA_WYS', 'DATA_POTW', 'ID_POTW', 'STATUSPT'},
     'ZESTAW_DOKUM': {'ID', 'ID_ZESTAW', 'ID_DOKUMENT'},
 }
-TABLES = requirements(FORMS) | REGISTRY_TABLES | SET_TABLES
+TABLES = requirements(FORMS) | REGISTRY_TABLES | SET_TABLES | {
+    'PLATNIK': {'ID', 'NAZWASKR'},
+    'PLATN_IDENT': REGISTRY_TABLES['PLATN_IDENT'] | {'ID', 'DATAOD'},
+}
 
 
 @unittest.skipUnless(DSN, 'Requires the isolated GitHub SQL Server service')
@@ -263,6 +267,17 @@ class PlatnikSqlTests(unittest.TestCase):
         entries = normalize(self.query(selected=[NIP]), ['2026-11'], [NIP])[NIP]['2026-11']
         self.assertEqual({entry['form']: entry['insurance_code'] for entry in entries},
                          {'ZUS ZUA': '051000', 'ZUS ZZA': '051000', 'ZUS ZWUA': '051000'})
+
+    def test_information_catalogue_uses_current_nip_and_finds_conflicting_symbols_without_sent_sets(self):
+        self.writer.execute("""
+            INSERT INTO dbo.PLATNIK(ID,NAZWASKR) VALUES (7,N'Active'),(8,N'Twin'),(9,N' twin ');
+            INSERT INTO dbo.PLATN_IDENT(ID,ID_PLATNIK,NIP,DATAOD) VALUES
+                (1,7,N'9999999999','2025-01-01'),(2,7,N'PL 111-222-33-44','2026-01-01'),
+                (3,8,N'3332221144','2026-01-01'),(4,9,N'5556667799','2026-01-01');
+        """)
+        rows = self.reader.cursor().execute(PAYER_INFORMATION,
+            '<p><n>9999999999</n><n>1112223344</n><n>3332221144</n></p>').fetchall()
+        self.assertEqual([tuple(row) for row in rows], [(NIP, 'Active', 1), ('3332221144', 'Twin', 2)])
 
     def test_orphan_cross_payer_and_wrong_parent_document_links_are_rejected(self):
         self.document(1)

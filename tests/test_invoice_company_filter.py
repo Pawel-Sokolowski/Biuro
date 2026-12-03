@@ -1,4 +1,9 @@
 """The invoice buyer filter scopes all four tabs."""
+from pathlib import Path
+from unittest.mock import patch
+
+from PyQt6.QtCore import QSettings
+
 from app.db.dao_conn import get_conn
 from app.db.dao_invoices import create_manual_invoice, create_or_update_invoice, mark_exported
 from app.db.dao_kontrahenci import save_kontrahent
@@ -34,7 +39,9 @@ class InvoiceCompanyFilterTests(DbTestCase):
             if buyer > 0:
                 add_company_extra_service(buyer, period, service, 1, 10, True)
 
-        page = FakturyPage(1)
+        settings = QSettings(str(Path(self._tmp) / 'invoice-filter.ini'), QSettings.Format.IniFormat)
+        with patch('app.invoices.faktury_ui.QSettings', return_value=settings):
+            page = FakturyPage(1)
         self.addCleanup(page.close)
         page.month_button.setCurrentText(period)
         page.firma_combo.setCurrentIndex(page.firma_combo.findData(first))

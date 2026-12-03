@@ -190,3 +190,27 @@ class HolidayMailingDataTests(DbTestCase):
             result = send_bulk_batch(plan,plan.recipients)
         self.assertTrue(result['blocked'])
         smtp.assert_not_called()
+
+
+class HolidayIncomeDialogTests(DbTestCase):
+    def test_finance_user_reads_the_two_years_and_prefills_the_unsaved_income_answer(self):
+        from app.email.holiday_conditions_dialog import HolidayConditionsDialog
+        from tests.test_enova_holiday_revenue import pit
+        from tests.test_review_optimizations import wait_until
+
+        company_id = self.make_company('Podatnik', nip=NIP, forma_dzialalnosci='JDG')
+        rows = [pit('PIT-36', 31, 2024, {87: 170000}), pit('PIT-36L', 21, 2025, {28: 180000})]
+        with patch('app.integrations.enova.connection_settings.load_connection',
+                   return_value={'sources': [{'nip': NIP, 'database': 'office_enova'}]}), \
+                patch('app.integrations.enova.holiday_revenue.fetch_counts', return_value=rows) as fetched:
+            dialog = HolidayConditionsDialog(1, company_id, '2027-01')
+            self.addCleanup(dialog.close)
+            self.assertTrue(wait_until(dialog.income_button.isEnabled))
+            self.assertIsNone(dialog.answers['income'].currentData())
+            dialog.income_button.click()
+            self.assertTrue(wait_until(lambda: dialog.answers['income'].currentData() is True))
+        self.assertEqual(fetched.call_args.args[2], ['2024-01', '2025-12'])
+        self.assertIn('PIT-36 170 000,00 zł', dialog.income_note.text())
+        self.assertIn('PIT-36L 180 000,00 zł', dialog.income_note.text())
+        self.assertIn('8 453 400,00 zł', dialog.income_note.text())
+        self.assertIsNone(rules.read_conditions(1, company_id, '2027-01')['people'][0]['values'].get('income'))

@@ -9,10 +9,20 @@ także ze zwykłej listy firm, żeby poprawić wcześniej zapisane odpowiedzi.
 
 Program korzysta z zaimportowanych wpisów RWS i kodu z zestawienia Wakacje ZUS.
 Kod z poprzedniego roku może zostać podpowiedziany w formularzu; trzeba sprawdzić
-jego aktualność. Brak RWS nie dowodzi niewykorzystania ulgi. Płatnik nie potwierdza
-samodzielnie przychodów, współpracy z byłym pracodawcą ani dostępnej pomocy de minimis:
-te fakty wymagają weryfikacji biura. Nieznane odpowiedzi nie kwalifikują osoby do
-grupy z potwierdzonymi warunkami.
+jego aktualność. Współpracę z byłym pracodawcą i dostępny limit pomocy de minimis
+potwierdza biuro. Nieznane odpowiedzi kierują osobę do weryfikacji.
+
+W formularzu **Warunki wakacji ZUS** przycisk **Pobierz przychody z Enovy**
+odczytuje zeznania PIT-28, PIT-36 i PIT-36L za dwa lata właściwe dla roku wniosku.
+Odczyt kwot jest dostępny dla użytkownika z uprawnieniem do danych finansowych.
+Zeznanie jest dopasowywane do indywidualnego NIP-u podatnika lub małżonka.
+Biuro pokazuje przychód z działalności z rozpoznanych pól i limit przeliczony
+według kursu NBP z ostatniego dnia roboczego przed rokiem wniosku.
+Jeśli dane wystarczają do oceny, Biuro proponuje odpowiedź w pustym polu
+warunku przychodów. Sprawdź, czy zeznania obejmują całą działalność podatnika,
+i zapisz zweryfikowaną odpowiedź. Brak deklaracji, niejednoznaczne korekty
+lub przychody z dodatkowych załączników mogą wymagać ręcznego uzupełnienia.
+Pliki XML pozostają w Enovie. Formularz zapisuje zweryfikowany warunek.
 
 ## Stosowane zasady
 
@@ -57,6 +67,8 @@ Miesiące w zestawieniu Wakacje ZUS są wyświetlane nazwami; import zachowuje n
 
 - [ZUS — zasady wakacji składkowych](https://www.zus.pl/-/zwolnienie-z-op%C5%82acania-sk%C5%82adek-zus-wakacje-sk%C5%82adkowe)
 - [ZUS — pytania i odpowiedzi](https://www.zus.pl/baza-wiedzy/biezace-wyjasnienia-komorek-merytorycznych/wakacje-skladkowe-pytania-i-odpowiedzi)
+- [Ustawa o systemie ubezpieczeń społecznych, art. 17a](https://isap.sejm.gov.pl/isap.nsf/download.xsp/WDU20260001474/O/D20261474.pdf#page=20)
+- [NBP — archiwum kursów średnich](https://nbp.pl/statystyka-i-sprawozdawczosc/kursy/archiwum-tabela-a-csv-xls/)
 - [Oficjalny wykaz kodów ubezpieczenia, Dz.U. 2026 poz. 518](https://eli.gov.pl/api/acts/DU/2026/518/text/I/D20260518.pdf)
 
 Stan zasad sprawdzony 16 listopada 2026. Zmiany prawa wymagają aktualizacji reguł.

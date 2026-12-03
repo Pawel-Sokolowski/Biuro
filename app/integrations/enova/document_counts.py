@@ -3,10 +3,13 @@ from __future__ import annotations
 from app.remote.boundary import endpoint as office_endpoint
 
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
+import logging
 from app.db.checking_storage import read_snapshot, save_snapshot
 import os
 from pathlib import Path
@@ -21,6 +24,85 @@ from app.integrations.enova.document_types import WEIGHTED_SYMBOLS, legacy_group
 from app.integrations.enova.query_defaults import ADAPTER_REVISION, DOCUMENTS_QUERY, bundled_directory
 from app.utils.months import month_bounds, previous_month
 from app.utils.nip import normalize_nip as normalize_nip
+
+
+_active_reads = ContextVar('enova_source_reads', default=None)
+_bundled_queries = {DOCUMENTS_QUERY, 'kpir.sql', 'kh.sql', 'ryczalt.sql', 'checking.sql',
+                    'jpk.sql', 'declarations.sql', 'payroll.sql', 'hr_events.sql'}
+logger = logging.getLogger(__name__)
+
+
+class _SourceReads:
+    def __init__(self, share_results):
+        self.results = {} if share_results else None
+        self.connection = None
+        self.identity = None
+
+    def connect(self, driver, dsn, nip):
+        identity = (dsn, normalize_nip(nip))
+        if self.identity == identity:
+            return self.connection, False
+        self.close()
+        self.connection = driver.connect(dsn, timeout=15, attrs_before={101: 1}, autocommit=True)
+        self.identity = identity
+        return self.connection, True
+
+    def close(self):
+        connection, self.connection = self.connection, None
+        self.identity = None
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception as exc:
+                logger.debug('enova_source_close_failed error_type=%s', type(exc).__name__)
+
+
+@contextmanager
+def source_reads(*, share_results=False):
+    """Keep one lazy, read-only connection open in this import operation."""
+    current = _active_reads.get()
+    if current is not None:
+        yield
+        return
+    current = _SourceReads(share_results)
+    token = _active_reads.set(current)
+    try:
+        yield
+    finally:
+        current.close()
+        _active_reads.reset(token)
+
+
+def _query_path(config, source):
+    path = Path(source['count_query'])
+    return path if path.is_absolute() else config['_directory'] / path
+
+
+def _is_bundled(path):
+    return path.name in _bundled_queries and path.resolve().parent == bundled_directory().resolve()
+
+
+def validate_source_read(config, source, months, fetch, validate, *, result_kind):
+    """Reuse successful counts and JPK reads only for matching built-in requests."""
+    scope = _active_reads.get()
+    if scope is None or scope.results is None:
+        return validate(fetch())
+    try:
+        path = _query_path(config, source)
+    except KeyError:
+        return validate(fetch())
+    if path.name != {'counts': DOCUMENTS_QUERY, 'jpk': 'jpk.sql'}.get(result_kind) or not _is_bundled(path):
+        return validate(fetch())
+    key = (config.get('server'), config.get('driver'), config.get('trust_server_certificate'),
+           config.get('username'), config.get('password_enc'), source['database'], normalize_nip(source['nip']),
+           ADAPTER_REVISION, result_kind, path.resolve(), tuple(months),
+           (source['accounting_type'], source.get('vat_czynny')) if result_kind == 'counts' else None)
+    if key in scope.results:
+        return validate(scope.results[key])
+    rows = fetch()
+    result = validate(rows)
+    scope.results[key] = rows
+    return result
 
 
 @dataclass(frozen=True)
@@ -287,24 +369,27 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
         user, password = credentials(config)
     else:
         user, password = sql_credentials()
-    query_path = Path(source['count_query'])
-    if not query_path.is_absolute():
-        query_path = config['_directory'] / query_path
+    query_path = _query_path(config, source)
     query = query_path.read_text(encoding='utf-8-sig')
     if not query.strip():
         raise ValueError('Plik zapytania jest pusty.')
     connection_string = sql_connection_string(config, source['database'], user, password)
     from time import perf_counter
     started = perf_counter()
-    connection = pyodbc.connect(connection_string, timeout=15, attrs_before={101: 1})
+    bundled = _is_bundled(query_path)
+    shared = _active_reads.get() if bundled else None
+    if shared is None:
+        connection = pyodbc.connect(connection_string, timeout=15, attrs_before={101: 1})
+        fresh = True
+    else:
+        connection, fresh = shared.connect(pyodbc, connection_string, source['nip'])
     connected = perf_counter()
+    cursor = None
     try:
         cursor = connection.cursor()
         from app.integrations.enova.discovery import query_timeout
         connection.timeout = query_timeout(config)
-        bundled = query_path.resolve().parent == bundled_directory().resolve() and query_path.name in (
-            DOCUMENTS_QUERY, 'kpir.sql','kh.sql','ryczalt.sql','checking.sql','jpk.sql','declarations.sql','payroll.sql','hr_events.sql')
-        if bundled:
+        if bundled and fresh:
             _bind_company_identity(cursor,source)
         if bundled and query_path.name == DOCUMENTS_QUERY:
             cursor.execute("EXEC sys.sp_set_session_context @key=N'biuro_accounting_type', @value=?", source['accounting_type'])
@@ -340,21 +425,31 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
             try:
                 names = _document_type_names(cursor)
             except pyodbc.Error:
-                import logging
-                logging.getLogger(__name__).warning('enova_document_type_names_unavailable')
+                logger.warning('enova_document_type_names_unavailable')
+                if shared is not None:
+                    shared.close()
                 names = {}
             if names:
                 for row in data:
                     row['type_names'] = names
         return data
+    except Exception:
+        if shared is not None:
+            shared.close()
+        raise
     finally:
-        import logging
         duration = perf_counter() - connected
-        logging.getLogger(__name__).log(
+        logger.log(
             logging.INFO if duration + connected - started >= .25 else logging.DEBUG,
             'enova_source_read kind=%s connect_s=%.3f query_s=%.3f',
             result_kind, connected - started, duration)
-        connection.close()
+        if shared is None:
+            connection.close()
+        elif cursor is not None and shared.connection is connection:
+            try:
+                cursor.close()
+            except pyodbc.Error:
+                shared.close()
 
 
 def find_company(conn, nip):
@@ -506,7 +601,7 @@ def run_import(config, *, apply=False, today=None, fetch=None, months=None, stop
     monthly_months = [month for month in months if month >= first_month]
     rules = load_rules()
     results = []
-    with get_conn() as conn:
+    with source_reads(), get_conn() as conn:
         if apply and not conn.execute('SELECT pg_try_advisory_xact_lock(748209)').fetchone()[0]:
             raise ValueError('Inny import Enova jest już uruchomiony.')
         for source in config['sources']:
@@ -547,7 +642,9 @@ def run_import(config, *, apply=False, today=None, fetch=None, months=None, stop
                             "AND miesiac=ANY(%s) AND etap='Wysłane wyniki' ORDER BY miesiac",
                             (company['id'],batch)).fetchall()]
                         for ready_batch in month_batches(ready_months):
-                            rows = validate_rows(fetch(config, source, ready_batch), source, ready_batch, divisor)
+                            rows = validate_source_read(
+                                config, source, ready_batch, lambda: fetch(config, source, ready_batch),
+                                lambda rows: validate_rows(rows, source, ready_batch, divisor), result_kind='counts')
                             counts.extend(billing_count(count, source['accounting_type'], divisor, *selections[count.month])
                                           for count in rows)
                     changes = []

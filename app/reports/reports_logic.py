@@ -1,6 +1,7 @@
 from app.remote.boundary import endpoint as office_endpoint
 # app/reports/reports_logic.py
 import psycopg
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Dict, Any
 from app.services.calculator import oblicz_miesieczny_koszt
@@ -79,6 +80,18 @@ def build_daily_report(employee_ids: List[int], start: str, end: str,
     employee_ids = [int(e) for e in employee_ids if see_all or int(e) == pracownik_id]
     if not employee_ids:
         return []
+    period_range = ""
+    params = (employee_ids, start, end)
+    try:
+        last_day = date.fromisoformat(end)
+        if last_day.isoformat() == end:
+            next_day = (last_day + timedelta(days=1)).isoformat()
+            # Use the employee/start index while preserving the original TEXT prefix filter.
+            period_range = "AND c.rozpoczecie >= %s AND c.rozpoczecie < %s"
+            params += (start, next_day)
+    except (TypeError, ValueError, OverflowError):
+        # A legacy non-ISO bound or the largest supported date has no ISO successor.
+        pass
     conn = get_conn()
     try:
         rows = conn.execute(
@@ -94,9 +107,10 @@ def build_daily_report(employee_ids: List[int], start: str, end: str,
             LEFT JOIN uslugi_dodatkowe u ON u.id = c.usluga_id
             WHERE c.pracownik_id = ANY(%s)
               AND substr(c.rozpoczecie, 1, 10) >= %s AND substr(c.rozpoczecie, 1, 10) <= %s
+              {period_range}
             ORDER BY dzien, pracownik, firma, c.rozpoczecie
             """,
-            (employee_ids, start, end),
+            params,
         ).fetchall()
         company_ids = sorted({row['firma_id'] for row in rows if row['firma_id'] is not None})
         months = sorted({row['miesiac'] for row in rows if row['firma_id'] is not None})

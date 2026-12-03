@@ -57,6 +57,74 @@ def get_messages(konwersacja_id: int, limit: int = 100, offset: int = 0, *, acto
     return [{k: row[k] for k in row.keys()} for row in reversed(rows)]
 
 
+@office_endpoint('app.chat.chat_model.read_chat_page')
+def read_chat_page(konwersacja_id, *, actor_id, before=None, after_id=None, limit=100):
+    """Read one page and its attachment metadata from the same authorized snapshot."""
+    if type(limit) is not int or not 1 <= limit <= 100:
+        raise ValueError('Nieprawidłowy rozmiar strony rozmowy.')
+    if before is not None and after_id is not None:
+        raise ValueError('Wybierz jeden kierunek odczytu rozmowy.')
+    predicate = ''
+    order = 'wc.data_wysylki DESC, wc.id DESC'
+    params = [after_id, konwersacja_id, actor_id, konwersacja_id, konwersacja_id]
+    if after_id is not None:
+        predicate = 'AND wc.id > %s'
+        order = 'wc.id'
+        params.append(after_id)
+    elif before is not None:
+        timestamp, message_id = before
+        if timestamp is None:
+            predicate = 'AND (wc.data_wysylki IS NOT NULL OR wc.id < %s)'
+            params.append(message_id)
+        else:
+            predicate = 'AND (wc.data_wysylki, wc.id) < (%s, %s)'
+            params.extend(before)
+    params.append(limit + 1)
+
+    with _get_conn() as conn:
+        rows = conn.execute(f"""
+            WITH access AS (
+                SELECT k.typ, k.pracownik_creator_id,
+                       %s::integer AS checkpoint
+                FROM konwersacje k
+                JOIN uczestnicy_chat u ON u.konwersacja_id=k.id
+                JOIN pracownicy actor ON actor.id=u.pracownik_id AND COALESCE(actor.aktywny,1)=1
+                WHERE k.id=%s AND u.pracownik_id=%s
+            )
+            SELECT access.typ, access.pracownik_creator_id,
+                   (access.checkpoint IS NOT NULL AND access.checkpoint > 0 AND NOT EXISTS (
+                       SELECT 1 FROM wiadomosci_chat saved
+                       WHERE saved.id=access.checkpoint AND saved.konwersacja_id=%s)) AS reset_history,
+                   wc.id, wc.konwersacja_id, wc.pracownik_id, wc.tresc, wc.data_wysylki,
+                   p.imie, p.nazwisko, files.attachments
+            FROM access
+            LEFT JOIN LATERAL (
+                SELECT wc.id, wc.konwersacja_id, wc.pracownik_id, wc.tresc, wc.data_wysylki
+                FROM wiadomosci_chat wc WHERE wc.konwersacja_id=%s {predicate}
+                ORDER BY {order} LIMIT %s
+            ) wc ON TRUE
+            LEFT JOIN pracownicy p ON p.id=wc.pracownik_id
+            LEFT JOIN LATERAL (
+                SELECT jsonb_agg(jsonb_build_object('id', a.id, 'wiadomosc_id', a.wiadomosc_id,
+                    'nazwa', a.nazwa, 'rozmiar', a.rozmiar) ORDER BY a.id) AS attachments
+                FROM zalaczniki_chat a WHERE a.wiadomosc_id=wc.id
+            ) files ON TRUE
+            ORDER BY {order}
+        """, params).fetchall()
+    if not rows:
+        return {'authorized': False}
+    from app.security.authorization import is_administrator
+
+    can_manage = (before is None and after_id is None and rows[0]['typ'] != 'prywatna'
+                  and (rows[0]['pracownik_creator_id'] == actor_id or is_administrator(actor_id)))
+    fields = ('id', 'konwersacja_id', 'pracownik_id', 'tresc', 'data_wysylki', 'imie', 'nazwisko')
+    page = [row for row in rows[:limit] if row['id'] is not None]
+    return {'authorized': True, 'can_manage': can_manage, 'reset': rows[0]['reset_history'],
+            'more': len(rows) > limit,
+            'messages': [{key: row[key] for key in fields} for row in (reversed(page) if after_id is None else page)],
+            'attachments': {row['id']: row['attachments'] for row in page if row['attachments']}}
+
+
 def _lock_authorized_conversation(conn, conversation_id: int, actor_id: int) -> None:
     # IDs must be allocated only after this lock: unread watermarks rely on
     # increasing IDs being committed in the same order within a conversation.

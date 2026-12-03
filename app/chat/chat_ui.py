@@ -21,6 +21,7 @@ from app.chat.chat_model import (
     get_direct_conversations, get_latest_message_ids, get_unread_counts,
     mark_conversation_read, delete_conversation,
     add_message_with_attachments, get_attachments, get_attachment_data, MAX_ATTACHMENT_BYTES,
+    read_chat_page,
 )
 
 import psycopg
@@ -63,6 +64,17 @@ def _format_date_header(dt_str: str) -> str:
     return dt.toString("yyyy-MM-dd")
 
 
+def _can_read_chat_page():
+    from app.remote.state import client
+    connection = client()
+    return connection is None or 'chat_page_snapshot' in connection.server_features
+
+
+def _message_order(message):
+    timestamp = message.get('data_wysylki')
+    return timestamp is None, timestamp or '', message['id']
+
+
 class ChatPage(QWidget):
     unread_changed = pyqtSignal(int)
 
@@ -74,12 +86,15 @@ class ChatPage(QWidget):
         self.page_size = 100
         self.has_more_history = True
         self.loading_history = False
+        self._chat_generation = 0
+        self._rendered_messages = None
         self.current_pracownik_id = pracownik_id  # alias used in rendering
         self._seen_ids = {}
         self._unread = {}
         self._pending_files = []
         self._build_ui()
         self._conversation_reads = TaskRunner(self)
+        self._message_reads = TaskRunner(self)
         from app.remote.state import client
         self.refresh_async() if client() is not None else self.refresh_chat_conversations()
         self._poll_timer = QTimer(self)
@@ -108,30 +123,51 @@ class ChatPage(QWidget):
         conversation = self.current_konwersacja
         visible = self.isVisible() and not self.window().isMinimized()
         limit = self.offset + self.page_size
-        displayed = max((m["id"] for m in (getattr(self, "_rendered_messages", None) or [])), default=0) if getattr(self, "_rendered_conversation", None) == conversation else 0
+        current_messages = getattr(self, '_rendered_messages', None)
+        rendered = (current_messages is not None and getattr(self, '_rendered_conversation', None) == conversation)
+        displayed = max((m['id'] for m in current_messages), default=0) if rendered else 0
+        paged = _can_read_chat_page()
+        generation = getattr(self, '_chat_generation', 0)
         self._poll_busy = True
 
         def read():
             latest = get_latest_message_ids(ids, actor_id=actor)
             counts = get_unread_counts(actor)
-            newest = latest.get(conversation, {}).get('id')
-            changed = newest and newest > displayed
+            newest = latest.get(conversation, {}).get('id', 0)
+            if paged and conversation and visible and rendered and newest != displayed:
+                try:
+                    page = read_chat_page(conversation, actor_id=actor, after_id=displayed, limit=self.page_size)
+                except PermissionError:
+                    return latest, counts, None, {}, False
+                if page['authorized']:
+                    return latest, counts, page, {}, True
+                return latest, counts, None, {}, False
             authorized = not conversation or is_participant(conversation, actor)
-            messages = get_messages(conversation, limit=limit, offset=0, actor_id=actor) if conversation and authorized and visible and changed else None
+            messages = (get_messages(conversation, limit=limit, offset=0, actor_id=actor)
+                        if not paged and conversation and authorized and visible and newest > displayed else None)
             attachments = get_attachments([message['id'] for message in messages], actor_id=actor) if messages else {}
             return latest, counts, messages, attachments, authorized
 
         def loaded(result):
             self._poll_busy = False
             latest, counts, messages, attachments, authorized = result
-            if conversation != self.current_konwersacja or limit != self.offset + self.page_size:
+            if conversation != self.current_konwersacja or generation != getattr(self, '_chat_generation', 0):
+                return
+            if not paged and limit != self.offset + self.page_size:
                 return
             if conversation and not authorized:
                 self._clear_revoked_conversation(conversation)
                 return
             if messages is not None and self.isVisible() and not self.window().isMinimized():
                 bar = self.scroll_area.verticalScrollBar()
-                self._render_grouped_messages(messages, scroll_to_bottom=bar.value() >= bar.maximum() - 40, attachments=attachments)
+                at_bottom = bar.value() >= bar.maximum() - 40
+                if paged and messages['reset']:
+                    self.load_messages(scroll_to_bottom=at_bottom)
+                    return
+                if paged:
+                    self._merge_chat_page(messages, scroll_to_bottom=at_bottom)
+                else:
+                    self._render_grouped_messages(messages, scroll_to_bottom=at_bottom, attachments=attachments)
             self._seen_ids.update({key: value['id'] for key, value in latest.items()})
             if counts != self._unread:
                 grew = sum(counts.values()) > sum(self._unread.values())
@@ -147,32 +183,6 @@ class ChatPage(QWidget):
             self.setToolTip('Nie udało się odświeżyć czatu: ' + str(exc))
 
         self._reads.submit(read, loaded, failed)
-
-    def _poll_new_messages(self):
-        try:
-            ids = [self.chat_conversations.item(i).data(Qt.ItemDataRole.UserRole)
-                   for i in range(self.chat_conversations.count())]
-            latest = get_latest_message_ids([i for i in ids if i is not None], actor_id=self.pracownik_id)
-            for kid, info in latest.items():
-                prev = self._seen_ids.get(kid)
-                self._seen_ids[kid] = info["id"]
-                if prev is None or info["id"] <= prev:
-                    continue
-                if kid == self.current_konwersacja and self.isVisible() and not self.window().isMinimized():
-                    bar = self.scroll_area.verticalScrollBar()
-                    at_bottom = bar.value() >= bar.maximum() - 40
-                    self.load_messages(scroll_to_bottom=at_bottom)
-            if self.current_konwersacja and self.isVisible() and not self.window().isMinimized():
-                self._mark_read(self.current_konwersacja)
-            counts = get_unread_counts(self.pracownik_id)
-        except Exception:
-            return
-        grew = sum(counts.values()) > sum(self._unread.values())
-        if counts != self._unread:
-            self._unread = counts
-            self._refresh_unread_marks()
-            if grew:
-                QApplication.beep()
 
     def open_message_notification(self, target):
         kid = target.get('conversation_id')
@@ -375,54 +385,109 @@ class ChatPage(QWidget):
         if not item:
             return
         self.current_konwersacja = item.data(Qt.ItemDataRole.UserRole)
-        self.btn_delete.setEnabled(self.current_konwersacja is not None)
-        self.btn_manage.setEnabled(can_manage_conversation(self.current_konwersacja, self.pracownik_id))
+        self.btn_delete.setEnabled(False)
+        self.btn_manage.setEnabled(False)
         self.offset = 0
         self.has_more_history = True
+        self.loading_history = False
+        self._clear_messages()
         self.load_messages()
 
     # ============================================================
     # MESSAGES LOADING & RENDERING (grouped by sender + date)
     # ============================================================
-    def load_messages(self, scroll_to_bottom: bool = True):
-        if not self.current_konwersacja:
-            return
-
-        if not is_participant(self.current_konwersacja, self.pracownik_id):
-            self._clear_revoked_conversation(self.current_konwersacja)
-            return
-        messages = get_messages(
-            self.current_konwersacja,
-            limit=self.offset + self.page_size,
-            offset=0,
-            actor_id=self.pracownik_id,
-        )
-        self.has_more_history = len(messages) >= self.offset + self.page_size
-        # messages are returned oldest-first by dao; render grouped
-        self._render_grouped_messages(messages, scroll_to_bottom=scroll_to_bottom)
-        self._mark_read(self.current_konwersacja)
+    def load_messages(self, scroll_to_bottom: bool = True, *, after_send=False):
+        self._request_messages(scroll_to_bottom, after_send=after_send)
 
     def load_more_history(self):
-        if self.loading_history or not self.has_more_history:
+        if self.loading_history or not self.has_more_history or not self._rendered_messages:
             return
+        self._request_messages(False, older=True)
+
+    def _request_messages(self, scroll_to_bottom, *, older=False, after_send=False):
+        conversation = self.current_konwersacja
+        if conversation is None:
+            return
+        actor_id, page_size = self.pracownik_id, self.page_size
+        paged = _can_read_chat_page()
+        cached = self._rendered_messages or []
+        before = (cached[0].get('data_wysylki'), cached[0]['id']) if older and paged else None
+        after = max((message['id'] for message in cached), default=0) if after_send and paged and cached else None
+        limit = self.offset + page_size * (2 if older else 1)
+        self._chat_generation += 1
+        generation = self._chat_generation
         self.loading_history = True
-        old_value = self.scroll_area.verticalScrollBar().value()
-        old_maximum = self.scroll_area.verticalScrollBar().maximum()
-        self.offset += self.page_size
-        self.load_messages(scroll_to_bottom=False)
-        new_maximum = self.scroll_area.verticalScrollBar().maximum()
-        self.scroll_area.verticalScrollBar().setValue(
-            old_value + new_maximum - old_maximum
-        )
-        self.loading_history = False
+
+        def read():
+            if paged:
+                return read_chat_page(conversation, actor_id=actor_id, before=before, after_id=after, limit=page_size)
+            if not is_participant(conversation, actor_id):
+                return {'authorized': False}
+            messages = get_messages(conversation, limit=limit, actor_id=actor_id)
+            return {'authorized': True, 'can_manage': not older and can_manage_conversation(conversation, actor_id),
+                    'more': len(messages) >= limit, 'messages': messages,
+                    'attachments': get_attachments([message['id'] for message in messages], actor_id=actor_id)}
+
+        def current():
+            return generation == self._chat_generation and conversation == self.current_konwersacja
+
+        def loaded(page):
+            if not current():
+                return
+            self.loading_history = False
+            if not page['authorized']:
+                self._clear_revoked_conversation(conversation)
+                return
+            if page.get('reset'):
+                self.load_messages(scroll_to_bottom)
+                return
+            bar = self.scroll_area.verticalScrollBar()
+            old_value, old_maximum = bar.value(), bar.maximum()
+            if before is not None or after is not None:
+                self._merge_chat_page(page, scroll_to_bottom=scroll_to_bottom)
+            else:
+                self._render_grouped_messages(page['messages'], scroll_to_bottom, page['attachments'])
+            if after is None:
+                self.has_more_history = page['more']
+            if older:
+                self.offset += page_size
+                with QSignalBlocker(bar):
+                    bar.setValue(old_value + bar.maximum() - old_maximum)
+            elif after is None:
+                if paged:
+                    self.offset = 0
+                self.btn_delete.setEnabled(True)
+                self.btn_manage.setEnabled(page['can_manage'])
+            self._mark_read(conversation)
+
+        def failed(exc):
+            if current():
+                self.loading_history = False
+                if isinstance(exc, PermissionError):
+                    self._clear_revoked_conversation(conversation)
+                else:
+                    self.setToolTip(f'Nie udało się odczytać rozmowy: {exc}')
+
+        self._message_reads.submit(read, loaded, failed)
+
+    def _merge_chat_page(self, page, *, scroll_to_bottom):
+        cached = self._rendered_messages or []
+        known_ids = {message['id'] for message in cached}
+        new = [message for message in page['messages'] if message['id'] not in known_ids]
+        messages = sorted([*cached, *new], key=_message_order)
+        attachments = {**getattr(self, '_rendered_attachments', {}), **page['attachments']}
+        self._render_grouped_messages(messages, scroll_to_bottom, attachments)
 
     def _on_scroll_changed(self, value: int):
         if value <= 20:
             self.load_more_history()
 
     def _clear_revoked_conversation(self, conversation):
+        self._chat_generation += 1
+        self._message_reads.invalidate()
         self.current_konwersacja = None
         self.offset = 0
+        self.loading_history = False
         self._rendered_conversation = None
         self._clear_messages()
         self.btn_manage.setEnabled(False)
@@ -439,11 +504,13 @@ class ChatPage(QWidget):
 
     def _clear_messages(self):
         self._rendered_messages = None
-        while self.messages_layout.count():
-            item = self.messages_layout.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
+        with QSignalBlocker(self.scroll_area.verticalScrollBar()):
+            while self.messages_layout.count():
+                item = self.messages_layout.takeAt(0)
+                w = item.widget()
+                if w:
+                    w.hide()
+                    w.deleteLater()
 
     def _render_grouped_messages(self, messages, scroll_to_bottom: bool = True, attachments=None):
         """
@@ -463,20 +530,33 @@ class ChatPage(QWidget):
                                     for msg in previous or [])
         append = (same_chat and previous is not None and messages[:len(previous)] == previous
                   and unchanged_attachments)
+        prepend = (same_chat and bool(previous) and len(messages) > len(previous)
+                   and messages[-len(previous):] == previous and unchanged_attachments)
         if append and len(messages) == len(previous) and attachments == old_attachments:
             if scroll_to_bottom:
                 self._scroll_to_bottom()
             return
         scroll = self.scroll_area.verticalScrollBar().value()
         blocker = QSignalBlocker(self.scroll_area.verticalScrollBar())
+        insert_pos = 0
+
+        def place(widget):
+            nonlocal insert_pos
+            if prepend:
+                self.messages_layout.insertWidget(insert_pos, widget)
+                insert_pos += 1
+            else:
+                self.messages_layout.addWidget(widget)
+
         if append:
             self.messages_layout.takeAt(self.messages_layout.count() - 1)  # trailing stretch
             last_date, last_sender_id, group_layout = self._message_group_state
             pending_messages = messages[len(previous):]
         else:
-            self._clear_messages()
+            if not prepend:
+                self._clear_messages()
             last_date, last_sender_id, group_layout = None, None, None
-            pending_messages = messages
+            pending_messages = messages[:-len(previous)] if prepend else messages
 
         for msg in pending_messages:
             sender_id = msg.get("pracownik_id")
@@ -489,7 +569,7 @@ class ChatPage(QWidget):
                 date_label = QLabel(date_header)
                 date_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 date_label.setStyleSheet("color: palette(text); font-weight: bold; margin: 8px 0;")
-                self.messages_layout.addWidget(date_label)
+                place(date_label)
                 last_date = date_header
                 # reset sender grouping on date change
                 last_sender_id = None
@@ -521,7 +601,7 @@ class ChatPage(QWidget):
                 header.setStyleSheet("font-weight: 600; color: palette(text); margin-bottom: 4px;")
                 group_vlayout.addWidget(header)
 
-                self.messages_layout.addWidget(group_frame)
+                place(group_frame)
                 group_layout = group_vlayout
 
                 last_sender_id = sender_id
@@ -567,18 +647,42 @@ class ChatPage(QWidget):
                     att_wrapper.addStretch()
                 group_layout.addLayout(att_wrapper)
 
-        # stretch at the end to push content up if few messages
-        self.messages_layout.addStretch()
+        if prepend:
+            self._merge_leading_group(insert_pos, previous[0], last_date, last_sender_id, group_layout)
+        else:
+            self.messages_layout.addStretch()  # push sparse content to the top
+            self._message_group_state = last_date, last_sender_id, group_layout
         self._rendered_conversation = self.current_konwersacja
         self._rendered_messages = deepcopy(messages)
         self._rendered_attachments = deepcopy(attachments)
-        self._message_group_state = last_date, last_sender_id, group_layout
         self.messages_container.adjustSize()
         if scroll_to_bottom:
             self._scroll_to_bottom()
         else:
             self.scroll_area.verticalScrollBar().setValue(scroll)
         blocker.unblock()
+
+    def _merge_leading_group(self, position, previous_first, last_date, last_sender, group):
+        if _format_date_header(previous_first.get('data_wysylki') or '') != last_date:
+            return
+        duplicate_date = self.messages_layout.takeAt(position).widget()
+        duplicate_date.hide()
+        duplicate_date.deleteLater()
+        if previous_first['pracownik_id'] != last_sender:
+            return
+        old_frame = self.messages_layout.takeAt(position).widget()
+        old_group = old_frame.layout()
+        old_header = old_group.takeAt(0).widget()
+        old_header.hide()
+        old_header.deleteLater()
+        while old_group.count():
+            message_layout = old_group.takeAt(0).layout()
+            message_layout.setParent(None)
+            group.addLayout(message_layout)
+        old_frame.hide()
+        old_frame.deleteLater()
+        if self._message_group_state[2] is old_group:
+            self._message_group_state = last_date, last_sender, group
 
     def _scroll_to_bottom(self):
         # layout is recalculated lazily, so scroll now and again after it settles
@@ -626,7 +730,7 @@ class ChatPage(QWidget):
         self.chat_input.clear()
         self._set_pending_files([])
         # reload messages (keeps grouping)
-        self.load_messages()
+        self.load_messages(after_send=True)
 
     def attach_files(self):
         if self._pending_files:

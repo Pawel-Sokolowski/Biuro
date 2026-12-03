@@ -1,9 +1,10 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 from app.db.dao_conn import get_conn
 from app.db.dao_invoices import (
-    add_invoice_item_for_service, delete_draft_invoice, get_invoice_by_id,
+    add_invoice_item_for_service, delete_draft_invoice, get_invoice_by_id, get_invoice_for_company_month,
     get_invoice_positions, mark_exported, update_invoice_draft, validate_invoice_extra_services_ready,
 )
 from app.db.dao_services import add_company_extra_service
@@ -64,13 +65,38 @@ class SupplementaryInvoiceTests(DbTestCase):
     def test_month_generation_only_creates_invoice_for_selected_company(self):
         self.make_company("Drugi klient", fakturowac=1, stala_kwota_ksiegowosc=100)
 
-        result = self.logic.generate_and_save_invoices_for_month(self.MONTH, firma_id=self.company)
+        with patch("app.invoices.faktury_logic.get_invoice_for_company_month",
+                   wraps=get_invoice_for_company_month) as existing, \
+             patch("app.invoices.faktury_logic.get_month_contracts") as contracts, \
+             patch("app.db.dao_companies.count_zdrowotna_units") as partners:
+            result = self.logic.generate_and_save_invoices_for_month(self.MONTH, firma_id=self.company)
 
         self.assertFalse(result["errors"])
         self.assertEqual(result["created"], 1)
+        existing.assert_called_once_with(self.company, self.MONTH)
+        contracts.assert_not_called()
+        partners.assert_not_called()
         with get_conn() as conn:
             rows = conn.execute("SELECT firma_id FROM faktury WHERE miesiac = %s", (self.MONTH,)).fetchall()
         self.assertEqual([row[0] for row in rows], [self.company])
+
+    def test_month_generation_preserves_draft_changed_after_initial_lookup(self):
+        invoice_id = self.generate()["id"]
+        original_positions = self.logic.generate_invoice_positions
+
+        def edit_during_generation(firma_id, miesiac):
+            positions = get_invoice_positions(invoice_id)
+            positions.append({"nazwa": "Ręczna pozycja", "ilosc": 1, "cena_netto": 25})
+            update_invoice_draft(invoice_id, positions)
+            return original_positions(firma_id, miesiac)
+
+        with patch.object(self.logic, "generate_invoice_positions", side_effect=edit_during_generation), \
+             self.assertLogs("app.invoices.faktury_logic", level="ERROR"):
+            result = self.logic.generate_and_save_invoices_for_month(self.MONTH, firma_id=self.company)
+
+        self.assertEqual(result["updated"], 0)
+        self.assertIn("Faktura została zmieniona", result["errors"][0])
+        self.assertIn("Ręczna pozycja", [item["nazwa"] for item in get_invoice_positions(invoice_id)])
 
     def test_repeated_generation_reuses_draft_and_preserves_editor_changes(self):
         self.issue_base()

@@ -968,18 +968,23 @@ def get_invoice_payment_summary(invoice_id: int, actor_id: int) -> dict[str, Any
 
 
 @office_endpoint('app.db.dao_payments.monthly_invoice_payments')
-def monthly_invoice_payments(month: str) -> dict[int, list[dict[str, Any]]]:
-    """Wszystkie faktury wystawione za miesiąc, wraz z historią wpłat."""
+def monthly_invoice_payments(month: str, firm_ids: list[int] | None = None) -> dict[int, list[dict[str, Any]]]:
+    """Faktury wystawione za miesiąc z historią wpłat, opcjonalnie dla wybranych firm."""
+    if firm_ids is not None and not firm_ids:
+        return {}
+    scope = "AND i.firma_id = ANY(%s)" if firm_ids is not None else ""
+    params = (month, firm_ids) if firm_ids is not None else (month,)
     conn = get_conn()
     try:
-        rows = conn.execute("""
+        rows = conn.execute(f"""
             SELECT i.id, i.firma_id, i.numer, i.kwota_brutto,
                    p.id AS payment_id, p.kwota, p.data_zaplaty, p.sposob
             FROM faktury i LEFT JOIN faktury_platnosci p ON p.faktura_id = i.id
             WHERE i.miesiac = %s AND i.rodzaj IN ('faktura', 'zaliczkowa', 'proforma')
               AND COALESCE(i.eksportowana, 0) = 1 AND i.cancelled_at IS NULL AND i.firma_id IS NOT NULL
+              {scope}
             ORDER BY i.id, p.data_zaplaty, p.id
-        """, (month,)).fetchall()
+        """, params).fetchall()
         invoices = {}
         for row in rows:
             invoice = invoices.setdefault(row["id"], {

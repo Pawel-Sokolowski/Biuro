@@ -1,9 +1,12 @@
 ﻿"""Pokazanie zapłaconej faktury z wybranego miesiąca w księgowym widoku miesięcznym."""
 import unittest
+from unittest.mock import patch
 
 from app.db.dao_conn import get_conn
 from app.db.dao_invoices import create_manual_invoice, create_or_update_invoice, mark_exported
-from app.db.dao_payments import record_cash_payment
+from app.db.dao_monthly import set_substitution
+from app.db.dao_notes import get_latest_notes_for_firms
+from app.db.dao_payments import monthly_invoice_payments, record_cash_payment
 from app.monthly_view.monthly_view_logic import MonthlyViewLogic
 from app.monthly_view.monthly_view_model import MonthlyViewModel
 from PyQt6.QtCore import Qt
@@ -11,6 +14,38 @@ from tests.base import DbTestCase
 
 
 class MonthlyInvoicePaymentTests(DbTestCase):
+    def test_only_visible_companies_load_notes_and_payment_history(self):
+        selected = self.make_employee('selected@example.test')
+        other = self.make_employee('other@example.test')
+        own = self.make_company('Własna', ksiegowa_id=selected)
+        substitute = self.make_company('Zastępstwo', kadrowa_id=other)
+        expired = self.make_company('Dawne zastępstwo', kadrowa_id=other)
+        inactive = self.make_company('Nieaktywna', ksiegowa_id=selected)
+        set_substitution(substitute, 'kadry', selected, other)
+        set_substitution(expired, 'kadry', selected, other, '2000-01-01')
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET status='' WHERE id=%s", (own,))
+            conn.execute("UPDATE firmy SET status='Archiwalne' WHERE id=%s", (inactive,))
+        for company in (own, inactive):
+            invoice = create_or_update_invoice(
+                company, '2026-09', [{'nazwa': 'Usługa', 'ilosc': 1, 'cena_netto': 100, 'vat': 23}], 100, 123,
+            )
+            mark_exported([invoice], 1)
+        self.assertEqual(set(monthly_invoice_payments('2026-09')), {own, inactive})
+        self.assertEqual(set(monthly_invoice_payments('2026-09', [own, substitute])), {own})
+
+        logic = MonthlyViewLogic(selected)
+        with patch('app.monthly_view.monthly_view_logic.get_latest_notes_for_firms', wraps=get_latest_notes_for_firms) as notes, \
+             patch('app.db.dao_payments.monthly_invoice_payments', wraps=monthly_invoice_payments) as payments:
+            rows = logic.get_monthly_rows('2026-09', None, 'Aktywne')
+            self.assertEqual({row['id'] for row in rows}, {own, substitute})
+            self.assertEqual(next(row['zast_kadry_id'] for row in rows if row['id'] == substitute), selected)
+            notes.assert_called_once()
+            payments.assert_called_once()
+            self.assertCountEqual(notes.call_args.args[0], [own, substitute])
+            self.assertEqual(payments.call_args.args[0], '2026-09')
+            self.assertCountEqual(payments.call_args.args[1], [own, substitute])
+
     def test_invoice_number_and_paid_date_are_scoped_to_month(self):
         company = self.make_company("Klient", nip="1234567890")
         invoice_id = create_or_update_invoice(

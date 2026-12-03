@@ -257,7 +257,7 @@ def payer_mapping(companies, company_ids=None, *, skip_invalid=False):
     return mapped
 
 
-def _import_periods(months, *, company_ids=None, actor_id=None, annual=False):
+def _import_periods(months, *, company_ids=None, actor_id=None, annual=False, payer_cache=None):
     if actor_id is not None:
         from app.security.authorization import is_administrator
         if not is_administrator(actor_id):
@@ -282,7 +282,7 @@ def _import_periods(months, *, company_ids=None, actor_id=None, annual=False):
         if not mapped:
             return {'mode': 'empty', 'companies': 0, 'months': months, 'documents': 0}
         from app.integrations.platnik.links import import_links
-        links, declaration_errors, source = import_links(config, mapped, annual=annual)
+        links, declaration_errors, source = import_links(config, mapped, annual=annual, payer_cache=payer_cache)
         from app.services.worker_activity import batch, record
         from app.companies.checking_obligations import add_imported_periods
         candidates = {nip: fid for nip, fid in mapped.items() if fid not in declaration_errors}
@@ -402,14 +402,17 @@ def read_year(actor_id, year):
 
 
 def worker_job():
+    from app.integrations.platnik.links import PayerCatalogueCache
+
     month = datetime.now(ZoneInfo('Europe/Warsaw')).strftime('%Y-%m')
     results, failures = {}, []
-    jobs = [('monthly', lambda: import_months([previous_month(month), month]))]
+    payer_cache = PayerCatalogueCache()
+    jobs = [('monthly', [previous_month(month), month], False)]
     for year in (int(month[:4])-1, int(month[:4])):
-        jobs.append((str(year), lambda year=year: import_year(year)))
-    for name, job in jobs:
+        jobs.append((str(year), [str(year)], True))
+    for name, periods, annual in jobs:
         try:
-            results[name] = job()
+            results[name] = _import_periods(periods, annual=annual, payer_cache=payer_cache)
         except Exception as exc:
             failures.append(name + ': ' + (str(exc) if isinstance(exc, ValueError) else type(exc).__name__))
     if failures:

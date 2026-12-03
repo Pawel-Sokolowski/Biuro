@@ -55,6 +55,14 @@ class DailyReportTests(DbTestCase):
         self.assertTrue(any(r["data"] == "2026-10-20" for r in rows))
         self.assertFalse(any(r["data"] == "2026-11-01" for r in rows))
 
+    def test_end_date_includes_legacy_date_only_and_space_separated_timestamps(self):
+        with get_conn() as conn:
+            for start in ('2026-10-31', '2026-10-31 23:59:59'):
+                conn.execute("INSERT INTO czasomierze(pracownik_id, miesiac, typ, rozpoczecie, zakonczenie, sekundy) "
+                             "VALUES (%s, '2026-10', 'ogolne', %s, %s, 60)", (self.a, start, start))
+        rows = self.rows([self.a], '2026-10-31', '2026-10-31')
+        self.assertEqual([(row['data'], row['sekundy']) for row in rows], [('2026-10-31', 120)])
+
     def test_no_employees_returns_nothing(self):
         self.assertEqual(self.rows([], "2026-10-01", "2026-10-31"), [])
 

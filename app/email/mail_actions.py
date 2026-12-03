@@ -354,17 +354,24 @@ class MailActionsMixin:
         )
         if not path:
             return
-        try:
+        konto_id = self.current_account["id"]
+
+        def read_and_import():
             with open(path, encoding="utf-8-sig") as fh:
                 data = json.load(fh)
-            added, duplicates, skipped = import_thunderbird_filters(self.current_account["id"], data)
-        except Exception as exc:
-            QMessageBox.warning(self, "Filtry", f"Nie udało się zaimportować filtrów:\n{exc}")
-            return
-        text = f"Dodano reguł: {added}, pominięto duplikaty: {duplicates}."
-        if skipped:
-            text += f"\n\nNieobsługiwane filtry ({len(skipped)}):\n" + "\n".join(skipped[:15])
-        QMessageBox.information(self, "Filtry", text)
+            return import_thunderbird_filters(konto_id, data)
+
+        def done(result, error):
+            if error is not None:
+                QMessageBox.warning(self, "Filtry", f"Nie udało się zaimportować filtrów:\n{error}")
+                return
+            added, duplicates, skipped = result
+            text = f"Dodano reguł: {added}, pominięto duplikaty: {duplicates}."
+            if skipped:
+                text += f"\n\nNieobsługiwane filtry ({len(skipped)}):\n" + "\n".join(skipped[:15])
+            QMessageBox.information(self, "Filtry", text)
+
+        self._run_async(read_and_import, done)
     def _filter_target_folder(self) -> str:
         return self.current_folder_local or "INBOX"
     def _update_apply_filters_action(self) -> None:

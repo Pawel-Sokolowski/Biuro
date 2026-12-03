@@ -28,7 +28,7 @@ def record_change(conn, company_id, month, before, payload):
 
 def run(stop=None, *, now=None):
     from app.integrations.enova.connection_settings import load_connection
-    from app.integrations.enova.document_counts import normalize_nip,run_import,month_batches,sources_by_nip
+    from app.integrations.enova.document_counts import normalize_nip,run_import,month_batches,source_reads,sources_by_nip
     from app.integrations.enova.checking import run_checking_import
     from app.services.worker_activity import record
     config = load_connection()
@@ -63,13 +63,14 @@ def run(stop=None, *, now=None):
             for periods in month_batches(months):
                 if stop is not None and stop.is_set():
                     break
-                reason = 'EnovaDocumentsFailed'
-                documents.extend(run_import(selected,apply=True,months=periods,stop=stop))
-                if stop is not None and stop.is_set():
-                    break
-                if config.get('checking_enabled',False):
-                    reason = 'EnovaCheckingFailed'
-                    checked.extend(run_checking_import(selected,apply=True,months=periods,force=True,stop=stop))
+                with source_reads(share_results=True):
+                    reason = 'EnovaDocumentsFailed'
+                    documents.extend(run_import(selected,apply=True,months=periods,stop=stop))
+                    if stop is not None and stop.is_set():
+                        break
+                    if config.get('checking_enabled',False):
+                        reason = 'EnovaCheckingFailed'
+                        checked.extend(run_checking_import(selected,apply=True,months=periods,force=True,stop=stop))
             if stop is not None and stop.is_set():
                 break
             if (not documents and not checked) or any(not item['ok'] for item in documents):

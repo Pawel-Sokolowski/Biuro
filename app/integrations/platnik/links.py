@@ -1,5 +1,6 @@
 """Validate administrator-approved links against the live, read-only Płatnik catalogue."""
 from collections import defaultdict
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 import logging
@@ -23,6 +24,14 @@ SELECT DISTINCT nip, ID_PLATNIK FROM PayerIdentities WHERE ID_PLATNIK>0 ORDER BY
 """
 
 
+@dataclass
+class PayerCatalogueCache:
+    """Payer candidates from the last successful read within one worker run."""
+
+    key: tuple[dict, tuple[str, ...], str] | None = field(default=None, repr=False)
+    payers: dict[str, list[int]] = field(default_factory=dict, repr=False)
+
+
 def _require_admin(actor_id):
     from app.security.authorization import is_administrator
     if not is_administrator(actor_id):
@@ -42,20 +51,31 @@ def source_key(config, cursor):
     return sha256(json.dumps([server, database, str(row[1]).lower()]).encode()).hexdigest()
 
 
-def catalogue(config, nips, *, include_owners=False):
-    payers, owners = defaultdict(list), defaultdict(list)
+def catalogue(config, nips, *, include_owners=False, payer_cache=None):
+    payers: dict[str, list[int]] = defaultdict(list)
+    owners = defaultdict(list)
     with sql_operation(config, 'Odczyt kartotek Płatnika'):
         connection = connect(config)
         try:
             cursor = connection.cursor()
             source = source_key(config, cursor)
+            nips = tuple(sorted(nips))
             scope = scope_xml(nips)
-            cursor.execute(PAYER_CANDIDATES, scope)
-            rows = cursor.fetchmany(100001)
-            if len(rows) > 100000:
-                raise ValueError('Katalog płatników przekracza 100000 kartotek.')
-            for nip, payer_id in rows:
-                payers[nip].append(payer_id)
+            key = (config.copy(), nips, source)
+            if payer_cache is not None and payer_cache.key == key:
+                payers = payer_cache.payers
+            else:
+                if payer_cache is not None:
+                    payer_cache.key = None
+                cursor.execute(PAYER_CANDIDATES, scope)
+                rows = cursor.fetchmany(100001)
+                if len(rows) > 100000:
+                    raise ValueError('Katalog płatników przekracza 100000 kartotek.')
+                for nip, payer_id in rows:
+                    payers[nip].append(payer_id)
+                if payer_cache is not None:
+                    payer_cache.payers = dict(payers)
+                    payer_cache.key = key
             available = include_owners and registry_available(cursor)
             if available:
                 cursor.execute(OWNER_CANDIDATES, scope)
@@ -100,7 +120,7 @@ def _saved_links(conn, company_ids):
     """, (sorted(set(company_ids)),))}
 
 
-def import_links(config, mapped, *, annual=False):
+def import_links(config, mapped, *, annual=False, payer_cache=None):
     with get_conn() as conn:
         saved = _saved_links(conn, mapped.values())
     overrides = {nip: saved[(company_id, nip)] for nip, company_id in mapped.items() if (company_id, nip) in saved}
@@ -115,12 +135,12 @@ def import_links(config, mapped, *, annual=False):
     if not checked:
         return {}, errors, None
     try:
-        source, payers, owners, _ = catalogue(config, checked, include_owners=not annual)
+        source, payers, owners, _ = catalogue(config, checked, include_owners=not annual, payer_cache=payer_cache)
     except (ValueError, RuntimeError):
         if annual:
             raise
         logging.getLogger(__name__).warning('Ponawiam odczyt kartotek Płatnika w zakresie płatników.')
-        source, payers, owners, _ = catalogue(config, checked)
+        source, payers, owners, _ = catalogue(config, checked, payer_cache=payer_cache)
     links = {}
     for nip in checked:
         ids = payers.get(nip, ())

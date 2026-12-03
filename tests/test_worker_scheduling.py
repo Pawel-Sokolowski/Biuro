@@ -138,6 +138,33 @@ class WorkerSchedulingTests(DbTestCase):
             self.assertEqual(enova_job()['mode'], 'applied')
             self.assertEqual(get_month_status(self.company, month)['ilosc_dok'], 57)
 
+    def test_stage_refresh_reads_matching_counts_and_jpk_once_for_both_views(self):
+        from app.db.checking_storage import read_snapshot
+        from app.db.dao_monthly import get_month_status
+        from app.integrations.enova.query_defaults import bundled_directory
+
+        now = datetime.now(ZoneInfo('Europe/Warsaw'))
+        month = now.strftime('%Y-%m')
+        source = self.config['sources'][0]
+        source.update(accounting_type='KH', jpk_query=str(bundled_directory() / 'jpk.sql'))
+        count = {'nip': source['nip'], 'miesiac': month, 'dokumenty': 42, 'pozycje_bankowe': 0,
+                 'rodzaje': {'SPU': 42}}
+        status = {'nip': source['nip'], 'miesiac': month, 'status': 'accepted', 'upo': 'REF-STAGE'}
+        with patch('app.integrations.enova.connection_settings.load_connection',
+                   return_value={**self.config, 'checking_enabled': True}), \
+             patch('app.integrations.enova.document_counts.fetch_counts', return_value=[count]) as billing, \
+             patch('app.integrations.enova.checking.fetch_counts') as checking, \
+             patch('app.integrations.enova.jpk.fetch_counts', return_value=[status]) as jpk:
+            save_month_status(self.company, month, {'etap': 'Wysłane wyniki'})
+            self.assertEqual(enova_job(now=now)['mode'], 'applied')
+        billing.assert_called_once()
+        checking.assert_not_called()
+        jpk.assert_called_once()
+        self.assertEqual(get_month_status(self.company, month)['ilosc_dok'], 42)
+        with get_conn() as conn:
+            self.assertEqual(read_snapshot(conn, 'enova_checking', self.company, month)['documents']['accounting']['SPU'], 42)
+            self.assertEqual(read_snapshot(conn, 'enova_jpk', self.company, month)['upo'], 'REF-STAGE')
+
     def test_ezla_catches_up_after_monday_and_completion_survives_restart(self):
         zone = ZoneInfo('Europe/Warsaw')
         monday = datetime(2026,11,16,3,tzinfo=zone)

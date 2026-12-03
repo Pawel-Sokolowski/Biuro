@@ -10,7 +10,8 @@ from typing import Any, Dict, List, Optional
 from app.db.company_labels import company_label_sql, short_company_name_sql
 from app.db.dao_conn import get_conn
 from app.utils.months import month_bounds
-from app.db.dao_monthly import get_month_status, save_month_contracts, save_month_status
+from app.db.dao_monthly import (SUBSTITUTION_ROLES, get_month_status, list_active_substitutions,
+                               save_month_contracts, save_month_status)
 from app.db.dao_invoices import add_invoice_item_for_service
 from app.db.dao_companies import get_company, save_company
 from app.db.dao_notes import get_latest_notes_for_firms
@@ -263,11 +264,22 @@ class MonthlyViewLogic:
             selected_employee = self.pracownik_id
 
         permitted = assigned_company_ids(self.pracownik_id)
-        conn = get_conn()
-        cur = conn.cursor()
+        substitutions = list_active_substitutions()
         month_start, month_end = month_bounds(selected_month)
+        filters = []
+        params: List[Any] = []
+        if selected_status != "Wszystkie":
+            filters.append("COALESCE(NULLIF(f.status, ''), 'Aktywne') = %s")
+            params.append(selected_status)
+        if selected_employee:
+            substitute_ids = sorted({company_id for (company_id, role), sub in substitutions.items()
+                                     if role in SUBSTITUTION_ROLES and sub["zastepca_id"] == selected_employee})
+            filters.append("(%s IN (f.ksiegowa_id, f.kadrowa_id) OR f.id = ANY(%s))")
+            params.extend((selected_employee, substitute_ids))
+        where = "WHERE " + " AND ".join(filters) if filters else ""
 
         sql = f"""
+            WITH selected_firms AS (SELECT f.id FROM firmy f {where})
             SELECT f.id, {company_label_sql('f')} AS nazwa,
                    {short_company_name_sql('f')} AS nazwa_podstawowa,
                    f.status, f.uslugi_zawieszone, f.ksiegowa_id, f.kadrowa_id,
@@ -285,7 +297,7 @@ class MonthlyViewLogic:
                    COALESCE(k.uop_ilosc, f.uop_ilosc, 0) AS uop,
                    COALESCE(k.uz_ilosc, f.uz_ilosc, 0) AS uz,
                    COALESCE(k.uod_ilosc, f.uod_ilosc, 0) AS uod
-            FROM firmy f
+            FROM selected_firms sf JOIN firmy f ON f.id = sf.id
             LEFT JOIN statusy_miesieczne sm
                 ON sm.firma_id = f.id AND sm.miesiac = %s
             LEFT JOIN monthly_document_imports di ON di.firma_id=f.id AND di.miesiac=sm.miesiac
@@ -297,7 +309,7 @@ class MonthlyViewLogic:
                            AS sekundy_kadry
                 FROM czasomierze
                 WHERE miesiac = %s
-                  AND firma_id IS NOT NULL
+                  AND firma_id IN (SELECT id FROM selected_firms)
                 GROUP BY firma_id
             ) timer_sum
                 ON timer_sum.firma_id = f.id
@@ -311,43 +323,34 @@ class MonthlyViewLogic:
                 SELECT firma_id, COUNT(*) AS ilosc_dok
                 FROM dokumenty
                 WHERE data_wyst >= %s AND data_wyst < %s
+                  AND firma_id IN (SELECT id FROM selected_firms)
                 GROUP BY firma_id
             ) doc ON doc.firma_id = f.id
         """
-        params: List[Any] = [selected_month, selected_month, selected_month, month_start, month_end]
-        cur.execute(sql, params)
-
-        rows = [dict(r) for r in cur.fetchall()]
+        params.extend((selected_month, selected_month, selected_month, month_start, month_end))
         from app.companies.monthly_insurance import read_codes
-        company_dates = {row['id']: {
-            'nip': row['nip'],
-            'data_koniec_zus_start': row['data_koniec_zus_start'],
-            'data_koniec_zus_pref': row['data_koniec_zus_pref'],
-            'data_koniec_maly_zus': row['data_koniec_maly_zus'],
-        } for row in rows if row['id'] in permitted}
-        insurance = read_codes(conn, company_dates, selected_month, company_dates)
+        with get_conn() as conn:
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+            if not rows:
+                return []
+            company_dates = {row['id']: {
+                'nip': row['nip'],
+                'data_koniec_zus_start': row['data_koniec_zus_start'],
+                'data_koniec_zus_pref': row['data_koniec_zus_pref'],
+                'data_koniec_maly_zus': row['data_koniec_maly_zus'],
+            } for row in rows if row['id'] in permitted}
+            insurance = read_codes(conn, company_dates, selected_month, company_dates)
         for row in rows:
-            row.update(insurance.get(row['id'],{}))
+            row.update(insurance.get(row['id'], {}))
             row.pop('data_koniec_zus_start', None)
             row.pop('data_koniec_zus_pref', None)
             row.pop('data_koniec_maly_zus', None)
-        from app.utils.polish_sort import polish_sort_key
-
-        rows.sort(key=lambda row: polish_sort_key(row.get("nazwa") or ""))
-
-        conn.close()
-
-        result: List[Dict[str, Any]] = []
 
         firm_ids = [r["id"] for r in rows]
-        notes_map: Dict[int, Dict[str, Any]] = {}
-        if firm_ids:
-            notes_map = get_latest_notes_for_firms(firm_ids)
+        notes_map = get_latest_notes_for_firms(firm_ids)
 
         from app.db.dao_payments import monthly_invoice_payments
-        invoices_by_company = monthly_invoice_payments(selected_month)
-        from app.db.dao_monthly import list_active_substitutions
-        substitutions = list_active_substitutions()
+        invoices_by_company = monthly_invoice_payments(selected_month, firm_ids)
 
         for r in rows:
             invoices = invoices_by_company.get(r["id"], [])
@@ -363,17 +366,6 @@ class MonthlyViewLogic:
                     method = "gotówka" if p["sposob"] == "gotowka" else "przelew"
                     details.append(f"  {p['data_zaplaty']:%d-%m-%Y}: {p['kwota']:.2f} PLN ({method})")
             r["faktura_platnosci_tooltip"] = "\n".join(details)
-            if selected_status != "Wszystkie":
-                if (r["status"] or "Aktywne") != selected_status:
-                    continue
-
-            if selected_employee:
-                subs = (
-                    (substitutions.get((r["id"], "ksiegowosc")) or {}).get("zastepca_id"),
-                    (substitutions.get((r["id"], "kadry")) or {}).get("zastepca_id"),
-                )
-                if selected_employee not in (r.get("ksiegowa_id"), r.get("kadrowa_id"), *subs):
-                    continue
             for role, key in (("ksiegowosc", "zast_ks"), ("kadry", "zast_kadry")):
                 sub = substitutions.get((r["id"], role))
                 r[f"{key}_id"] = sub["zastepca_id"] if sub else None
@@ -400,10 +392,10 @@ class MonthlyViewLogic:
             r["sekundy_ksiegowosc"] = r.get("sekundy_ksiegowosc", 0)
             r["sekundy_kadry"] = r.get("sekundy_kadry", 0)
 
-            result.append(r)
+        from app.utils.polish_sort import polish_sort_key
 
-        result.sort(key=lambda item: polish_sort_key(item.get("nazwa") or ""))
-        return result
+        rows.sort(key=lambda item: polish_sort_key(item.get("nazwa") or ""))
+        return rows
 
     def format_seconds(self, sekundy: int) -> str:
         return TimerUtils.format_seconds(int(sekundy or 0))

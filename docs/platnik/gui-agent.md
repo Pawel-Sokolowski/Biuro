@@ -15,15 +15,24 @@ Składki ZUS (miesięcznie) → kolejka PostgreSQL → agent Windows → Płatni
 
 ### Informacje i status zestawu
 
-W **Kadry → Sprawdzanie → Informacje i status w Płatniku…** są dwa odczyty
+W **Kadry → Sprawdzanie → Informacje i status w Płatniku…** są odczyty
 uruchamiane na komputerze z otwartym Płatnikiem. Biuro wykrywa jego proces, okna
 i przyciski na tym samym pulpicie. Profil i identyfikatory kontrolek służą
 osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
 
-- **Pobierz nowe informacje z ZUS** otwiera aktualizację danych bieżącego
-  płatnika w Płatniku i wybiera **Pobierz aktualizację**. Jeśli Płatnik poprosi
-  o logowanie, podpis lub decyzję, obsłuż komunikat na jego pulpicie. Wynik
-  aktualizacji jest dostępny w raporcie Płatnika.
+- **Pobierz informacje dla wszystkich płatników** pobiera przez konfigurację
+  SQL Płatnika listę płatników powiązanych z firmami dostępnymi dla użytkownika
+  Biura. Agent kolejno wybiera płatników, sprawdza ich NIP, uruchamia aktualizację
+  i po wyświetleniu raportu przechodzi do następnej kartoteki. Status w Biurze
+  podaje postęp i liczbę pozycji pominiętych z powodu danych lub braku w rejestrze.
+  Agent potwierdza rozpoznane pytanie o aktualizację danych, podpisuje żądanie
+  pobrania zapisanym PIN-em certyfikatu i wysyła podpisane żądanie. Gdy Płatnik
+  wymaga dodatkowych danych lub wyświetli inny komunikat, agent czeka na jego
+  obsłużenie i wznawia pracę po powrocie do aktualizacji. Po zatrzymaniu kolejki lub
+  przekroczeniu czasu oczekiwania dokończ otwartą aktualizację w Płatniku,
+  zamknij jej okno i wybierz **Wznów pobieranie informacji** w tym samym oknie Biura.
+- **Pobierz informacje dla bieżącego płatnika** uruchamia ten sam przebieg dla
+  wybranej kartoteki i zostawia raport do odczytu w Płatniku.
 - **Sprawdź otwarty zestaw w ZUS** uruchamia pobranie potwierdzenia tylko dla
   zestawu otwartego w **Zestawy wysłane**. Biuro pokazuje numer zestawu i wynik
   rejestracji potwierdzenia. Żeby wczytać dane do raportu Biura, wybierz

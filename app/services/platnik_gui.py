@@ -119,3 +119,26 @@ def receipt_plan(actor_id):
 
     payers, _ = _requested_payers(actor_id, None)
     return pending_receipts(payers)
+
+
+@office_endpoint('app.services.platnik_gui.information_plan')
+def information_plan(actor_id):
+    from app.integrations.platnik.information_plan import read_payer_catalogue
+    from app.integrations.platnik.links import _company_scopes
+
+    require_access(actor_id)
+    allowed = assigned_company_ids(actor_id)
+    with get_conn() as conn:
+        scopes, memberships = _company_scopes(conn)
+    requested = set()
+    invalid = 0
+    for company, nips in scopes:
+        if company['id'] not in allowed:
+            continue
+        if not nips:
+            invalid += 1
+        requested.update(nips)
+    unique = {nip for nip in requested if len(memberships[nip]) == 1}
+    payers, skipped = read_payer_catalogue(unique)
+    skipped.update(invalid_company=invalid, ambiguous_nip=len(requested - unique))
+    return {'payers': payers, 'skipped': skipped}

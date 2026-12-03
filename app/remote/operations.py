@@ -23,6 +23,7 @@ OPERATIONS = {
  'app.services.platnik_gui.request_daily_checks': {'actors':['actor_id'],'arguments':['actor_id','company_ids','target'],'capability':'tab:Sprawdzanie','function':'request_daily_checks','module':'app.services.platnik_gui'},
  'app.services.platnik_gui.read_checks': {'actors':['actor_id'],'arguments':['actor_id','month'],'capability':'tab:Sprawdzanie','function':'read_checks','module':'app.services.platnik_gui'},
  'app.services.platnik_gui.receipt_plan': {'actors':['actor_id'],'arguments':['actor_id'],'capability':'tab:Sprawdzanie','function':'receipt_plan','module':'app.services.platnik_gui'},
+ 'app.services.platnik_gui.information_plan': {'actors':['actor_id'],'arguments':['actor_id'],'capability':'tab:Sprawdzanie','function':'information_plan','module':'app.services.platnik_gui'},
 
  'app.remote.screen_data.mail_sidebar_snapshot': {'actors':['actor_id'],'arguments':['actor_id'],'capability':'tab:E-mail','function':'mail_sidebar_snapshot','module':'app.remote.screen_data'},
  'app.remote.screen_data.calendar_view_snapshot': {'actors':['actor_id'],'arguments':['actor_id','start','end'],'capability':'tab:Kalendarz','function':'calendar_view_snapshot','module':'app.remote.screen_data'},

@@ -25,8 +25,9 @@ def _stamp() -> str:
 def _plan_json(plan):
     values = asdict(plan)
     values.pop('attachments')
-    if plan.html_body is None:
-        values.pop('html_body', None)
+    for key in ('html_body', 'document_month'):
+        if values.get(key) is None:
+            values.pop(key, None)
     return json.dumps(values, ensure_ascii=False, sort_keys=True)
 
 

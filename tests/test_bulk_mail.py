@@ -1,10 +1,12 @@
 import threading
 import unittest
 import csv
+from datetime import datetime
 import tempfile
 from pathlib import Path
 from unittest import mock
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from app.email import bulk_mail
@@ -240,6 +242,51 @@ class BulkMailTests(DbTestCase):
         self.assertEqual(accepted.holiday_mode,'review')
         self.assertEqual(accepted.recipients,('other@example.com','partner@example.com'))
         self.assertFalse(dialog.holiday_filter.isEnabled())
+
+    def test_overdue_filter_uses_company_deadlines_for_selected_month_and_rechecks_before_send(self):
+        from app.db.dao_conn import get_conn
+        from app.remote.codec import decode, encode
+
+        overdue = self.make_company('Zaległa', status='Aktywne', adres_email='late@example.com')
+        on_time = self.make_company('Inny termin', status='Aktywne',
+                                    adres_email='later@example.com', dzien_dostarczania_dokumentow=8)
+        delivered = self.make_company('Komplet', status='Aktywne', adres_email='delivered@example.com')
+        started_later = self.make_company('Nowa', status='Aktywne', adres_email='new@example.com',
+                                         data_rozpoczecia_obslugi='2027-01-01')
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET data_rozpoczecia_obslugi='2027-01-01' WHERE nazwa='Domyślna firma'")
+            conn.execute("INSERT INTO statusy_miesieczne(firma_id,miesiac,dokumenty_dostarczone) VALUES (%s,'2026-12',1)",
+                         (delivered,))
+        dialog = BulkMailDialog(1, [{'id': 10, 'email': 'office@example.com'}], 10)
+        self.addCleanup(dialog.close)
+        self.assertTrue(dialog.windowState() & Qt.WindowState.WindowMaximized)
+        dialog._select_visible()
+        self.assertEqual(dialog._selected, {overdue, on_time, delivered, started_later})
+        dialog.document_month.setCurrentText('2026-12')
+        with mock.patch.object(bulk_mail, 'datetime') as clock:
+            clock.now.return_value = datetime(2027, 1, 8)
+            self.assertEqual(bulk_mail.overdue_documents(1, '2026-12'), {overdue: '2027-01-07'})
+            dialog.document_filter.setChecked(True)
+            self.assertTrue(wait_until(lambda: dialog.table.rowCount() == 1))
+            self.assertEqual(dialog.table.item(0, 6).text(), '2027-01-07')
+            dialog._select_visible()
+            self.assertEqual(dialog._selected, {overdue})
+            dialog.subject.setText('Dokumenty')
+            dialog.body.setPlainText('Prosimy o dokumenty')
+            with mock.patch.object(QMessageBox, 'exec', return_value=QMessageBox.StandardButton.Yes), \
+                    mock.patch.object(dialog.sender, 'start') as start:
+                dialog._review_send()
+            campaign = decode(encode(start.call_args.args[0]))
+            self.assertEqual(campaign.document_month, '2026-12')
+            self.assertEqual(campaign.recipients, ('late@example.com',))
+            self.assertNotIn('document_month', encode(plan())['fields'])
+            with get_conn() as conn:
+                conn.execute("INSERT INTO statusy_miesieczne(firma_id,miesiac,dokumenty_dostarczone) VALUES (%s,'2026-12',1)",
+                             (overdue,))
+            with mock.patch.object(bulk_mail, 'send_email_smtp') as smtp:
+                result = send_bulk_batch(campaign, campaign.recipients)
+            self.assertTrue(result['blocked'])
+            smtp.assert_not_called()
 
     def test_test_send_uses_only_the_confirmed_address_and_leaves_campaign_ready(self):
         dialog = self.dialog()

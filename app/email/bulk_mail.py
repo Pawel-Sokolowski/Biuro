@@ -1,16 +1,21 @@
 """Explicit, paced BCC campaigns. An uncertain SMTP result is never retried."""
 from app.remote.boundary import endpoint as office_endpoint
+from calendar import monthrange
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from email.utils import getaddresses
 import re
+from zoneinfo import ZoneInfo
 
 from PyQt6.QtCore import QObject, QTimer, Qt, pyqtSignal
 
 from app.db.dao_companies import list_mailing_companies
+from app.db.dao_conn import get_conn
 from app.email.email_actions import send_email_smtp
 from app.email import email_storage
-from app.security.authorization import allowed_tabs
+from app.security.authorization import allowed_tabs, assigned_company_ids
 from app.utils.background import CommandRunner
+from app.utils.months import month_bounds
 
 
 def client_addresses(value):
@@ -41,6 +46,43 @@ def filter_companies(rows, *, query='', activity=None, tax=None, active_only=Tru
     return [row for row in rows if match(row)]
 
 
+def _document_period(month):
+    if not isinstance(month, str) or not re.fullmatch(r'[0-9]{4}-(0[1-9]|1[0-2])', month):
+        raise ValueError('Wybierz miesiąc dokumentów.')
+    return month_bounds(month)
+
+
+@office_endpoint('app.email.bulk_mail.overdue_documents')
+def overdue_documents(actor_id, month):
+    """Return deadlines for visible companies whose document set is still outstanding."""
+    if 'E-mail' not in allowed_tabs(actor_id):
+        raise PermissionError('Brak dostępu do modułu E-mail.')
+    start, end = _document_period(month)
+    deadline_month = date.fromisoformat(end)
+    today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
+    company_ids = sorted(assigned_company_ids(actor_id))
+    if not company_ids or deadline_month >= today:
+        return {}
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT f.id, f.dzien_dostarczania_dokumentow
+            FROM firmy f
+            LEFT JOIN statusy_miesieczne s ON s.firma_id = f.id AND s.miesiac = %s
+            WHERE f.id = ANY(%s) AND COALESCE(s.dokumenty_dostarczone, 0) = 0
+              AND (NULLIF(f.data_rozpoczecia_obslugi, '') IS NULL OR f.data_rozpoczecia_obslugi < %s)
+              AND (NULLIF(f.data_zakonczenia_obslugi, '') IS NULL OR f.data_zakonczenia_obslugi >= %s)
+        """, (month, company_ids, end, start)).fetchall()
+
+    last_day = monthrange(deadline_month.year, deadline_month.month)[1]
+    result = {}
+    for company_id, day in rows:
+        day = day if day in range(1, 32) else 7
+        deadline = deadline_month.replace(day=min(day, last_day))
+        if deadline < today:
+            result[company_id] = deadline.isoformat()
+    return result
+
+
 def signed_bulk_body(actor_id, body):
     """Use the same employee signature and HTML rendering as the compose dialog."""
     from app.email.signature import get_employee_signature, html_to_text, merge_signature
@@ -68,8 +110,11 @@ class BulkMailPlan:
     holiday_month: str | None = None
     holiday_mode: str = 'eligible'
     html_body: str | None = None
+    document_month: str | None = None
 
     def __post_init__(self):
+        if self.document_month is not None:
+            _document_period(self.document_month)
         if self.holiday_month is not None:
             from app.companies.holiday_eligibility import context
             context(self.holiday_month)
@@ -127,6 +172,13 @@ def send_bulk_batch(plan, recipients):
             companies = {row['id']:{**row,'adres_email':row['holiday_addresses'][plan.holiday_mode]} for row in rows}
         else:
             companies = {row['id']:row for row in list_mailing_companies(plan.actor_id)}
+
+        if plan.document_month is not None:
+            overdue = overdue_documents(plan.actor_id, plan.document_month)
+            batch = {address.casefold() for address in recipients}
+            if any(company_id not in overdue and any(address.casefold() in batch for address in addresses)
+                   for company_id, addresses in plan.companies):
+                raise ValueError('Status dokumentów lub termin się zmienił. Odśwież filtr i sprawdź odbiorców.')
 
         for company_id, confirmed in plan.companies:
             current = companies.get(company_id)

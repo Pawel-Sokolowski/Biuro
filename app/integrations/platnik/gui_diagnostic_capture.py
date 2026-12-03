@@ -42,7 +42,7 @@ def classify_window(title):
     return {'kind': kind, 'step': step}
 
 
-def discover_executable():
+def discover_executable(*, main_class=None):
     if not interactive_desktop():
         raise ReadError('DesktopUnavailable')
     from pywinauto import Desktop
@@ -50,12 +50,14 @@ def discover_executable():
     candidates = set()
     images = {}
     for window in Desktop(backend='win32').windows(visible_only=True):
+        if main_class is not None and window.element_info.class_name.casefold() != main_class.casefold():
+            continue
         pid = window.process_id()
         if pid not in images:
             images[pid] = process_image(pid)
         path = images[pid]
         if (path and path.name.casefold() in ('p2.exe', 'platnik.exe')
-                and 'asseco' in str(path.parent).casefold()):
+                and (main_class is not None or 'asseco' in str(path.parent).casefold())):
             candidates.add(path)
     if len(candidates) != 1:
         raise ReadError('AppUnavailable')

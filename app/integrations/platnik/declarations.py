@@ -182,7 +182,9 @@ def normalize(rows, months, selected_nips, *, annual=False, owner_ids=None):
             entry.update(status=status, status_text=labels[status])
         elif upo:
             entry.update(status='accepted', status_text='Potwierdzony (UPO)')
-        elif any((raw_set_status, sent, upo_at)):
+        elif sent:
+            entry.update(status='sent', status_text='Wysłany — brak UPO w Płatniku')
+        elif raw_set_status or upo_at:
             entry['status_text'] = (f'Status zestawu w Płatniku: {raw_set_status}'
                                     if raw_set_status else 'Status zestawu w Płatniku nieustalony')
         if any((sent, upo, upo_at)):

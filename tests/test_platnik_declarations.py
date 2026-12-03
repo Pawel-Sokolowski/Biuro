@@ -133,6 +133,17 @@ class PlatnikDeclarationRulesTests(TestCase):
         self.assertEqual(entry['upo'], 'RECEIPT-123')
         self.assertEqual(entry['upo_at'], '2026-11-21T12:00:00')
 
+    def test_sent_date_without_upo_shows_sent_and_keeps_unmapped_source_code(self):
+        row = {**ROW, 'filing_status_raw': '400', 'sent_at': '2026-11-20T10:30:00'}
+        entry = normalize([row], ['2026-11'], [NIP])[NIP]['2026-11'][0]
+        self.assertEqual(entry['status'], 'sent')
+        self.assertEqual(entry['status_text'], 'Wysłany — brak UPO w Płatniku')
+        self.assertEqual(entry['filing_status_raw'], '400')
+        self.assertEqual(entry['sent_at'], '2026-11-20T10:30:00')
+        self.assertEqual(entry['upo'], '')
+        explicit = normalize([{**row, 'filing_status': 'rejected'}], ['2026-11'], [NIP])[NIP]['2026-11'][0]
+        self.assertEqual(explicit['status'], 'rejected')
+
     def test_corrections_are_preserved_and_source_code_is_not_proof_of_acceptance(self):
         records = normalize([ROW, {**ROW, 'source_id': 2, 'report_id': '02'}], ['2026-11'], [NIP])
         entries = records[NIP]['2026-11']

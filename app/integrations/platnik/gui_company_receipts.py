@@ -3,7 +3,9 @@ from contextlib import suppress
 import re
 from time import monotonic, sleep
 
-from app.integrations.platnik.gui_desktop import SET_WINDOW, advance_wizard, dialog_button, main_window, post_menu
+from app.integrations.platnik.gui_desktop import (
+    SET_WINDOW, advance_wizard, dialog_button, main_window, post_menu, process_image, wait_for_confirmation_step,
+)
 from app.integrations.platnik.gui_evidence import ERRORS, ReadError, label
 from app.integrations.platnik.gui_filing import (
     desktop_windows, filing_config, find_wizard, menu_popups, open_accessible_menu, press_button,
@@ -175,8 +177,6 @@ def _open_receipt_menu(details):
 
 
 def _download_set(main, executable, symbol, number, engine):
-    from pywinauto import Application
-    from pywinauto.timings import TimeoutError as WindowTimeout
     from pywinauto.win32defines import WM_CLOSE
 
     if not _context_loaded(main, symbol, engine) or _window(main.process_id(), 'TfZestaw'):
@@ -187,32 +187,70 @@ def _download_set(main, executable, symbol, number, engine):
     title = re.fullmatch(SET_WINDOW, details.window_text().strip())
     if not title or int(title[1]) != int(number):
         raise ReadError('ProfileMismatch', detail='Otwarty zestaw ma inny numer niż oczekiwano.')
-    _open_receipt_menu(details)
-    current = _wait(lambda: find_wizard(executable), 'Płatnik nie otworzył kreatora potwierdzenia zestawu.')
-    wizard, plan, step = current
-    if plan.mode != 'receipt' or plan.last != 5 or step != 1:
-        raise ReadError('ProfileMismatch', detail='Płatnik otworzył inny kreator niż potwierdzenie pojedynczego zestawu.')
-    app = Application(backend='win32').connect(process=main.process_id(), timeout=5)
-    advance_wizard(app, 1, 'Dalej >', press=press_button)
-    try:
-        advance_wizard(app, 3, 'Dalej >', message='podpis złożony na potwierdzeniu został zweryfikowany poprawnie',
-                       timeout=90, press=press_button)
-    except (WindowTimeout, ReadError):
-        failed = find_wizard(executable)
-        if not failed or failed[0].handle != wizard.handle or failed[2] != 3 or not failed[0].is_enabled():
-            raise
-        cancel = dialog_button(failed[0], 'Anuluj')
-        if cancel is None:
-            raise
-        press_button(failed[0], cancel)
-        registered = False
-    else:
-        advance_wizard(app, 5, 'Zakończ', message='potwierdzenie zostało zarejestrowane', timeout=90, press=press_button)
-        registered = True
-    _wait(lambda: not _window(main.process_id(), 'TfKreatorWysylki'), 'Kreator potwierdzenia pozostał otwarty.')
+    registered = _download_receipt(details, executable)
     details.post_message(WM_CLOSE)
     _wait(lambda: not _window(main.process_id(), 'TfZestaw'), 'Okno zestawu pozostało otwarte.')
     return registered
+
+
+def _download_receipt(details, executable):
+    from pywinauto import Application
+    from pywinauto.timings import TimeoutError as WindowTimeout
+
+    pid = details.process_id()
+    if process_image(pid) != executable or not details.is_enabled() or find_wizard(executable):
+        raise ReadError('ProfileMismatch', detail='Zamknij komunikaty i kreatory Płatnika przed sprawdzeniem zestawu.')
+    _open_receipt_menu(details)
+    current = _wait(lambda: find_wizard(executable), 'Płatnik nie otworzył kreatora potwierdzenia zestawu.')
+    wizard, plan, step = current
+    if wizard.process_id() != pid or plan.mode != 'receipt' or plan.last != 5 or step != 1:
+        raise ReadError('ProfileMismatch', detail='Płatnik otworzył inny kreator niż potwierdzenie pojedynczego zestawu.')
+    app = Application(backend='win32').connect(process=pid, timeout=5)
+    handle = wizard.handle
+    advance_wizard(app, 1, 'Dalej >', press=press_button, expected_handle=handle)
+    _, step = wait_for_confirmation_step(app, '[35]', timeout=90, expected_handle=handle)
+    registered = True
+    if step == 3:
+        try:
+            advance_wizard(app, 3, 'Dalej >', message='podpis złożony na potwierdzeniu został zweryfikowany poprawnie',
+                           timeout=90, press=press_button, expected_handle=handle)
+        except (WindowTimeout, ReadError) as error:
+            if isinstance(error, ReadError) and error.code != 'ReadFailed':
+                raise
+            failed = find_wizard(executable)
+            if not failed or failed[0].handle != handle or failed[2] != 3 or not failed[0].is_enabled():
+                raise
+            cancel = dialog_button(failed[0], 'Anuluj')
+            if cancel is None:
+                raise
+            press_button(failed[0], cancel)
+            registered = False
+    if registered:
+        advance_wizard(app, 5, 'Zakończ', message='potwierdzenie zostało zarejestrowane',
+                       timeout=90, press=press_button, expected_handle=handle)
+    _wait(lambda: not _window(pid, 'TfKreatorWysylki'), 'Kreator potwierdzenia pozostał otwarty.')
+    return registered
+
+
+def download_open_set_receipt():
+    """Check the single open sent-set window without changing the payer context."""
+    from pywinauto.timings import TimeoutError as WindowTimeout
+
+    executable = filing_config(open_only=True)['executable']
+    candidates = [window for window in desktop_windows()
+                  if window.element_info.class_name.casefold() == 'tfzestaw'
+                  and process_image(window.process_id()) == executable]
+    if len(candidates) != 1:
+        raise ReadError('ScreenUnavailable', detail='Otwórz jeden wysłany zestaw dokumentów w Płatniku.')
+    details, = candidates
+    title = re.fullmatch(SET_WINDOW, details.window_text().strip())
+    if not title:
+        raise ReadError('ProfileMismatch', detail='Nie udało się potwierdzić numeru otwartego zestawu.')
+    try:
+        registered = _download_receipt(details, executable)
+    except WindowTimeout as error:
+        raise ReadError('ScreenUnavailable', detail='Płatnik nie potwierdził wyniku na ekranie kreatora.') from error
+    return {'set_number': int(title[1]), 'registered': registered}
 
 
 def download_company_receipts(plan):

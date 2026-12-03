@@ -13,6 +13,22 @@ Składki ZUS (miesięcznie) → kolejka PostgreSQL → agent Windows → Płatni
 
 ## Koniec dnia na komputerze kadr
 
+### Informacje i status zestawu
+
+W **Kadry → Sprawdzanie → Informacje i status w Płatniku…** są dwa odczyty
+uruchamiane na komputerze z otwartym Płatnikiem. Biuro wykrywa jego proces, okna
+i przyciski na tym samym pulpicie. Profil i identyfikatory kontrolek służą
+osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
+
+- **Pobierz nowe informacje z ZUS** otwiera aktualizację danych bieżącego
+  płatnika w Płatniku i wybiera **Pobierz aktualizację**. Jeśli Płatnik poprosi
+  o logowanie, podpis lub decyzję, obsłuż komunikat na jego pulpicie. Wynik
+  aktualizacji jest dostępny w raporcie Płatnika.
+- **Sprawdź otwarty zestaw w ZUS** uruchamia pobranie potwierdzenia tylko dla
+  zestawu otwartego w **Zestawy wysłane**. Biuro pokazuje numer zestawu i wynik
+  rejestracji potwierdzenia. Żeby wczytać dane do raportu Biura, wybierz
+  **Pobierz wyniki do Biuro przez SQL** dla potrzebnego miesiąca.
+
 ### Wysyłka i potwierdzenia
 
 1. Na komputerze kadr zapisz PIN przez **Ustawienia → Płatnik — połączenie →
@@ -20,7 +36,7 @@ Składki ZUS (miesięcznie) → kolejka PostgreSQL → agent Windows → Płatni
    wysyłki. To poświadczenie bieżącego konta Windows.
    Przy wymianie certyfikatu zapisz PIN nowego certyfikatu lub usuń wpis.
 2. Na komputerze z Płatnikiem wybierz w Biuro **Kadry → Sprawdzanie →
-   Wyślij i pobierz UPO…**.
+   Informacje i status w Płatniku…**.
 3. W Biuro kliknij **Wyślij wybrane zestawy do ZUS**, aby otworzyć kreator i
    przejść do wyboru. Gdy Biuro poprosi o ręczne otwarcie menu, wybierz
    w Płatniku **Narzędzia → Wyślij za wielu płatników** i kliknij ponownie
@@ -54,7 +70,7 @@ w osobnym trybie odczytu rejestru.
 2. Dla wysłanych zestawów użyj **Narzędzia → Pobierz i rejestruj
    potwierdzenie**. Sprawdź wynik kreatora w Płatniku. Jeśli chcesz powierzyć
    ten krok agentowi, skonfiguruj i przetestuj osobny widok zestawów wysłanych.
-3. W Biuro otwórz **Kadry → Sprawdzanie → Uruchom agenta Płatnika (GUI)**.
+3. W Biuro otwórz **Kadry → Sprawdzanie → Odczytaj skonfigurowany rejestr Płatnika**.
    Uruchom raz pod koniec dnia. Odczyt obejmuje
    bieżący i poprzedni miesiąc według czasu polskiego oraz zaznaczone firmy.
    Przy braku zaznaczenia obejmuje firmy dostępne w Biuro dla użytkownika.
@@ -146,7 +162,7 @@ spełnia profilu, agent zwraca błąd zamiast przypisywać status.
 
 ## Pobieranie potwierdzeń z ZUS
 
-Aby agent pobierał potwierdzenia podczas **Uruchom agenta Płatnika (GUI)**,
+Aby agent pobierał potwierdzenia podczas **Odczytaj skonfigurowany rejestr Płatnika**,
 dodaj do lokalnego profilu sekcję `confirmation_download`.
 Profil bez tej sekcji działa w trybie odczytu. Sekcja opisuje tabelę
 **Zestawy wysłane**. Numer zestawu musi odpowiadać numerowi w tytule okna

@@ -90,6 +90,8 @@ def main_window(config):
         # full image paths before connecting and let Application scope all locators.
         pid = find_process()
         app = Application(backend=backend)
+        if pid is None and config.get('running_only'):
+            raise ReadError('AppUnavailable', detail='Otwórz Płatnika na tym samym pulpicie Windows co Biuro.')
         if pid is None and (launcher := config.get('launcher')):
             Popen([str(launcher)], cwd=launcher.parent)
             # The launcher may exit before or after the Płatnik process appears.
@@ -284,7 +286,7 @@ def post_menu(window, heading, action):
         raise ReadError('DesktopUnavailable')
     menu = window.menu()
     for title in (heading, action):
-        matches = [item for item in menu.items() if menu_label(item.text()) == label(title)]
+        matches = [item for item in menu.items() if menu_label(item.text()) == menu_label(title)]
         if len(matches) != 1 or not matches[0].is_enabled():
             raise ReadError('ProfileMismatch')
         item = matches[0]
@@ -293,7 +295,7 @@ def post_menu(window, heading, action):
 
 
 SET_WINDOW = r'Zestaw dokumentów nr ([0-9]+)$'
-WIZARD = r'Kreator potwierdzania zestawów\s*[-–—]\s*krok\s*{step}\s*/\s*5$'
+WIZARD = r'(?i)Kreator potwierdzania zestawów\s*[-–—:]\s*krok\s*{step}\s*/\s*5\s*$'
 GROUP_SEND_WIZARD = r'Kreator grupowego wysyłania zestawów do ZUS\s*[-–—]\s*krok\s*\d+\s*/\s*\d+$'
 
 
@@ -304,7 +306,7 @@ def accessible_window(wrapper):
 
 
 def dialog_button(wrapper, *captions):
-    wanted = {label(caption) for caption in captions}
+    wanted = {menu_label(caption) for caption in captions}
     controls = [control for control in accessible_window(wrapper).descendants(control_type='Button')
                 if control.element_info.class_name in ('TCorelButton', 'TButton', 'Button')
                 and menu_label(control.window_text()) in wanted
@@ -314,15 +316,26 @@ def dialog_button(wrapper, *captions):
     return controls[0] if controls else None
 
 
-def advance_wizard(app, step, button, *, message=None, timeout=15, press=None):
+def wait_for_confirmation_step(app, step, *, timeout=15, expected_handle=None):
+    """Accept only the specified steps of the same single-set receipt wizard."""
     if not interactive_desktop():
         raise ReadError('DesktopUnavailable')
-    dialog = app.window(title_re=WIZARD.format(step=step))
+    title = WIZARD.format(step=f'({step})')
+    dialog = app.window(title_re=title, class_name='TfKreatorWysylki')
     dialog.wait('exists visible enabled', timeout=timeout)
     wrapper = dialog.wrapper_object()
+    match = re.fullmatch(title, wrapper.window_text())
+    if not match or (expected_handle is not None and wrapper.handle != expected_handle):
+        raise ReadError('ProfileMismatch')
+    return wrapper, int(match[1])
+
+
+def advance_wizard(app, step, button, *, message=None, timeout=15, press=None, expected_handle=None):
+    wrapper, _ = wait_for_confirmation_step(app, step, timeout=timeout, expected_handle=expected_handle)
     if message:
         shown = any(message in label(control.window_text())
-                    for control in wrapper.descendants(class_name='Static') if control.is_visible())
+                    for classname in ('Static', 'TMemo') for control in wrapper.descendants(class_name=classname)
+                    if control.is_visible())
         if not shown:
             from pywinauto.uia_defines import NoPatternInterfaceError
 
@@ -343,26 +356,28 @@ def advance_wizard(app, step, button, *, message=None, timeout=15, press=None):
         if control is None:
             raise ReadError('ProfileMismatch')
         press(wrapper, control)
-        return
+        return wrapper.handle
     controls = [control for control in wrapper.descendants(class_name='Button')
-                if menu_label(control.window_text()) == label(button)
+                if menu_label(control.window_text()) == menu_label(button)
                 and control.is_visible() and control.is_enabled()]
     if not controls:
         control = dialog_button(wrapper, button)
         if control is None:
             raise ReadError('ProfileMismatch')
         control.invoke()
-        return
+        return wrapper.handle
     if len(controls) != 1:
         raise ReadError('ProfileMismatch')
     from pywinauto.win32defines import BN_CLICKED, WM_COMMAND
     control = controls[0]
     wrapper.post_message(WM_COMMAND, control.control_id() | (BN_CLICKED << 16), control.handle)
+    return wrapper.handle
 
 
 def download_confirmation(window, view, set_id, receipt):
     from pywinauto import Application
     from pywinauto.win32defines import WM_CLOSE
+    from app.integrations.platnik.gui_filing import press_button
 
     if not re.fullmatch(r'[0-9]+', set_id):
         raise ReadError('ProfileMismatch')
@@ -387,9 +402,13 @@ def download_confirmation(window, view, set_id, receipt):
             raise ReadError('ProfileMismatch')
         post_menu(opened, 'Narzędzia', 'Pobierz i rejestruj potwierdzenie')
         started_wizard = True
-        advance_wizard(app, 1, 'Dalej >')
-        advance_wizard(app, 3, 'Dalej >', message='podpis złożony na potwierdzeniu został zweryfikowany poprawnie')
-        advance_wizard(app, 5, 'Zakończ', message='potwierdzenie zostało zarejestrowane')
+        handle = advance_wizard(app, 1, 'Dalej >', press=press_button)
+        _, step = wait_for_confirmation_step(app, '[35]', timeout=90, expected_handle=handle)
+        if step == 3:
+            advance_wizard(app, 3, 'Dalej >', message='podpis złożony na potwierdzeniu został zweryfikowany poprawnie',
+                           press=press_button, expected_handle=handle)
+        advance_wizard(app, 5, 'Zakończ', message='potwierdzenie zostało zarejestrowane',
+                       timeout=90, press=press_button, expected_handle=handle)
         wizard.wait_not('exists', timeout=5)
         started_wizard = False
         opened.post_message(WM_CLOSE)

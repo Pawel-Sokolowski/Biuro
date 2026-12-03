@@ -31,7 +31,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Inconsistent agent dependencies' }
           python -c "import pywinauto, win32ts; from app.integrations.platnik.gui_desktop import interactive_desktop; print(interactive_desktop())"
           if ($LASTEXITCODE) { throw 'Windows automation runtime failed' }
-          python -m unittest tests.test_platnik_gui_agent tests.test_platnik_filing
+          python -m unittest tests.test_platnik_gui_agent tests.test_platnik_filing tests.test_platnik_information
           if ($LASTEXITCODE) { throw 'Agent contract tests failed' }
           $tokens = $null
           $errors = $null

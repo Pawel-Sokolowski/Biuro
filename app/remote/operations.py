@@ -1713,7 +1713,7 @@ OPERATIONS = {
                                               'function': 'list_invoice_choices',
                                               'module': 'app.db.dao_payments'},
  'app.db.dao_payments.list_settlements': {'actors': ['actor_id'],
-                                          'arguments': ['actor_id', 'firma_id', 'search', 'limit'],
+                                          'arguments': ['actor_id', 'firma_id', 'search', 'limit', 'kontrahent_id'],
                                           'capability': 'tab:Faktury',
                                           'function': 'list_settlements',
                                           'module': 'app.db.dao_payments'},

@@ -284,6 +284,7 @@ class FakturyPage(QWidget):
         self._generation_progress = None
         self.generation_progress.connect(self._update_generation_progress)
         self._settlement_reads = TaskRunner(self)
+        self._settlement_request = None
         self._refresh_later.setSingleShot(True)
         self._refresh_later.setInterval(250)
         self._refresh_later.timeout.connect(self.refresh_async)
@@ -656,24 +657,37 @@ class FakturyPage(QWidget):
         value = self.firma_combo.currentData()
         return -value if isinstance(value, int) and value < 0 else None
 
+    def _settlement_filters(self):
+        filters = {"firma_id": self._selected_company_id(), "search": self.settlement_search.text()}
+        if (contractor := self._selected_contractor_id()) is not None:
+            filters["kontrahent_id"] = contractor
+        return filters
+
     def _refresh_settlements_async(self):
-        search = self.settlement_search.text()
+        filters = self._settlement_filters()
         actor = self.pracownik_id
+        if filters != self._settlement_request:
+            self._settlement_request = filters
+            self.settlement_table.setRowCount(0)
+        self.settlement_search.setToolTip("")
 
         def loaded(rows):
-            if search == self.settlement_search.text():
+            if filters == self._settlement_filters():
                 self._fill_settlements(rows)
 
         def failed(exc):
-            self.settlement_table.setRowCount(0)
-            self.settlement_search.setToolTip('Nie udało się wczytać rozliczeń: ' + str(exc))
+            if filters == self._settlement_filters():
+                self.settlement_table.setRowCount(0)
+                self.settlement_search.setToolTip('Nie udało się wczytać rozliczeń: ' + str(exc))
 
-        self._settlement_reads.submit(lambda: list_settlements(actor, None, search), loaded, failed)
+        self._settlement_reads.submit(lambda: list_settlements(actor, **filters), loaded, failed, key=filters)
 
     def _fill_settlements(self, rows=None):
         try:
             if rows is None:
-                rows = list_settlements(self.pracownik_id, None, self.settlement_search.text())
+                self._settlement_reads.invalidate()
+                self._settlement_request = self._settlement_filters()
+                rows = list_settlements(self.pracownik_id, **self._settlement_request)
         except PermissionError:
             self.settlement_table.setRowCount(0)
             return
@@ -743,8 +757,9 @@ class FakturyPage(QWidget):
         layout = self.tab_dodatkowe.layout()
         self.extra_activities = ExtraActivitiesPage(
             self.pracownik_id, list_companies(self.pracownik_id), list_employees(), self.tab_dodatkowe,
-            month=self._current_month(),
+            month=self._current_month(), defer_load=True, buyer_filter=self.firma_combo,
         )
+        self.extra_activities.refresh()
         self.extra_activities.activities_changed.connect(self.refresh_async)
         self.extra_activities.open_task.connect(self._open_extra_task)
         layout.addWidget(self.extra_activities)
@@ -1266,11 +1281,11 @@ class FakturyPage(QWidget):
 
     def refresh_async(self):
         self._load_buyer_filters_async()
+        if self.tabs.currentWidget() is self.tab_rozliczenia:
+            self._refresh_settlements_async()
         if self.positions_table.state() == QAbstractItemView.State.EditingState:
             self._refresh_later.start()
             return
-        if self.tabs.currentWidget() is self.tab_rozliczenia:
-            self._refresh_settlements_async()
         request = (self._current_period(), self._selected_company_id(), self._selected_contractor_id())
         actor = self.pracownik_id
         started = perf_counter()

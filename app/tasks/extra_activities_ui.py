@@ -191,7 +191,7 @@ class ExtraActivitiesPage(QWidget):
     open_task = pyqtSignal(int)
     activities_changed = pyqtSignal()
 
-    def __init__(self, actor_id, companies, employees, parent=None, *, month=None, defer_load=False):
+    def __init__(self, actor_id, companies, employees, parent=None, *, month=None, defer_load=False, buyer_filter=None):
         super().__init__(parent)
         self.actor_id, self.companies, self.employees = actor_id, companies, employees
         self._reads = TaskRunner(self) if defer_load else None
@@ -199,16 +199,20 @@ class ExtraActivitiesPage(QWidget):
         self.rows = []
         layout = QVBoxLayout(self)
         filters = QHBoxLayout()
-        self.company_filter = QComboBox()
-        self.company_filter.addItem("Wszyscy klienci", None)
-        for company in companies:
-            self.company_filter.addItem(company_display_name(company), company["id"])
+        self.company_filter = buyer_filter
+        if buyer_filter is None:
+            self.company_filter = QComboBox()
+            self.company_filter.addItem("Wszyscy klienci", None)
+            for company in companies:
+                self.company_filter.addItem(company_display_name(company), company["id"])
+            filters.addWidget(QLabel("Klient:"))
+            filters.addWidget(self.company_filter)
         self.month = MonthPicker(month or date.today().strftime("%Y-%m"))
         self.state_filter = QComboBox()
         self.state_filter.addItem("Wszystkie", None)
         for state, label in STATES.items():
             self.state_filter.addItem(label, state)
-        for label, widget in (("Klient:", self.company_filter), ("Miesiąc:", self.month), ("Stan czynności:", self.state_filter)):
+        for label, widget in (("Miesiąc:", self.month), ("Stan czynności:", self.state_filter)):
             filters.addWidget(QLabel(label))
             filters.addWidget(widget)
         filters.addStretch()
@@ -250,6 +254,9 @@ class ExtraActivitiesPage(QWidget):
 
         def read():
             company, month, state = scope
+            # The invoice buyer filter also includes external contractors, who have no activities.
+            if company is not None and company < 0:
+                return []
             return dao_services.list_extra_activities(actor, firma_id=company, miesiac=month, state=state)
 
         if self._reads is not None:
@@ -311,8 +318,9 @@ class ExtraActivitiesPage(QWidget):
         self.activities_changed.emit()
 
     def _add(self):
+        company = self.company_filter.currentData()
         dialog = ExtraActivityDialog(self.actor_id, self.companies, self.employees, self.month.currentText(),
-                                     self.company_filter.currentData(), self)
+                                     company if company and company > 0 else None, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self._changed()
 

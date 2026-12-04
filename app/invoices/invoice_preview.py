@@ -121,7 +121,8 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
     if verification_url.startswith("https://"):
         visible_url = "\u200b".join(verification_url[index:index + 20] for index in range(0, len(verification_url), 20))
         verification_html = (f'<br><a href="{_escape(verification_url)}">Zweryfikuj fakturę w KSeF</a>'
-                             f'<br><span class="label"><a href="{_escape(verification_url)}">{_escape(visible_url)}</a></span>')
+                             f'<br><span style="font-size: 8pt"><a href="{_escape(verification_url)}">'
+                             f'{_escape(visible_url)}</a></span>')
     qr_html = (f'<img src="{_escape(qr)}" width="120" height="120"><br>' if qr else
                '<span style="color:#8b98a5">Kod QR niedostępny</span><br>')
     buyer_address = " ".join(filter(None, (
@@ -291,8 +292,19 @@ def _write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Ari
     document.setUseDesignMetrics(True)
     document.setDocumentMargin(0)
     document.setHtml(rendered_html)
-    document.setPageSize(QSizeF(writer.width() * metrics.logicalDpiX() / writer.resolution(),
-                               writer.height() * metrics.logicalDpiY() / writer.resolution()))
+    paper = QSizeF(writer.width() * metrics.logicalDpiX() / writer.resolution(),
+                   writer.height() * metrics.logicalDpiY() / writer.resolution())
+    document.setPageSize(paper)
+    if document.pageCount() == 2:
+        # Qt scales the document page onto the printable area. A larger virtual
+        # page keeps the whole short invoice on A4, with fonts at least 10 pt
+        # for the 12 pt body. Longer invoices keep their normal pagination.
+        for scale in (1.05, 1.10, 1.15, 1.20):
+            document.setPageSize(paper * scale)
+            if document.pageCount() == 1:
+                break
+        else:
+            document.setPageSize(paper)
     document.print(writer)
     del writer
 

@@ -3,12 +3,14 @@
 Użycie:  python run_tests.py            (wszystkie testy)
          python run_tests.py -v         (pełne wyjście testów w logu i na konsoli)
          python run_tests.py calendar   (tylko pliki, których nazwa zawiera "calendar")
+    python run_tests.py --shards 3 --shard 0
 
 Log trafia do katalogu logs/tests/ (plik z datą oraz test_results_latest.log).
 Kod wyjścia: 0 gdy wszystkie testy przeszły, 1 gdy którykolwiek zawiódł.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import subprocess
@@ -52,9 +54,15 @@ def count_tests(output: str) -> str:
 
 
 def main(argv: list[str]) -> int:
-    verbose = "-v" in argv
-    patterns = [a for a in argv if not a.startswith("-")]
-    modules = discover(patterns)
+    parser = argparse.ArgumentParser(description="Uruchom testy Biuro w osobnych procesach.")
+    parser.add_argument("-v", action="store_true", dest="verbose")
+    parser.add_argument("--shards", type=int, default=1)
+    parser.add_argument("--shard", type=int, default=0)
+    parser.add_argument("patterns", nargs="*")
+    args = parser.parse_args(argv)
+    if not 0 <= args.shard < args.shards:
+        parser.error("--shard musi mieścić się w zakresie od 0 do --shards - 1")
+    modules = discover(args.patterns)[args.shard::args.shards]
     if not modules:
         print("Nie znaleziono żadnych plików testowych.")
         return 1
@@ -70,12 +78,12 @@ def main(argv: list[str]) -> int:
 
     for module in modules:
         print(f"[{len(summary) + 1}/{len(modules)}] {module} ...", end=" ", flush=True)
-        code, output, seconds = run_module(module, verbose)
+        code, output, seconds = run_module(module, args.verbose)
         status = "OK" if code == 0 else "BŁĄD"
         summary.append((module, status, count_tests(output), seconds))
         print(f"{status} ({count_tests(output)} testów, {seconds:.2f}s)")
         lines += [f"\n### {module} — {status} ({seconds:.2f}s)", "-" * 70, output.rstrip()]
-        if verbose or code != 0:
+        if args.verbose or code != 0:
             print(output.rstrip())
 
     failed = [s for s in summary if s[1] != "OK"]

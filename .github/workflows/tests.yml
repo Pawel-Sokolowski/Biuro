@@ -53,9 +53,13 @@ jobs:
             requirements-platnik-agent.txt
           if-no-files-found: error
 
-  unittest:
+  unittest-shard:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
     services:
       postgres:
         image: postgres:17
@@ -99,30 +103,30 @@ jobs:
           python -m pip check
           python migrate_db.py
           python migrate_db.py
-      - name: Verify the Płatnik agent queue and permissions
-        run: python -m unittest tests.test_platnik_gui_agent tests.test_platnik_gui_queue tests.test_platnik_filing
       - name: Check Python correctness
+        if: matrix.shard == 0
         run: |
           python -m pip install --require-hashes -r requirements-build.lock
           python -m ruff check app tests
           python scripts/generate_office_api.py --check
           python -m mypy --follow-imports=skip app/utils/money.py app/reports/dto.py app/utils/table_records.py app/utils/import_source.py app/utils/background.py app/email/notification_types.py
-      - name: Check office service and employee timers
-        run: python -m unittest tests.test_office_service tests.test_office_https tests.test_employee_timers tests.test_company_timers tests.test_review_timer_document_fixes tests.test_delivery_and_sync_db
-      - name: Check desktop startup and company forms
-        timeout-minutes: 4
-        run: python -m unittest -v tests.test_ui_smoke
-      - name: Check Płatnik forms and filing setup
-        run: python -m unittest tests.test_platnik_connection tests.test_platnik_declarations tests.test_monthly_obligations tests.test_checking_refresh tests.test_enova_query_defaults tests.test_enova_checking tests.test_enova_settings_and_jpk tests.test_payment_parser_contractors tests.test_report_import_review_fixes tests.test_civil_owners_authorities tests.test_contract_pack tests.test_power_of_attorney tests.test_email_signature tests.test_monthly_delivery_sorting tests.test_worker_activity tests.test_worker_monitor tests.test_background_worker tests.test_ezla_sync tests.test_ezla_report tests.test_ezla_enova_export tests.test_platnik_holidays tests.test_holiday_mailing tests.test_bulk_mail tests.test_import_mail_workflows
-      - name: Run all test modules
-        run: python run_tests.py
+      - name: Run this group of test modules
+        run: python run_tests.py --shards 3 --shard ${{ matrix.shard }}
       - name: Retain test results
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: test-results
+          name: test-results-${{ matrix.shard }}
           path: logs/tests/
           if-no-files-found: ignore
+
+  unittest:
+    runs-on: ubuntu-24.04
+    needs: unittest-shard
+    if: always()
+    steps:
+      - name: Require every test group to pass
+        run: test "${{ needs.unittest-shard.result }}" = success
 
   windows-release:
     runs-on: windows-2025
@@ -213,6 +217,11 @@ jobs:
             $env:QT_QPA_PLATFORM = $savedPlatform
           }
           Get-Content $env:BIO_SMOKE_OUTPUT
+          $buildId = (Get-Content 'dist\Biuro\_internal\app\BUILD_ID' -Raw).Trim()
+          if ($buildId -ne (git rev-parse --short=12 HEAD)) { throw 'Packaged build identifier does not match the checkout' }
+          if ((Get-Content $env:BIO_SMOKE_OUTPUT -Raw | ConvertFrom-Json).build_id -ne $buildId) {
+            throw 'The packaged program reported a different build identifier'
+          }
           @'
           import json
           from pathlib import Path

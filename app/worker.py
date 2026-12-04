@@ -87,10 +87,12 @@ def reminders_job(stop=None):
 
 def invoices_job():
     from app.db.dao_conn import get_conn
+    from app.invoices.invoice_delivery import recover_confirmed_deliveries
     from app.invoices.ksef_submission import process_invoice_batch
     # Queue entries record the user, sender and reviewed recipients. Never select
     # all drafts or all issued invoices, and never resubmit an invoice to KSeF.
     with get_conn() as conn:
+        recover_confirmed_deliveries(conn)
         rows = conn.execute("""WITH due AS (
             SELECT id FROM faktury WHERE invoice_email_status IN ('queued','failed_before_send')
               AND invoice_email_actor_id IS NOT NULL AND cancelled_at IS NULL
@@ -289,10 +291,10 @@ def serve(*, once=False, stop=None):
         except Exception as error:
             # One unrecoverable request must not keep every other job from starting.
             logger.error('worker_recovery_failed error_type=%s', type(error).__name__)
-        from app.version import __version__
+        from app.version import BUILD_ID, __version__
         from app.services.worker_setup import worker_env_path
         instance = {'id':uuid.uuid4().hex,'host':socket.gethostname(),'pid':os.getpid(),
-                    'version':__version__,'executable':str(Path(sys.executable).resolve()),
+                    'version':__version__,'build_id':BUILD_ID,'executable':str(Path(sys.executable).resolve()),
                     'config_file':str(worker_env_path()),
                     'started_at':datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()}
         last_leader_check = 0.0

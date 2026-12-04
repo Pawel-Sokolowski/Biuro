@@ -1,6 +1,5 @@
 """Paced campaigns with one message per recipient."""
 from app.remote.boundary import endpoint as office_endpoint
-from calendar import monthrange
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from email.utils import getaddresses
@@ -15,7 +14,7 @@ from app.email.email_actions import choose_copy_folder, send_email_smtp
 from app.email import email_storage
 from app.security.authorization import allowed_tabs, assigned_company_ids
 from app.utils.background import CommandRunner
-from app.utils.months import month_bounds
+from app.utils.months import document_deadline, month_bounds
 
 
 def client_addresses(value):
@@ -73,11 +72,9 @@ def overdue_documents(actor_id, month):
               AND (NULLIF(f.data_zakonczenia_obslugi, '') IS NULL OR f.data_zakonczenia_obslugi >= %s)
         """, (month, company_ids, end, start)).fetchall()
 
-    last_day = monthrange(deadline_month.year, deadline_month.month)[1]
     result = {}
     for company_id, day in rows:
-        day = day if day in range(1, 32) else 7
-        deadline = deadline_month.replace(day=min(day, last_day))
+        deadline = document_deadline(deadline_month, day)
         if deadline < today:
             result[company_id] = deadline.isoformat()
     return result

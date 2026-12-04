@@ -24,6 +24,10 @@ Dla Płatnika można powtarzać `--nip`. Dobierz ten sam okres i listę płatnik
 przed i po zmianie. Opcja `--plan wynik.sqlplan` zapisuje rzeczywisty plan do
 nowego pliku i wymaga uprawnienia SHOWPLAN. Plik planu może zawierać parametry,
 w tym NIP, i nazwy obiektów bazy. Przechowuj go lokalnie.
+Po zapisaniu planu skrypt wypisuje najbardziej obciążone operatory według
+logicznych odczytów, przeczytane i zwrócone wiersze oraz liczbę wykonań.
+Pokazuje też szacunki SQL Server dotyczące brakujących indeksów. Raport nie
+wypisuje wartości parametrów ani nie zmienia indeksów.
 
 Porównaj logiczne odczyty i rzeczywistą liczbę wykonań operatorów dla miesiąca
 i pełnego roku. W Enovie sprawdź powtarzające się odczyty Dziennika i

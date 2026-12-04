@@ -10,6 +10,12 @@
 #ifnexist MyBuildDir + "\Biuro.exe"
   #error "Build dist\Biuro first: python -m PyInstaller --clean --noconfirm packaging\biuro.spec"
 #endif
+#ifnexist MyBuildDir + "\_internal\app\BUILD_ID"
+  #error "Build identifier missing from the PyInstaller distribution"
+#endif
+#define BuildHandle FileOpen(MyBuildDir + "\_internal\app\BUILD_ID")
+#define MyBuildId Trim(FileRead(BuildHandle))
+#expr FileClose(BuildHandle)
 
 ; Refuse to package an incomplete one-folder distribution.
 #ifnexist MyBuildDir + "\_internal\PyQt6\Qt6\bin\Qt6Core.dll"
@@ -59,7 +65,7 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 OutputDir=output
-OutputBaseFilename=Biuro-Setup-{#MyAppVersion}
+OutputBaseFilename=Biuro-Setup-{#MyAppVersion}-{#MyBuildId}
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern

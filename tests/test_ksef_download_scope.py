@@ -4,7 +4,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QMessageBox, QWidget
 
 from app.invoices import faktury_ui
 from app.invoices.faktury_ui import FakturyPage
@@ -14,7 +14,10 @@ from tests.base import DbTestCase
 class KsefDownloadScopeTests(DbTestCase):
     def _page(self, firma_id):
         page = FakturyPage.__new__(FakturyPage)
+        QWidget.__init__(page)
+        self.addCleanup(page.close)
         page._ksef_send_worker = None
+        page._pdf_delivery_busy = False
         page._selected_company_id = lambda: firma_id
         page._current_period = lambda: "2026-10"
         page._start_ksef_download = mock.Mock()

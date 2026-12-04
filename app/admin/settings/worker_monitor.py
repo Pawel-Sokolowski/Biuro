@@ -199,7 +199,7 @@ class WorkerMonitor(QWidget):
         if instance:
             label = 'Ostatnio zgłoszony proces' if stale else 'Działający worker'
             self.instance_info.setText(
-                f"{label}: {instance.get('host','—')}, PID {instance.get('pid','—')}, wersja {instance.get('version','—')}\n"
+                f"{label}: {instance.get('host','—')}, PID {instance.get('pid','—')}, wersja {instance.get('version','—')}, kompilacja {instance.get('build_id','—')}\n"
                 f"Uruchomiony: {instance.get('started_at','—')}\nPlik: {instance.get('executable','—')}\n"
                 f"Konfiguracja: {instance.get('config_file','—')}\n"
                 f"Harmonogram odczytany: {heartbeat.get('settings_checked_at') or '—'}. "

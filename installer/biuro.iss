@@ -18,6 +18,18 @@
 #ifnexist MyBuildDir + "\_internal\PyQt6\Qt6\plugins\platforms\qwindows.dll"
   #error "Qt Windows platform plugin missing from the PyInstaller distribution"
 #endif
+#ifnexist MyBuildDir + "\_internal\PyQt6\Qt6\plugins\platforms\qoffscreen.dll"
+  #error "Qt offscreen platform plugin missing from the PyInstaller distribution"
+#endif
+#ifnexist MyBuildDir + "\_internal\app\invoices\fonts\LiberationSans-Regular.ttf"
+  #error "Invoice PDF regular font missing from the PyInstaller distribution"
+#endif
+#ifnexist MyBuildDir + "\_internal\app\invoices\fonts\LiberationSans-Bold.ttf"
+  #error "Invoice PDF bold font missing from the PyInstaller distribution"
+#endif
+#ifnexist MyBuildDir + "\_internal\app\invoices\fonts\OFL-Liberation.txt"
+  #error "Invoice PDF font license missing from the PyInstaller distribution"
+#endif
 #ifnexist MyBuildDir + "\_internal\msvcp140_1.dll"
   #error "MSVCP140_1.dll missing from the PyInstaller distribution"
 #endif

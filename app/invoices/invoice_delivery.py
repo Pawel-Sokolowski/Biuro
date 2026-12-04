@@ -3,10 +3,8 @@ from app.remote.boundary import endpoint as office_endpoint
 import json
 import base64
 import hashlib
-import os
 from pathlib import Path
 import re
-import tempfile
 from app.db.dao_conn import get_conn
 from app.invoices.ksef_client import KsefError
 
@@ -129,7 +127,7 @@ def queue_deliveries(plans, actor_id, account_id):
 
 def official_pdf(invoice, xml_path):
     from app.invoices.ksef_sync import parse_fa3_invoice
-    from app.invoices.invoice_preview import _qr_data_url, invoice_html, write_invoice_pdf
+    from app.invoices.invoice_preview import _qr_data_url, invoice_attachment_font, invoice_html, write_invoice_pdf
     raw = Path(xml_path).read_bytes()
     digest = base64.b64encode(hashlib.sha256(raw).digest()).decode('ascii')
     if digest != invoice.get('ksef_hash_faktury'):
@@ -154,17 +152,12 @@ def official_pdf(invoice, xml_path):
     if not official.get('ksef_numer') or not official['_qr_data_url']:
         raise KsefError('PDF do wysyłki wymaga numeru KSeF i poprawnie wygenerowanego kodu QR.')
     destination = Path(xml_path).with_suffix('.pdf')
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=destination.parent, suffix='.pdf', delete=False) as handle:
-            temporary = Path(handle.name)
-        write_invoice_pdf(temporary, invoice_html(official,data['positions']), title='Faktura '+data['number'])
-        if not temporary.read_bytes().startswith(b'%PDF'):
-            raise OSError('Nie udało się wygenerować PDF faktury.')
-        os.replace(temporary,destination)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    family = invoice_attachment_font()
+    write_invoice_pdf(
+        destination, invoice_html(official, data['positions'], font_family=family),
+        title='Faktura ' + data['number'], font_family=family,
+        required_text=('Sprzedawca', 'Ilość', data['number'], official['ksef_numer']),
+    )
     return str(destination)
 
 

@@ -15,7 +15,7 @@ def run():
     from app.documents import upl_paper, pel_paper, pel_z
     from app.documents.print_renderer import paint_overlay
     from app.invoices.fa3_builder import _schema
-    from app.invoices.invoice_preview import write_invoice_pdf
+    from app.invoices.invoice_preview import invoice_attachment_font, write_invoice_pdf
     from pypdf import PdfReader
     output = Path(os.environ.get('BIO_SMOKE_OUTPUT') or get_data_dir() / 'logs' / 'release-smoke.json')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -66,9 +66,9 @@ def run():
             path = Path(temp)
             fill_template('00_framework', {'name': 'Żółć & Example', 'agreement_date': '06.11.2026'}, path / 'contract.docx')
             result['checks'].append('docxtpl')
-            write_invoice_pdf(path / 'invoice.pdf', '<html><body><p style="font-size:12pt">Próba PDF — 123,45 zł</p></body></html>')
-            if not PdfReader(path / 'invoice.pdf').pages:
-                raise RuntimeError('Invoice PDF is empty')
+            label, amount = 'Zażółć gęślą jaźń', '123,45 zł'
+            write_invoice_pdf(path / 'invoice.pdf', f'<p><b>{label}</b> {amount}</p>',
+                              font_family=invoice_attachment_font(), required_text=(label, amount))
             paint_overlay([{'size': (595,842), 'text': [(50,700,'Próba pełnomocnictwa',400)]}], path / 'overlay.pdf')
             if not PdfReader(path / 'overlay.pdf').pages:
                 raise RuntimeError('Overlay PDF is empty')

@@ -5,9 +5,9 @@ import tempfile
 from pathlib import Path
 from unittest import TestCase, mock
 
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from pypdf import PdfReader
-from app.invoices.invoice_preview import invoice_html, write_invoice_pdf
+from app.invoices.invoice_preview import InvoicePreviewDialog, invoice_html, write_invoice_pdf
 from app.invoices.ksef import ksef_url
 
 _app = QApplication.instance() or QApplication(['invoice-pdf-quality'])
@@ -89,6 +89,38 @@ class InvoicePdfQualityTests(TestCase):
             with mock.patch('app.invoices.ksef.get_setting', return_value=None):
                 expected = ksef_url(invoice['ksef_numer'], invoice)
             self.assertIn(expected, [ref.get_object().get('/A', {}).get('/URI') for ref in page['/Annots']])
+
+    def test_save_from_preview_preserves_column_wrapping_when_window_is_resized(self):
+        invoice = {**INVOICE, 'id': 42,
+                   'nabywca_pelna': 'Długa nazwa kupującego spółka z ograniczoną odpowiedzialnością',
+                   'nabywca_adres': 'UL. PRZYKŁADOWA DŁUGA NAZWA ULICY 5/3'}
+        service = 'Podpis kwalifikowany rSign - 3 lata'
+        position = {'nazwa': service, 'ilosc': 1, 'cena_netto': 100, 'netto': 100, 'vat': 23, 'brutto': 123}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'invoice.pdf'
+            with (
+                mock.patch('app.invoices.invoice_preview.get_setting', side_effect=SETTINGS.get),
+                mock.patch('app.invoices.invoice_preview.get_invoice_positions', return_value=[position]),
+                mock.patch('app.invoices.ksef.get_setting', return_value=None),
+                mock.patch.object(QFileDialog, 'getSaveFileName', return_value=(str(path), '')),
+                mock.patch.object(QMessageBox, 'information'),
+                mock.patch.object(QMessageBox, 'warning') as warning,
+            ):
+                dialog = InvoicePreviewDialog(invoice)
+                self.addCleanup(dialog.close)
+                dialog.show()
+                _app.processEvents()
+                width = dialog.preview.document().textWidth()
+                dialog.resize(870, 750)
+                _app.processEvents()
+                self.assertEqual(dialog.preview.document().textWidth(), width)
+                dialog._save_pdf()
+                warning.assert_not_called()
+            page, = PdfReader(path).pages
+            lines = [' '.join(line.split()) for line in page.extract_text(extraction_mode='layout').splitlines()]
+            self.assertTrue(any(service in line and '100.00' in line for line in lines), lines)
+            self.assertTrue(any('Wartość netto' in line and 'Wartość brutto' in line for line in lines), lines)
+            self.assertTrue(any(f"{invoice['nabywca_adres']} 71-450 Szczecin" in line for line in lines), lines)
 
     def test_long_invoice_still_uses_multiple_a4_pages(self):
         positions = [{'nazwa': f'Usługa {i:03d}', 'ilosc': 1, 'cena_netto': 100, 'netto': 100,

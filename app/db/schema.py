@@ -7,7 +7,7 @@ from app.remote.boundary import endpoint as office_endpoint
 from pathlib import Path
 from app.db.schema_baseline import init_db as _baseline_init_db
 from app.db.dao_conn import get_conn
-from app.db.unread_mail_index_schema import VERSION as SCHEMA_VERSION
+from app.db.invoice_email_mode_schema import VERSION as SCHEMA_VERSION
 
 
 def init_db():
@@ -59,6 +59,8 @@ def init_db():
         apply_workflow_indexes(conn)
         from app.db.unread_mail_index_schema import apply as apply_unread_mail_index
         apply_unread_mail_index(conn)
+        from app.db.invoice_email_mode_schema import apply as apply_invoice_email_mode
+        apply_invoice_email_mode(conn)
 
 
 @office_endpoint('app.db.schema.schema_is_current')

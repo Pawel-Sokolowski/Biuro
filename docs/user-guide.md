@@ -135,9 +135,14 @@ Zaznacz **Po przyjęciu w KSeF wyślij PDF do klienta** przed wysyłką dokument
 Program pokaże nadawcę i odbiorców do zatwierdzenia. Kolejność jest następująca:
 przyjęcie w KSeF, nadanie numeru, pobranie i sprawdzenie XML, wygenerowanie PDF
 z numerem i urzędowym QR, wysyłka z zatwierdzonego konta pocztowego. PDF powstaje
-na podstawie przyjętego XML, a nie późniejszych zmian w kartotece. Adresaci są
-utrwalani w kolejce. Przycisk **Wyślij PDF e-mailem** umożliwia wysyłkę również
-faktur mających już numer KSeF. Stan wysyłki jest widoczny w tabeli faktur.
+na podstawie przyjętego XML. Adresaci są utrwalani w kolejce.
+
+Przycisk **Wyślij PDF e-mailem** obsługuje dokumenty przyjęte w KSeF oraz
+faktury wystawione lokalnie dla osób fizycznych i firm. W podglądzie każda
+faktura ma osobny adres odbiorcy i wskazane źródło PDF. Dla faktury lokalnej
+Biuro tworzy PDF z zapisanego dokumentu i wysyła go pocztą bez połączenia
+z KSeF. Faktury oczekujące na przyjęcie są pomijane. Stan wysyłki jest widoczny
+w tabeli faktur.
 Komunikat **Wysłano PDF · sprawdź kopię** oznacza potwierdzony odbiór przez
 SMTP i brak potwierdzenia zapisu lub synchronizacji kopii w folderze Wysłane.
 Niepewny wynik SMTP wymaga sprawdzenia; program nie ponawia automatycznie

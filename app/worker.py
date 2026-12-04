@@ -95,18 +95,20 @@ def invoices_job():
             SELECT id FROM faktury WHERE invoice_email_status IN ('queued','failed_before_send')
               AND invoice_email_actor_id IS NOT NULL AND cancelled_at IS NULL
               AND (invoice_email_next_attempt_at IS NULL OR invoice_email_next_attempt_at <= now())
-              AND (ksef_numer IS NOT NULL OR ksef_status IN ('wysylanie','oczekuje','do_sprawdzenia','przyjeta'))
+              AND (invoice_email_mode = 'local' OR ksef_numer IS NOT NULL
+                   OR ksef_status IN ('wysylanie','oczekuje','do_sprawdzenia','przyjeta'))
               AND NOT EXISTS (SELECT 1 FROM faktury_kosz t WHERE t.faktura_id=faktury.id AND t.restored_at IS NULL)
             ORDER BY invoice_email_next_attempt_at NULLS FIRST, id LIMIT 50 FOR UPDATE SKIP LOCKED
         )
         UPDATE faktury f SET invoice_email_attempts=f.invoice_email_attempts+1,
             invoice_email_next_attempt_at=now()+make_interval(mins => LEAST(f.invoice_email_attempts+1,30))
-        FROM due WHERE f.id=due.id RETURNING f.id,f.invoice_email_actor_id""").fetchall()
+        FROM due WHERE f.id=due.id RETURNING f.id,f.invoice_email_actor_id,f.invoice_email_mode""").fetchall()
     sent, errors = 0, 0
     for row in rows:
-        result = process_invoice_batch([row['id']], row['invoice_email_actor_id'], send=False)
+        options = {'include_local': True} if row.get('invoice_email_mode') == 'local' else {}
+        result = process_invoice_batch([row['id']], row['invoice_email_actor_id'], send=False, **options)
         sent += sum(entry.get('delivery', {}).get('status') == 'sent'
-                    for entry in result['accepted'] if entry.get('delivery'))
+                    for entry in result['accepted'] + result.get('local_deliveries', []) if entry.get('delivery'))
         errors += len(result['errors'])
     if errors:
         raise RuntimeError(f'Błędy {errors} wysyłek. Szczegóły przy fakturach; niepewne wysyłki nie są ponawiane.')

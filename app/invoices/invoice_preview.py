@@ -93,7 +93,7 @@ def _qr_data_url(invoice: dict) -> str:
         return ""
 
 
-def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Arial") -> str:
+def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Arial", show_ksef=True) -> str:
     from app.invoices.invoice_identity import with_seller_identity
     invoice = with_seller_identity(invoice)
     frozen = invoice.get('_seller_frozen')
@@ -115,8 +115,8 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
     seller_regon, seller_country, seller_email = (seller_detail(field) for field in ("regon", "kraj", "email"))
     logo = get_setting("faktury_logo_data") or ""
     logo_html = f'<img src="{_escape(logo)}" width="180"><br>' if logo.startswith("data:image/") else ""
-    qr = invoice.get("_qr_data_url") or _qr_data_url(invoice)
-    verification_url = ksef_url(invoice.get("ksef_numer"), invoice=invoice) if invoice.get("ksef_numer") else ""
+    qr = (invoice.get("_qr_data_url") or _qr_data_url(invoice)) if show_ksef else ""
+    verification_url = ksef_url(invoice["ksef_numer"], invoice=invoice) if show_ksef and invoice.get("ksef_numer") else ""
     verification_html = ""
     if verification_url.startswith("https://"):
         visible_url = "\u200b".join(verification_url[index:index + 20] for index in range(0, len(verification_url), 20))
@@ -156,6 +156,14 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
     if len(number_part) >= 3 and re.fullmatch(r"\d{8}", number_part[1]):
         # Data z numeru KSeF to faktyczna data nadania; ksef_data w starszych importach bywa datą pobrania.
         ksef_date = f"{number_part[1][:4]}-{number_part[1][4:6]}-{number_part[1][6:]}"
+    ksef_heading = (
+        f'<b>Nr KSeF:</b><br><span class="ksef-head">{_escape(invoice.get("ksef_numer") or "—")}</span><br>'
+        f'<span class="label">Data przyjęcia do KSeF:</span><br><b>{_escape(ksef_date or "—")}</b><br>'
+    ) if show_ksef else ""
+    ksef_verification = (
+        f'<td width="40%" align="center">{qr_html}<span class="label">'
+        f'Zeskanuj kod, aby zweryfikować fakturę w KSeF</span>{verification_html}</td>'
+    ) if show_ksef else ""
     return f"""
     <html><head><style>
       body {{ background-color: white; font-family: '{font_family}'; font-size: {INVOICE_FONT_PT:g}pt; color: #111; margin: 10px; }}
@@ -178,8 +186,7 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
         <td width="45%">{logo_html}</td>
         <td width="55%" align="right"><div class="doc-title">{document_title} nr</div>
         <div class="doc-number">{_escape(document_number)}</div><br>
-        <b>Nr KSeF:</b><br><span class="ksef-head">{_escape(invoice.get('ksef_numer') or '—')}</span><br>
-        <span class="label">Data przyjęcia do KSeF:</span><br><b>{_escape(ksef_date or '—')}</b><br>
+        {ksef_heading}
         <span class="label">Data wystawienia:</span> <b>{_escape(invoice.get('data_wystawienia'))}</b><br>
         <span class="label">Data sprzedaży:</span> <b>{_escape(invoice.get('data_sprzedazy'))}</b></td>
       </tr></table>
@@ -215,7 +222,7 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
           <tr><td><b>Termin zapłaty</b></td><td>{_escape(invoice.get('termin_platnosci'))}</td></tr>
           <tr><td><b>Numer rachunku</b></td><td style="white-space: nowrap">{_escape(account)}</td></tr>
         </table></td>
-        <td width="40%" align="center">{qr_html}<span class="label">Zeskanuj kod, aby zweryfikować fakturę w KSeF</span>{verification_html}</td>
+        {ksef_verification}
       </tr></table>
     </body></html>
     """

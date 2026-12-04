@@ -61,6 +61,13 @@ datas = [
     (str(APP / "db" / "migrations"), "app/db/migrations"),
     (str(APP / "invoices" / "schemas"), "app/invoices/schemas"),
 ]
+# Offscreen Qt on Windows cannot depend on the desktop user's fonts.
+invoice_fonts = APP / "invoices" / "fonts"
+for filename in ("LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "OFL-Liberation.txt"):
+    source = invoice_fonts / filename
+    if not source.is_file():
+        raise SystemExit(f"Missing invoice PDF resource: {source}")
+    datas.append((str(source), "app/invoices/fonts"))
 CALDAV_PACKAGES = ["caldav", "icalendar", "recurring_ical_events", "niquests", "lxml", "tzdata"]
 for pkg in CALDAV_PACKAGES:
     datas += collect_data_files(pkg)

@@ -181,7 +181,11 @@ jobs:
             'PyQt6\Qt6\bin\Qt6Widgets.dll',
             'PyQt6\Qt6\bin\Qt6WebEngineCore.dll',
             'PyQt6\Qt6\bin\QtWebEngineProcess.exe',
-            'PyQt6\Qt6\plugins\platforms\qwindows.dll'
+            'PyQt6\Qt6\plugins\platforms\qwindows.dll',
+            'PyQt6\Qt6\plugins\platforms\qoffscreen.dll',
+            'app\invoices\fonts\LiberationSans-Regular.ttf',
+            'app\invoices\fonts\LiberationSans-Bold.ttf',
+            'app\invoices\fonts\OFL-Liberation.txt'
           )
           foreach ($relative in $required) {
             if (-not (Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)) {
@@ -201,7 +205,13 @@ jobs:
           Check-Process '.\dist\Biuro\Biuro.exe' '--migrate --non-interactive'
           Check-Process '.\dist\Biuro\Biuro.exe' '--migrate --non-interactive'
           $env:BIO_SMOKE_OUTPUT = "$env:RUNNER_TEMP\packaged-smoke.json"
-          Check-Process '.\dist\Biuro\Biuro.exe' '--smoke-test'
+          $savedPlatform = $env:QT_QPA_PLATFORM
+          try {
+            $env:QT_QPA_PLATFORM = 'offscreen'
+            Check-Process '.\dist\Biuro\Biuro.exe' '--smoke-test'
+          } finally {
+            $env:QT_QPA_PLATFORM = $savedPlatform
+          }
           Get-Content $env:BIO_SMOKE_OUTPUT
           @'
           import json

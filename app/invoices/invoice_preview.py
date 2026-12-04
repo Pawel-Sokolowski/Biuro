@@ -11,9 +11,11 @@ import re
 import tempfile
 from pathlib import Path
 from decimal import Decimal, InvalidOperation
+from functools import cache
+from unicodedata import normalize
 
 from PyQt6.QtCore import QMarginsF, QSizeF, QTimer
-from PyQt6.QtGui import QFont, QImage, QPageLayout, QPageSize, QPdfWriter, QTextDocument
+from PyQt6.QtGui import QFont, QFontDatabase, QImage, QPageLayout, QPageSize, QPdfWriter, QTextDocument
 from PyQt6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QMessageBox, QPushButton, QTextBrowser, QVBoxLayout,
 )
@@ -91,7 +93,7 @@ def _qr_data_url(invoice: dict) -> str:
         return ""
 
 
-def invoice_html(invoice: dict, positions: list[dict]) -> str:
+def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Arial") -> str:
     from app.invoices.invoice_identity import with_seller_identity
     invoice = with_seller_identity(invoice)
     frozen = invoice.get('_seller_frozen')
@@ -156,7 +158,7 @@ def invoice_html(invoice: dict, positions: list[dict]) -> str:
         ksef_date = f"{number_part[1][:4]}-{number_part[1][4:6]}-{number_part[1][6:]}"
     return f"""
     <html><head><style>
-      body {{ background-color: white; font-family: 'Arial'; font-size: {INVOICE_FONT_PT:g}pt; color: #111; margin: 10px; }}
+      body {{ background-color: white; font-family: '{font_family}'; font-size: {INVOICE_FONT_PT:g}pt; color: #111; margin: 10px; }}
       table {{ border-collapse: collapse; }}
       td {{ vertical-align: top; }}
       .doc-title {{ font-size: 13pt; font-weight: bold; text-align: right; }}
@@ -219,7 +221,19 @@ def invoice_html(invoice: dict, positions: list[dict]) -> str:
     """
 
 
-def write_invoice_pdf(path, rendered_html, *, title="Faktura"):
+@cache
+def invoice_attachment_font() -> str:
+    """Load the metric-compatible Arial substitute in the headless Qt process."""
+    fonts = Path(__file__).with_name('fonts')
+    family = 'Liberation Sans'
+    for filename in ('LiberationSans-Regular.ttf', 'LiberationSans-Bold.ttf'):
+        font_id = QFontDatabase.addApplicationFont(str(fonts / filename))
+        if font_id < 0 or family not in QFontDatabase.applicationFontFamilies(font_id):
+            raise OSError('Nie udało się wczytać czcionki PDF faktur. Zaktualizuj instalację Biuro na serwerze.')
+    return family
+
+
+def write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Arial", required_text=()):
     """Validate a complete PDF before replacing an existing destination."""
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
@@ -228,10 +242,19 @@ def write_invoice_pdf(path, rendered_html, *, title="Faktura"):
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, suffix='.pdf', delete=False) as handle:
             temporary = Path(handle.name)
-        _write_invoice_pdf(temporary, rendered_html, title=title)
+        _write_invoice_pdf(temporary, rendered_html, title=title, font_family=font_family)
         try:
-            if not temporary.read_bytes().startswith(b'%PDF') or not PdfReader(temporary).pages:
-                raise OSError('Nie udało się wygenerować pliku PDF.')
+            with temporary.open('rb') as stream:
+                if stream.read(5) != b'%PDF-':
+                    raise OSError('Nie udało się wygenerować pliku PDF.')
+                pages = PdfReader(stream).pages
+                if not pages:
+                    raise OSError('Nie udało się wygenerować pliku PDF.')
+                if required_text:
+                    text = ''.join(page.extract_text() or '' for page in pages)
+                    readable = ''.join(normalize('NFKC', text).split())
+                    if any(''.join(normalize('NFKC', value).split()) not in readable for value in required_text):
+                        raise OSError('W PDF brakuje czytelnej treści faktury. Wiadomość nie została wysłana.')
         except (PdfReadError, ValueError, IndexError) as exc:
             raise OSError('Nie udało się wygenerować poprawnego pliku PDF.') from exc
         os.replace(temporary, path)
@@ -240,7 +263,7 @@ def write_invoice_pdf(path, rendered_html, *, title="Faktura"):
             temporary.unlink(missing_ok=True)
 
 
-def _write_invoice_pdf(path, rendered_html, *, title="Faktura"):
+def _write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Arial"):
     """Qt's reentrant document/PDF classes also support background delivery jobs."""
     writer = QPdfWriter(str(path))
     writer.setResolution(600)
@@ -254,7 +277,7 @@ def _write_invoice_pdf(path, rendered_html, *, title="Faktura"):
     metrics.setDotsPerMeterX(round(96 / 0.0254))
     metrics.setDotsPerMeterY(round(96 / 0.0254))
     document.documentLayout().setPaintDevice(metrics)
-    font = QFont("Arial")
+    font = QFont(font_family)
     font.setPointSizeF(INVOICE_FONT_PT)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     document.setDefaultFont(font)

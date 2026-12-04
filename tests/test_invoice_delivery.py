@@ -2,10 +2,12 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from email import policy
 from email.parser import BytesParser
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import shutil
@@ -14,20 +16,21 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 from PyQt6.QtWidgets import QApplication, QScrollArea, QPushButton
+from pypdf import PdfReader, PdfWriter
 from app.invoices import invoice_delivery as delivery
 from app.invoices.fa3_builder import build_fa3_xml
 from app.invoices.ksef_client import KsefError
 from app.invoices.ksef import ksef_url
 from app.companies import company_form
 
-SELLER={'nip':'9876543210','name':'Official Seller','address':'Sender Street 1'}
+SELLER={'nip':'9876543210','name':'Official Seller Łódź','address':'Sender Street 1'}
 INVOICE={'id':1,'firma_id':2,'eksportowana':1,'numer':'FV/1/2026','data_wystawienia':'2026-11-01',
-         'data_sprzedazy':'2026-10-31','nabywca_nip':'1234567890','nabywca_pelna':'Official Buyer',
+         'data_sprzedazy':'2026-10-31','nabywca_nip':'1234567890','nabywca_pelna':'Official Buyer Żółć',
          'nabywca_adres':'Buyer Street 7','kwota_netto':100,'kwota_brutto':123,
          'ksef_status':'przyjeta','ksef_numer':'9876543210-20261101-123456789ABC-12','ksef_srodowisko_wysylki':'test',
          'ksef_nip_wysylki':SELLER['nip'],'invoice_email_status':'queued',
          'invoice_email_account_id':8,'invoice_email_recipients':json.dumps(['invoices@example.com'])}
-POSITION={'nazwa':'Accounting consultation','ilosc':1,'cena_netto':100,'vat':23}
+POSITION={'nazwa':'Usługa księgowa','ilosc':1,'cena_netto':100,'vat':23}
 
 
 class InvoiceDeliveryTests(unittest.TestCase):
@@ -97,7 +100,8 @@ class InvoiceDeliveryTests(unittest.TestCase):
              patch('app.email.sent_copies.confirm_copy'), \
              patch('app.email.sent_copies.flush_copy', return_value=True), \
              patch('app.email.email_actions.open_smtp',return_value=nullcontext(smtp)):
-            result=delivery.deliver_if_queued(1,7,str(self.xml_path))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                result = pool.submit(delivery.deliver_if_queued, 1, 7, self.xml_path).result()
             self.assertEqual(result['status'],'sent')
             delivery.deliver_if_queued(1,7,str(self.xml_path))
         smtp.send_message.assert_called_once()
@@ -108,8 +112,33 @@ class InvoiceDeliveryTests(unittest.TestCase):
         self.assertEqual(attachment.get_content_type(), 'application/pdf')
         self.assertEqual(attachment.get_content_disposition(), 'attachment')
         self.assertEqual(attachment.get_filename(), 'accepted.pdf')
-        self.assertTrue(attachment.get_payload(decode=True).startswith(b'%PDF-'))
+        pdf = PdfReader(BytesIO(attachment.get_payload(decode=True)))
+        text = ' '.join(' '.join(page.extract_text() for page in pdf.pages).split())
+        for expected in (SELLER['name'], self.invoice['nabywca_pelna'], POSITION['nazwa'],
+                         self.invoice['numer'], self.invoice['ksef_numer']):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, text)
         self.assertIn(self.invoice['ksef_numer'], wire_message.get_body().get_content())
+
+    def test_pdf_without_invoice_text_fails_before_smtp_and_preserves_existing_file(self):
+        destination = self.xml_path.with_suffix('.pdf')
+        destination.write_bytes(b'Previous PDF')
+
+        def render_blank(path, *args, **kwargs):
+            with PdfWriter() as writer:
+                writer.add_blank_page(width=595, height=842)
+                writer.write(path)
+
+        with patch('app.invoices.invoice_preview._write_invoice_pdf', side_effect=render_blank), \
+             patch.object(delivery, 'get_conn') as reserve, \
+             patch.object(delivery, '_delivery_state') as state, \
+             patch('app.email.email_actions.open_smtp') as smtp:
+            with self.assertRaisesRegex(OSError, 'brakuje czytelnej treści'):
+                delivery.deliver_if_queued(1, 7, self.xml_path)
+        self.assertEqual(state.call_args.args, (1, 'failed_before_send'))
+        self.assertEqual(destination.read_bytes(), b'Previous PDF')
+        reserve.assert_not_called()
+        smtp.assert_not_called()
 
     def test_truncated_pdf_fails_before_smtp_reservation(self):
         pdf = self.xml_path.with_suffix('.pdf')

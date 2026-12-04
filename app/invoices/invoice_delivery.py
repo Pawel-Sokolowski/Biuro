@@ -16,20 +16,41 @@ def parse_recipients(value):
     return addresses
 
 
-def _invoice_buyer(invoice):
-    from app.db.dao_companies import get_company
-    from app.db.dao_kontrahenci import get_kontrahent
+def _delivery_rows(conn, invoice_ids, *, lock=False):
+    from app.companies.identities import is_civil
+    from app.db.dao_companies import get_partners_for_companies
 
-    if invoice.get('firma_id'):
-        return get_company(invoice['firma_id']) or {}
-    if invoice.get('kontrahent_id'):
-        return get_kontrahent(invoice['kontrahent_id']) or {}
-    return {}
+    ordering = ' ORDER BY i.id FOR UPDATE OF i' if lock else ''
+    rows = {row['id']: dict(row) for row in conn.execute("""
+        SELECT i.id, i.numer, i.nabywca_pelna, i.nabywca_skrocona, i.nabywca_email, i.nabywca_nip,
+               i.firma_id, i.eksportowana, i.rodzaj, i.cancelled_at,
+               i.ksef_numer, i.ksef_status, i.ksef_referencja_sesji, i.ksef_referencja_faktury,
+               i.invoice_email_status, i.invoice_email_recipients, i.invoice_email_account_id, i.invoice_email_mode,
+               CASE WHEN f.id IS NOT NULL THEN jsonb_build_object(
+                     'nazwa', f.nazwa, 'nip', f.nip, 'forma_dzialalnosci', f.forma_dzialalnosci,
+                     'email_faktury', f.email_faktury, 'adres_email', f.adres_email)
+                    ELSE jsonb_build_object('nazwa', k.nazwa, 'nip', k.nip, 'email', k.email)
+               END AS buyer
+        FROM faktury i
+        LEFT JOIN firmy f ON f.id = i.firma_id
+        LEFT JOIN kontrahenci k ON k.id = i.kontrahent_id
+        WHERE i.id = ANY(%s) AND NOT EXISTS (
+            SELECT 1 FROM faktury_kosz t WHERE t.faktura_id=i.id AND t.restored_at IS NULL
+        )
+    """ + ordering, (list(invoice_ids),))}
+    partners = get_partners_for_companies(
+        (row['firma_id'] for row in rows.values() if row['firma_id'] and is_civil(row['buyer'])
+         and not any(str(value or '').strip() for value in (row['nabywca_email'], row['buyer'].get('email_faktury'),
+                                                            row['buyer'].get('adres_email')))),
+        connection=conn,
+    )
+    for row in rows.values():
+        row['partners'] = partners.get(row['firma_id'], ())
+    return rows
 
 
-def _invoice_recipients(invoice, buyer):
+def _invoice_recipients(invoice, buyer, partners=()):
     from app.companies.identities import is_civil, company_recipients
-    from app.db.dao_companies import get_partners
     from app.utils.nip import normalize_nip
 
     try:
@@ -50,7 +71,7 @@ def _invoice_recipients(invoice, buyer):
         if contact or snapshot:
             return parse_recipients(contact or snapshot)
         try:
-            return company_recipients(buyer, get_partners(invoice['firma_id']))
+            return company_recipients(buyer, partners)
         except ValueError as exc:
             raise ValueError('Uzupełnij e-mail do faktur w kartotece spółki albo popraw adresy wspólników.') from exc
     return parse_recipients(snapshot or contact)
@@ -68,16 +89,25 @@ def _is_local_invoice(invoice):
 
 @office_endpoint('app.invoices.invoice_delivery.delivery_plan')
 def delivery_plan(invoice_ids, actor_id):
-    from app.invoices.ksef_submission import _authorized_invoice
+    from app.security.authorization import can_manage_invoices
 
+    if not can_manage_invoices(actor_id):
+        raise PermissionError('Brak uprawnień do wysyłania faktur.')
+    ids = list(dict.fromkeys(invoice_ids))
+    if not ids:
+        return []
+    with get_conn() as conn:
+        rows = _delivery_rows(conn, ids)
     result = []
-    for invoice_id in dict.fromkeys(invoice_ids):
-        try:
-            invoice = _authorized_invoice(invoice_id, actor_id)
-        except KsefError as exc:
-            result.append({'id': invoice_id, 'number': str(invoice_id), 'buyer': '', 'recipients': [], 'error': str(exc)})
+    for invoice_id in ids:
+        invoice = rows.get(invoice_id)
+        if not invoice:
+            raise PermissionError('Brak dostępu do wybranej faktury.')
+        if invoice['cancelled_at']:
+            result.append({'id': invoice_id, 'number': invoice['numer'] or str(invoice_id), 'buyer': '',
+                           'recipients': [], 'error': 'Anulowanej faktury nie można wysłać.'})
             continue
-        buyer = _invoice_buyer(invoice)
+        buyer = invoice['buyer']
         number = invoice.get('numer') or 'Robocza — numer zostanie nadany przy wystawieniu'
         name = invoice.get('nabywca_pelna') or invoice.get('nabywca_skrocona') or buyer.get('nazwa') or ''
         accepted = bool(invoice.get('ksef_numer')) and invoice.get('ksef_status') in (None, '', 'przyjeta')
@@ -90,7 +120,7 @@ def delivery_plan(invoice_ids, actor_id):
             plan['error'] = 'Sprawdź wynik poprzedniej wysyłki.'
         else:
             try:
-                plan['recipients'] = _invoice_recipients(invoice, buyer)
+                plan['recipients'] = _invoice_recipients(invoice, buyer, invoice['partners'])
             except ValueError as exc:
                 plan['error'] = str(exc)
         result.append(plan)
@@ -100,32 +130,29 @@ def delivery_plan(invoice_ids, actor_id):
 @office_endpoint('app.invoices.invoice_delivery.queue_deliveries')
 def queue_deliveries(plans, actor_id, account_id):
     from app.email.email_storage import get_email_accounts_for_employee
-    from app.invoices.ksef_submission import _authorized_invoice
+    from app.security.authorization import can_manage_invoices
+    if not can_manage_invoices(actor_id):
+        raise PermissionError('Brak uprawnień do wysyłania faktur.')
     if account_id not in {account['id'] for account in get_email_accounts_for_employee(actor_id)}:
         raise PermissionError('Nie masz dostępu do wybranego konta nadawcy.')
-    if len({plan['id'] for plan in plans}) != len(plans):
+    ids = {plan['id'] for plan in plans}
+    if len(ids) != len(plans):
         raise ValueError('Plan zawiera powtórzoną fakturę.')
-    for plan in plans:
-        _authorized_invoice(plan['id'], actor_id)
-    conn = get_conn()
-    try:
-        # Use a fixed lock order for overlapping selections.
-        for plan in sorted(plans, key=lambda item: item['id']):
-            row = conn.execute('''SELECT * FROM faktury WHERE id=%s AND NOT EXISTS (
-                                      SELECT 1 FROM faktury_kosz t WHERE t.faktura_id=faktury.id
-                                       AND t.restored_at IS NULL
-                                  ) FOR UPDATE''', (plan['id'],)).fetchone()
+    with get_conn() as conn:
+        rows = _delivery_rows(conn, ids, lock=True)
+        pending = []
+        for plan in plans:
+            row = rows.get(plan['id'])
             if not row or row['cancelled_at']:
                 raise ValueError('Faktura została usunięta lub anulowana. Odśwież listę.')
-            invoice = dict(row)
             mode = plan.get('mode', 'ksef')
             if mode not in ('ksef', 'local'):
                 raise ValueError('Nieprawidłowy tryb wysyłki faktury.')
-            if mode == 'local' and not _is_local_invoice(invoice):
+            if mode == 'local' and not _is_local_invoice(row):
                 raise ValueError(f"Faktura {plan['number']} nie jest dostępna do wysyłki poza KSeF. Odśwież podgląd wysyłki.")
-            current = _invoice_recipients(invoice, _invoice_buyer(invoice))
+            current = _invoice_recipients(row, row['buyer'], row['partners'])
             if current != plan['recipients']:
-                raise ValueError(f"Faktura {invoice.get('numer') or plan['id']}: adres odbiorcy się zmienił. Otwórz ponownie podgląd wysyłki.")
+                raise ValueError(f"Faktura {row['numer'] or plan['id']}: adres odbiorcy się zmienił. Otwórz ponownie podgląd wysyłki.")
             encoded = json.dumps(plan['recipients'], ensure_ascii=False)
             if (row['invoice_email_status'] in ('queued', 'preparing')
                     and row['invoice_email_recipients'] == encoded and row['invoice_email_account_id'] == account_id
@@ -133,16 +160,14 @@ def queue_deliveries(plans, actor_id, account_id):
                 continue
             if row['invoice_email_status'] not in (None, '', 'failed_before_send', 'blocked_before_send', 'blocked_by_ksef'):
                 raise ValueError(f"Faktura {plan['number']}: e-mail jest już w kolejce, został wysłany albo wymaga sprawdzenia. Nie wysyłam drugi raz.")
-            conn.execute('''UPDATE faktury SET invoice_email_status='queued', invoice_email_recipients=%s,
-                            invoice_email_account_id=%s, invoice_email_actor_id=%s, invoice_email_mode=%s, invoice_email_error=NULL,
-                            invoice_email_attempts=0, invoice_email_next_attempt_at=NULL WHERE id=%s''',
-                         (encoded,account_id,actor_id,mode,plan['id']))
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+            pending.append((plan['id'], encoded, mode))
+        if pending:
+            ids, recipients, modes = map(list, zip(*pending))
+            conn.execute('''UPDATE faktury f SET invoice_email_status='queued', invoice_email_recipients=v.recipients,
+                            invoice_email_account_id=%s, invoice_email_actor_id=%s, invoice_email_mode=v.mode,
+                            invoice_email_error=NULL, invoice_email_attempts=0, invoice_email_next_attempt_at=NULL
+                            FROM unnest(%s::integer[],%s::text[],%s::text[]) AS v(id,recipients,mode)
+                            WHERE f.id=v.id''', (account_id, actor_id, ids, recipients, modes))
 
 
 def official_pdf(invoice, xml_path):
@@ -214,7 +239,7 @@ def _log_delivery(invoice_id, recipients, attachment_size, message_id):
         invoice_id, len(recipients), attachment_size, message_id)
 
 
-def _delivery_state(invoice_id, status, *, error=None, pdf=None, expected=None, smtp_reserved=False):
+def _delivery_state(invoice_id, status, *, error=None, pdf=None, expected=None, history_id=None):
     conn = get_conn()
     try:
         predicate = ''
@@ -226,7 +251,7 @@ def _delivery_state(invoice_id, status, *, error=None, pdf=None, expected=None, 
                             AND invoice_email_mode = %s'''
             snapshot = (expected.get('invoice_email_recipients'), expected.get('invoice_email_account_id'),
                         expected.get('invoice_email_actor_id'), expected.get('invoice_email_mode', 'ksef'))
-        if smtp_reserved:
+        if history_id is not None:
             predicate += " AND invoice_email_status = 'sending'"
         else:
             predicate += " AND invoice_email_status IN ('queued','preparing','failed_before_send')"
@@ -235,6 +260,13 @@ def _delivery_state(invoice_id, status, *, error=None, pdf=None, expected=None, 
                         invoice_email_sent_at=CASE WHEN %s='sent' THEN now() ELSE invoice_email_sent_at END
                         WHERE id=%s''' + predicate,
                      (status,error,pdf,status,invoice_id) + snapshot)
+        if history_id is not None:
+            detail = str(error).splitlines()[0][:1000] if error else None
+            conn.execute("""
+                UPDATE invoice_email_history SET status=%s, finished_at=now(), detail=%s,
+                    accepted_at=CASE WHEN %s='sent' THEN COALESCE(accepted_at,now()) ELSE accepted_at END
+                WHERE id=%s AND status='sending'
+            """, (status, detail, status, history_id))
         conn.commit()
     finally:
         conn.close()
@@ -292,7 +324,7 @@ def deliver_if_queued(invoice_id, actor_id, xml_path=None):
     # Only the process that atomically reserves this row may enter SMTP.
     conn = get_conn()
     try:
-        reserved = conn.execute('''UPDATE faktury SET invoice_email_status='sending', invoice_email_error=NULL,
+        reserved = conn.execute('''WITH reserved AS (UPDATE faktury SET invoice_email_status='sending', invoice_email_error=NULL,
                                    invoice_email_pdf_path=%s WHERE id=%s
                                    AND invoice_email_status IN ('queued','preparing','failed_before_send')
                                    AND cancelled_at IS NULL AND NOT EXISTS (
@@ -305,35 +337,99 @@ def deliver_if_queued(invoice_id, actor_id, xml_path=None):
                                    AND invoice_email_mode = %s
                                    AND (invoice_email_mode = 'ksef' OR
                                         (COALESCE(ksef_numer, '') = '' AND COALESCE(ksef_status, '') = ''))
-                                   RETURNING id''',
+                                   RETURNING id)
+                                   INSERT INTO invoice_email_history
+                                       (invoice_id, account_id, sender, recipients, message_id, status)
+                                   SELECT id, %s, %s, %s, %s, 'sending' FROM reserved RETURNING id''',
                                 (pdf, invoice_id, invoice.get('invoice_email_recipients'), account_id,
-                                 invoice.get('invoice_email_actor_id'), mode)).fetchone()
+                                 invoice.get('invoice_email_actor_id'), mode, account_id, config['user'],
+                                 invoice['invoice_email_recipients'], str(message['Message-ID']))).fetchone()
         conn.commit()
     finally:
         conn.close()
     if not reserved:
         return {'status':'uncertain','error':'Inny proces obsłużył tę wysyłkę. Nie wysyłam ponownie.'}
+    history_id = reserved[0]
     try:
-        status, info = _send_smtp_message(account_id, config, message, recipients, subject, save_copy=True)
+        status, info = _send_smtp_message(account_id, config, message, recipients, subject, save_copy=True,
+                                          on_accepted=lambda: _record_smtp_acceptance(history_id))
     except Exception as exc:
         status, info = 'uncertain', str(exc)
     if status != 'sent':
-        _delivery_state(invoice_id,status,error=info,pdf=pdf,expected=invoice,smtp_reserved=True)
+        _delivery_state(invoice_id,status,error=info,pdf=pdf,expected=invoice,history_id=history_id)
         return {'status':status,'error':info}
     warning = info if info and info != 'OK' else None
-    _delivery_state(invoice_id,'sent',error=warning,pdf=pdf,expected=invoice,smtp_reserved=True)
+    _delivery_state(invoice_id,'sent',error=warning,pdf=pdf,expected=invoice,history_id=history_id)
     _log_delivery(invoice_id, recipients, len(attachment), message['Message-ID'])
     return {'status':'sent','recipients':recipients,'path':pdf,'warning':warning}
 
 
-def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False, include_local=False):
+def _record_smtp_acceptance(history_id):
+    with get_conn() as conn:
+        conn.execute("UPDATE invoice_email_history SET accepted_at=now() WHERE id=%s", (history_id,))
+
+
+def recover_confirmed_deliveries(conn):
+    # Let the normal sender finish saving the IMAP copy and any warnings first.
+    conn.execute(
+        """
+        WITH recovered AS (
+            UPDATE faktury i SET invoice_email_status='sent', invoice_email_sent_at=h.accepted_at,
+                invoice_email_error=%s
+            FROM invoice_email_history h
+            WHERE i.id=h.invoice_id AND i.invoice_email_status='sending' AND h.status='sending'
+              AND h.accepted_at < now() - interval '5 minutes'
+            RETURNING h.id, h.account_id, h.message_id
+        ), copies AS (
+            UPDATE email_sent_copies c SET state='pending', retry_at=now()
+            FROM recovered r
+            WHERE c.konto_id=r.account_id AND c.message_id=r.message_id AND c.state='reserved'
+        )
+        UPDATE invoice_email_history h SET status='sent', finished_at=now(), detail=%s
+        FROM recovered r WHERE r.id=h.id
+        """,
+        ('SMTP potwierdził przyjęcie. Sprawdź kopię w folderze Wysłane.',
+         'Odzyskano status na podstawie potwierdzenia SMTP.'),
+    )
+
+
+@office_endpoint('app.invoices.invoice_delivery.delivery_history')
+def delivery_history(invoice_id, actor_id):
+    from app.email.email_storage import get_email_accounts_for_employee
+    from app.security.authorization import allowed_tabs, can_manage_invoices
+
+    if not can_manage_invoices(actor_id):
+        raise PermissionError('Brak dostępu do faktury.')
+    accounts = ({account['id'] for account in get_email_accounts_for_employee(actor_id)}
+                if 'E-mail' in allowed_tabs(actor_id) else set())
+    with get_conn() as conn:
+        rows = [dict(row) for row in conn.execute(
+            """
+            SELECT account_id, sender, recipients, message_id, status, started_at, finished_at, detail
+            FROM invoice_email_history WHERE invoice_id=%s ORDER BY id DESC LIMIT 100
+            """, (invoice_id,))]
+    for row in rows:
+        account = row.pop('account_id')
+        message_id = row.pop('message_id')
+        row['recipients'] = json.loads(row['recipients'])
+        row['mail_target'] = ({'account_id': account, 'message_id': message_id}
+                              if account in accounts and row['status'] in ('sent', 'uncertain') else None)
+    return rows
+
+
+def load_delivery_review(invoice_ids, actor_id):
+    from app.email.email_storage import get_email_accounts_for_employee
+
+    return delivery_plan(invoice_ids, actor_id), get_email_accounts_for_employee(actor_id)
+
+
+def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False, include_local=False, data=None):
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
                                  QTableWidget, QVBoxLayout, QHeaderView)
-    from app.email.email_storage import get_email_accounts_for_employee
     from app.utils.table_sorting import SortableItem, enable_header_sort
 
-    plans = delivery_plan(invoice_ids, actor_id)
+    plans, accounts = data if data is not None else load_delivery_review(invoice_ids, actor_id)
     for plan in plans:
         if accepted_only and not plan.get('accepted', True) and not plan.get('error'):
             if include_local and plan.get('outside_ksef'):
@@ -342,7 +438,6 @@ def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False, inclu
                 plan['error'] = 'Wystaw fakturę lub poczekaj na przyjęcie jej w KSeF.'
     ready = [plan for plan in plans if plan['recipients'] and not plan.get('error')]
     skipped = len(plans) - len(ready)
-    accounts = get_email_accounts_for_employee(actor_id)
     if not accounts:
         raise ValueError('Nie masz przypisanego konta pocztowego do wysyłki faktur.')
     dialog = QDialog(parent)

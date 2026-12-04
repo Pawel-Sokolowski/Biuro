@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from statistics import median
 from time import perf_counter
+from xml.etree import ElementTree
 
 from app.integrations.platnik.declarations import source_query
 from app.integrations.platnik.insurance import scope_xml
@@ -35,6 +36,42 @@ def server_timings(messages):
         label = SERVER_TIMING_LABELS[kind.lower()]
         timings[label] = timings.get(label, 0) + int(milliseconds)
     return {label: milliseconds / 1000 for label, milliseconds in timings.items()}
+
+
+def print_plan_summary(plan_xml):
+    """Show index and read hotspots without printing bound values or SQL text."""
+    root = ElementTree.fromstring(plan_xml)
+    namespace = {'p': 'http://schemas.microsoft.com/sqlserver/2004/07/showplan'}
+    operators = []
+    for node in root.findall('.//p:RelOp', namespace):
+        access = node.find('./*/p:Object', namespace)
+        counters = node.findall('./p:RunTimeInformation/p:RunTimeCountersPerThread', namespace)
+        if access is None or not counters:
+            continue
+        def total(attribute):
+            return sum(int(thread.get(attribute, '0')) for thread in counters)
+        table = '.'.join(access.get(key) for key in ('Schema', 'Table', 'Index') if access.get(key))
+        operators.append((total('ActualLogicalReads'), total('ActualRowsRead'),
+                          total('ActualRows'), total('ActualExecutions'), node.get('PhysicalOp', ''), table))
+    if operators:
+        print('Actual plan — busiest table/index operators:')
+        for reads, rows_read, rows, calls, operation, table in sorted(operators, reverse=True)[:10]:
+            print(f'  {operation} {table}: logical reads={reads:,}, rows read={rows_read:,}, '
+                  f'rows returned={rows:,}, executions={calls:,}')
+    indexes = {}
+    for group in root.findall('.//p:MissingIndexGroup', namespace):
+        impact = float(group.get('Impact', 0))
+        for index in group.findall('p:MissingIndex', namespace):
+            table = '.'.join(index.get(key) for key in ('Schema', 'Table') if index.get(key))
+            columns = tuple((column_group.get('Usage'),
+                             ', '.join(column.get('Name', '') for column in column_group.findall('p:Column', namespace)))
+                            for column_group in index.findall('p:ColumnGroup', namespace))
+            indexes[(table, columns)] = max(impact, indexes.get((table, columns), 0))
+    if indexes:
+        print('SQL Server missing-index estimates:')
+        for (table, columns), impact in sorted(indexes.items(), key=lambda item: item[1], reverse=True):
+            keys = '; '.join(f'{usage} {names}' for usage, names in columns)
+            print(f'  {table}: estimated impact={impact:.1f}%; {keys}')
 
 
 def profile(cursor, query, parameters, plan_path, *, verbose=True):
@@ -85,6 +122,7 @@ def profile(cursor, query, parameters, plan_path, *, verbose=True):
             raise RuntimeError(f'Expected one execution plan, received {len(plans)}.')
         with plan_path.open('x', encoding='utf-8') as output:
             output.write(plans[0])
+        print_plan_summary(plans[0])
     return timings
 
 

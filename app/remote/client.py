@@ -47,6 +47,7 @@ class OfficeClient:
         self.employee_id = None
         self._ui_authorization = None
         self.server_features = frozenset()
+        self.server_build_id = None
         # Leave server capacity for foreground actions and other sessions.
         self._operation_slots = threading.BoundedSemaphore(3)
         self._background_slots = threading.BoundedSemaphore(2)
@@ -155,6 +156,7 @@ class OfficeClient:
         self.token,self.employee_id = result['token'],result['employee_id']
         self._ui_authorization = result.get('ui_authorization')
         self.server_features = frozenset(result.get('ui_features') or ())
+        self.server_build_id = result.get('build_id')
         return self.employee_id
 
     def resume(self,token):
@@ -163,6 +165,7 @@ class OfficeClient:
         self.employee_id = result['employee_id']
         self._ui_authorization = result.get('ui_authorization')
         self.server_features = frozenset(result.get('ui_features') or ())
+        self.server_build_id = result.get('build_id')
         return self.employee_id
 
     def logout(self):
@@ -173,6 +176,7 @@ class OfficeClient:
             self.token,self.employee_id = None,None
             self._ui_authorization = None
             self.server_features = frozenset()
+            self.server_build_id = None
 
     def _file(self,path,mode):
         path = Path(path)

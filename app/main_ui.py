@@ -369,7 +369,12 @@ class OfficeManagerApp(QMainWindow):
         else:
             self.pracownik_id = pracownik_id
 
-        self.setWindowTitle("System Zarządzania Biurem Rachunkowego")
+        from app.remote.state import client
+        from app.version import BUILD_ID, __version__
+        connection = client()
+        server_build = getattr(connection, 'server_build_id', None)
+        server = f' · serwer {server_build}' if server_build else ''
+        self.setWindowTitle(f'Biuro {__version__} ({BUILD_ID}){server}')
         self.resize(1400, 850)
         self.setMinimumSize(900, 600)
 
@@ -678,6 +683,24 @@ class OfficeManagerApp(QMainWindow):
         if 'conversation_id' not in target:
             return True
         return self.page_chat.open_message_notification(target)
+
+    def _open_month_close_exception(self, month, entry):
+        from app.accounting.department_ui import DEPARTMENT_LABELS
+
+        department = entry['department']
+        section = entry['section']
+        caption = "Faktury" if section == 'invoices' else DEPARTMENT_LABELS[department]
+        for index in range(self.sidebar.count()):
+            item = self.sidebar.item(index)
+            if item.isHidden() or item.data(Qt.ItemDataRole.UserRole) != caption:
+                continue
+            self.sidebar.setCurrentRow(index)
+            if section == 'invoices':
+                self.page_faktury.focus_issued_invoice(month, entry['number'])
+            else:
+                page = self.page_kadry if department == 'payroll' else self.page_ksiegowosc
+                page.focus_month_close(month, entry)
+            return
 
     def _show_email_tab(self, target=None):
         self.showNormal() if self.isMinimized() else self.show()

@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from PyQt6.QtWidgets import QApplication, QScrollArea, QPushButton
 from pypdf import PdfReader, PdfWriter
 from app.invoices import invoice_delivery as delivery
@@ -55,9 +55,9 @@ class InvoiceDeliveryTests(unittest.TestCase):
             patcher.start();self.addCleanup(patcher.stop)
 
     def test_company_invoice_address_overrides_general_and_snapshot_addresses(self):
-        with patch('app.db.dao_companies.get_company',return_value={'email_faktury':'billing@client.com','adres_email':'owner@client.com'}):
-            plan=delivery.delivery_plan([1],7)
-        self.assertEqual(plan[0]['recipients'],['billing@client.com'])
+        invoice = {**self.invoice, 'nabywca_email': 'old@client.com'}
+        buyer = {'email_faktury': 'billing@client.com', 'adres_email': 'owner@client.com'}
+        self.assertEqual(delivery._invoice_recipients(invoice, buyer), ['billing@client.com'])
         for value in ('bad','a@b.com\r\nBcc:bad@b.com','Name <a@b.com>'):
             with self.subTest(value=value),self.assertRaises(ValueError):delivery.parse_recipients(value)
 
@@ -87,10 +87,12 @@ class InvoiceDeliveryTests(unittest.TestCase):
         smtp.assert_not_called()
 
     def test_success_sends_pdf_once_to_frozen_recipients(self):
-        conn, smtp = Mock(), Mock()
+        conn, smtp = MagicMock(), Mock()
+        conn.__enter__.return_value = conn
         smtp.send_message.return_value = {}
         def reserve(*args):
-            self.xml_path.with_suffix('.pdf').unlink()
+            if args[0].lstrip().startswith('WITH reserved'):
+                self.xml_path.with_suffix('.pdf').unlink()
             return Mock(**{'fetchone.return_value': (1,)})
         conn.execute.side_effect = reserve
         def update(invoice_id,status,**kwargs):self.invoice['invoice_email_status']=status

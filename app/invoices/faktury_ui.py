@@ -5,12 +5,12 @@ from datetime import datetime
 from decimal import Decimal
 from time import perf_counter
 
-from PyQt6.QtCore import QDate, Qt, QUrl, pyqtSignal, QModelIndex, QObject, QThread, QTimer, QSettings, QRunnable, QThreadPool, QSaveFile, QIODevice
+from PyQt6.QtCore import QDate, Qt, QUrl, QSignalBlocker, pyqtSignal, QModelIndex, QObject, QThread, QTimer, QSettings, QRunnable, QThreadPool, QSaveFile, QIODevice
 from PyQt6.QtGui import QColor, QDesktopServices, QFontDatabase, QFontMetrics, QGuiApplication
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFileDialog,
     QDateEdit, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QProgressDialog, QPushButton,
-    QCheckBox, QDoubleSpinBox, QPlainTextEdit, QStyledItemDelegate, QTableWidget, QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QDoubleSpinBox, QPlainTextEdit, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from app.widgets.flow_layout import FlowLayout
@@ -31,7 +31,7 @@ from app.utils.table_sorting import SortableItem, apply_header_sort, enable_head
 from app.invoices.vat_summary import VatSummary
 from app.invoices.table_state import preserve_table_view
 from app.invoices.list_table import InvoiceListTable, PreviewDelegate
-from app.invoices.invoice_delivery import review_delivery, queue_deliveries
+from app.invoices.invoice_delivery import delivery_history, load_delivery_review, review_delivery, queue_deliveries
 from app.db.dao_global_settings import get_extra_services
 from app.invoices.faktury_logic import FakturyLogic
 from app.invoices.invoice_editor import InvoiceEditorDialog
@@ -281,10 +281,12 @@ class FakturyPage(QWidget):
         self._issued_kind_filter = None
         self._refresh_later = QTimer(self)
         self._invoice_reads = TaskRunner(self)
+        self._invoice_reads_for_history = TaskRunner(self)
         self._buyer_reads = TaskRunner(self)
         self._buyer_filters_loaded = False
         self._buyer_filters_loading = False
         self._invoice_commands = CommandRunner(self)
+        self._pdf_delivery_busy = False
         self._generation_busy = False
         self._generation_progress = None
         self.generation_progress.connect(self._update_generation_progress)
@@ -539,6 +541,8 @@ class FakturyPage(QWidget):
         self.btn_cash.setText("Zapłacono")
         self.btn_email_pdf = QPushButton("Wyślij pdf e-mailem")
         self.btn_email_pdf.clicked.connect(self._email_selected_pdfs)
+        self.btn_delivery_history = QPushButton("Historia wysyłki…")
+        self.btn_delivery_history.clicked.connect(self._open_pdf_history)
         self.btn_remind_payment = QPushButton('Przypomnij o płatności…')
         self.btn_remind_payment.setToolTip('Zaznacz jedną niezapłaconą fakturę. Sprawdź wiadomość przed wysłaniem.')
         self.btn_remind_payment.clicked.connect(self._remind_payment)
@@ -554,7 +558,8 @@ class FakturyPage(QWidget):
             button.setVisible(administrator)
         for button in (self.btn_view, self.btn_jpk, self.btn_correction, self.btn_delete_issued,
                        self.btn_ksef_download, self.btn_ksef_download_one, self.btn_send_ksef, self.btn_status_ksef,
-                       self.btn_bank, self.btn_cash, self.btn_email_pdf, self.btn_remind_payment, self.btn_trash, self.btn_trash_bin):
+                       self.btn_bank, self.btn_cash, self.btn_email_pdf, self.btn_delivery_history,
+                       self.btn_remind_payment, self.btn_trash, self.btn_trash_bin):
             buttons.addWidget(button)
         for button in (self.btn_reexport, self.btn_ksef):
             button.setVisible(False)
@@ -783,7 +788,7 @@ class FakturyPage(QWidget):
         self.extra_activities.refresh()
 
     def _download_from_ksef(self):
-        if self._ksef_send_worker is not None:
+        if self._ksef_send_worker is not None or self._pdf_delivery_busy:
             QMessageBox.information(self, "KSeF", "Poczekaj na zakończenie obsługi wysyłki.")
             return
         if not ksef_configured():
@@ -816,7 +821,7 @@ class FakturyPage(QWidget):
 
     def _download_one_from_ksef(self):
         """Pobiera/sprawdza w KSeF jedną fakturę lub wszystkie faktury jednej firmy z bieżącego miesiąca."""
-        if self._ksef_send_worker is not None or self._sync_running():
+        if self._ksef_send_worker is not None or self._sync_running() or self._pdf_delivery_busy:
             QMessageBox.information(self, "KSeF", "Poczekaj na zakończenie bieżącej operacji KSeF.")
             return
         if not ksef_configured():
@@ -976,7 +981,7 @@ class FakturyPage(QWidget):
     def _send_selected_to_ksef(self, *, drafts=False, ids=None):
         if not self._can_issue():
             return
-        if self._ksef_send_worker is not None or self._sync_running():
+        if self._ksef_send_worker is not None or self._sync_running() or self._pdf_delivery_busy:
             QMessageBox.information(self, "KSeF", "Obsługa wysyłki KSeF już trwa.")
             return
         if ids is None:
@@ -993,16 +998,14 @@ class FakturyPage(QWidget):
         if len(invoices) != len(ids):
             QMessageBox.warning(self, "KSeF", "Brak dostępu do jednej z wybranych faktur.")
             return
-        email_plan = None
         send_pdf = self.send_pdf_draft.isChecked() if drafts else self.send_pdf_after_ksef.isChecked()
         if send_pdf:
-            try:
-                email_plan = review_delivery(self, ids, self.pracownik_id)
-            except (ValueError, PermissionError, KsefError) as exc:
-                QMessageBox.warning(self, "Wysyłka PDF", str(exc))
-                return
-            if email_plan is None:
-                return
+            self._request_pdf_review(ids, direct=False,
+                                     approved=lambda plan: self._confirm_ksef_send(ids, invoices, drafts, plan))
+        else:
+            self._confirm_ksef_send(ids, invoices, drafts)
+
+    def _confirm_ksef_send(self, ids, invoices, drafts, email_plan=None):
         from app.db.dao_app_settings import get_setting
         environment = get_setting("ksef_srodowisko") or "prod"
         label = {"prod": "PRODUKCYJNE", "test": "testowe", "demo": "demo"}.get(environment, environment)
@@ -1016,16 +1019,19 @@ class FakturyPage(QWidget):
             + "Numer KSeF i przyjęty XML zostaną pobrane automatycznie.\nWysyłki nie można cofnąć.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
+            if email_plan is not None:
+                self._end_pdf_review()
             return
+
+        def start():
+            for invoice_id in ids:
+                self._ksef_poll_counts[invoice_id] = 0
+            self._start_ksef_batch(ids, send=True)
+
         if email_plan is not None:
-            try:
-                queue_deliveries(email_plan[0], self.pracownik_id, email_plan[1])
-            except (ValueError, PermissionError, KsefError) as exc:
-                QMessageBox.warning(self, "Wysyłka PDF", str(exc))
-                return
-        for invoice_id in ids:
-            self._ksef_poll_counts[invoice_id] = 0
-        self._start_ksef_batch(ids, send=True)
+            self._queue_pdf_review(email_plan, start)
+        else:
+            start()
 
     def _remind_payment(self):
         if not self._can_issue():
@@ -1036,26 +1042,127 @@ class FakturyPage(QWidget):
             return
         self._payment_reminders.open('payments',ids[0])
 
+    def _open_pdf_history(self):
+        if not self._can_issue():
+            return
+        ids = self._selected_ids(self.issued_table)
+        if len(ids) != 1:
+            QMessageBox.information(self, "Historia wysyłki", "Zaznacz jedną fakturę.")
+            return
+        self._invoice_reads_for_history.submit(
+            lambda: delivery_history(ids[0], self.pracownik_id), self._show_pdf_history,
+            lambda exc: QMessageBox.warning(self, "Historia wysyłki", str(exc)),
+        )
+
+    def _show_pdf_history(self, rows):
+        if not rows:
+            QMessageBox.information(self, "Historia wysyłki", "Brak zarejestrowanych prób wysyłki tej faktury.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Historia wysyłki faktury")
+        dialog.resize(950, 340)
+        layout = QVBoxLayout(dialog)
+        columns = ["Rozpoczęto", "Zakończono", "Nadawca", "Odbiorcy", "Stan", "Szczegóły"]
+        table = QTableWidget(len(rows), len(columns), dialog)
+        table.setHorizontalHeaderLabels(columns)
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table.horizontalHeader().setStretchLastSection(True)
+        names = {"sent": "Przyjęte przez SMTP", "failed_before_send": "Błąd wysyłki",
+                 "sending": "Rozpoczęta", "uncertain": "Wynik niepewny"}
+        for index, row in enumerate(rows):
+            values = [value.astimezone().strftime("%Y-%m-%d %H:%M:%S") if value else "—"
+                      for value in (row['started_at'], row['finished_at'])]
+            values += [row['sender'], ", ".join(row['recipients']), names.get(row['status'], row['status']),
+                       row['detail'] or "—"]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                table.setItem(index, column, item)
+        layout.addWidget(table)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        open_mail = getattr(self.window(), '_show_email_tab', None)
+        show_message = buttons.addButton("Otwórz wiadomość", QDialogButtonBox.ButtonRole.ActionRole)
+
+        def selection_changed():
+            index = table.currentRow()
+            show_message.setEnabled(bool(open_mail and index >= 0 and rows[index]['mail_target']))
+
+        def open_selected():
+            target = rows[table.currentRow()]['mail_target']
+            dialog.accept()
+            open_mail(target)
+
+        table.currentCellChanged.connect(selection_changed)
+        show_message.clicked.connect(open_selected)
+        table.selectRow(0)
+        selection_changed()
+        layout.addWidget(buttons)
+        dialog.exec()
+
     def _email_selected_pdfs(self, *, ids=None):
-        if not self._can_issue() or self._ksef_send_worker is not None or self._sync_running():
+        if not self._can_issue() or self._ksef_send_worker is not None or self._sync_running() or self._pdf_delivery_busy:
             return
         if ids is None:
             ids = self._selected_ids(self.issued_table)
         if not ids:
             QMessageBox.information(self, "Wysyłka PDF", "Zaznacz wystawione faktury do wysyłki.")
             return
+        def approved(plan):
+            selection = [row['id'] for row in plan[0]]
+            include_local = any(row.get('mode') == 'local' for row in plan[0])
+
+            def start():
+                for invoice_id in selection:
+                    self._ksef_poll_counts[invoice_id] = 0
+                self._start_ksef_batch(selection, send=False, include_local=include_local)
+
+            self._queue_pdf_review(plan, start)
+
+        self._request_pdf_review(tuple(ids), direct=True, approved=approved)
+
+    def _request_pdf_review(self, ids, *, direct, approved):
+        self._pdf_delivery_busy = True
+        self.btn_email_pdf.setEnabled(False)
+        self.ksef_send_status.setText("Sprawdzanie adresów do wysyłki PDF…")
+
+        def loaded(data):
+            try:
+                plan = review_delivery(self, ids, self.pracownik_id, accepted_only=direct,
+                                       include_local=direct, data=data)
+                if plan is None:
+                    self._end_pdf_review()
+                else:
+                    approved(plan)
+            except Exception as exc:
+                self._end_pdf_review(exc)
+
+        self._submit_pdf_command(lambda: load_delivery_review(ids, self.pracownik_id), loaded)
+
+    def _queue_pdf_review(self, plan, start):
+        self.ksef_send_status.setText("Zapisywanie faktur do kolejki wysyłki…")
+
+        def queued(_):
+            self._end_pdf_review()
+            start()
+
+        self._submit_pdf_command(lambda: queue_deliveries(plan[0], self.pracownik_id, plan[1]), queued)
+
+    def _submit_pdf_command(self, command, finished):
         try:
-            plan = review_delivery(self, ids, self.pracownik_id, accepted_only=True, include_local=True)
-            if plan is None:
-                return
-            queue_deliveries(plan[0], self.pracownik_id, plan[1])
-        except (ValueError, PermissionError, KsefError) as exc:
-            QMessageBox.warning(self, "Wysyłka PDF", str(exc))
-            return
-        ids = [row['id'] for row in plan[0]]
-        for invoice_id in ids:
-            self._ksef_poll_counts[invoice_id] = 0
-        self._start_ksef_batch(ids, send=False, include_local=any(row.get('mode') == 'local' for row in plan[0]))
+            self._invoice_commands.submit(command, finished, self._end_pdf_review)
+        except Exception as exc:
+            self._end_pdf_review(exc)
+
+    def _end_pdf_review(self, error=None):
+        self._pdf_delivery_busy = False
+        self.btn_email_pdf.setEnabled(True)
+        self.ksef_send_status.clear()
+        if error is not None:
+            QMessageBox.warning(self, "Wysyłka PDF", str(error))
 
     def _start_ksef_batch(self, ids, *, send=False, include_local=False):
         if self._ksef_send_worker is not None:
@@ -1132,12 +1239,15 @@ class FakturyPage(QWidget):
             self.ksef_send_status.setText(message + "\nAutomatyczne sprawdzanie zakończone. Zaznacz dokumenty i użyj Status wysyłki KSeF, aby wznowić.")
 
     def _poll_pending_ksef(self):
+        if self._pdf_delivery_busy:
+            self._ksef_poll_timer.start()
+            return
         ids = [invoice_id for invoice_id in self._ksef_pending if self._ksef_poll_counts.get(invoice_id, 0) < 60]
         if ids and self._ksef_send_worker is None:
             self._start_ksef_batch(ids, send=False)
 
     def _check_ksef_submission(self):
-        if not self._can_issue() or self._ksef_send_worker is not None or self._sync_running():
+        if not self._can_issue() or self._ksef_send_worker is not None or self._sync_running() or self._pdf_delivery_busy:
             return
         ids = self._selected_ids(self.issued_table)
         if not ids:
@@ -1148,6 +1258,20 @@ class FakturyPage(QWidget):
         self._start_ksef_batch(ids, send=False)
 
     # ---------------- filtry ----------------
+    def focus_issued_invoice(self, month, number):
+        self.tabs.setCurrentWidget(self.tab_wystawione)
+        with (QSignalBlocker(self.firma_combo), QSignalBlocker(self.payment_filter),
+              QSignalBlocker(self.invoice_kind_filter), QSignalBlocker(self.invoice_number_filter),
+              QSignalBlocker(self.month_button)):
+            self.firma_combo.setCurrentIndex(0)
+            self.payment_filter.setCurrentIndex(self.payment_filter.findData("all"))
+            self.invoice_kind_filter.setCurrentIndex(self.invoice_kind_filter.findData("all"))
+            self.invoice_number_filter.setText(number or "")
+            self.month_button.setCurrentText(month)
+        self._invoice_number_filter_changed()
+        self._load_extra_activities()
+        self.refresh_async()
+
     def _invoice_number_filter_changed(self):
         if self._issued_rows is not None:
             self._fill_issued(self._issued_rows, payments=self._issued_payments)

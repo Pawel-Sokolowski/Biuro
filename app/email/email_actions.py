@@ -221,7 +221,7 @@ def send_email_smtp(
 
 
 def _send_smtp_message(konto_id, cfg, msg, recipients, subject, *, timeout=30,
-                       bcc=None, save_copy=False, copy_folder=None) -> Tuple[str, str]:
+                       bcc=None, save_copy=False, copy_folder=None, on_accepted=None) -> Tuple[str, str]:
     """Return the delivery state and diagnostic for the SMTP transaction."""
     import logging
     from app.email.sent_copies import confirm_copy, discard_reservation, flush_copy, stage_copy
@@ -249,6 +249,11 @@ def _send_smtp_message(konto_id, cfg, msg, recipients, subject, *, timeout=30,
             )
             accepted = True
             rejected = {address.casefold() for address in refused} if isinstance(refused, dict) else set()
+            if not rejected and on_accepted is not None:
+                try:
+                    on_accepted()
+                except Exception:
+                    log.exception("Nie można zapisać potwierdzenia SMTP")
             if reservation is not None:
                 accepted_bcc = [address for address in bcc or [] if address.casefold() not in rejected]
                 archive = _archive_message(msg, accepted_bcc)

@@ -19,7 +19,7 @@ from app.db.dao_kontrahenci import save_kontrahent
 from app.email.email_storage import (save_folder,save_message_headers,get_folder_id,get_cached_messages,
     load_raw_message,set_employee_assignment,count_unread_assigned_by_employee,resolve_assigned_message,mark_deleted)
 from app.email import email_sync
-from app.invoices.invoice_delivery import delivery_plan, queue_deliveries, deliver_if_queued, review_delivery
+from app.invoices.invoice_delivery import delivery_history, delivery_plan, queue_deliveries, deliver_if_queued, recover_confirmed_deliveries, review_delivery
 from app.notifications import list_user_notifications
 from tests.base import DbTestCase
 
@@ -68,7 +68,53 @@ class DeliveryAndSyncDbTests(DbTestCase):
         self.assertEqual(attachment.get_payload(decode=True), self.pdf.read_bytes())
         self.assertEqual(get_invoice_by_id(self.invoice)['invoice_email_status'],'sent')
         self.assertTrue(any(result['status']=='sent' for result in results))
+        entry, = delivery_history(self.invoice, 1)
+        self.assertEqual(entry['status'], 'sent')
+        self.assertEqual(entry['recipients'], ['invoices@client.com'])
+        self.assertEqual(entry['mail_target']['message_id'], str(smtp.call_args.args[2]['Message-ID']))
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET invoice_email_status='sending' WHERE id=%s", (self.invoice,))
+            conn.execute("UPDATE invoice_email_history SET status='sending', accepted_at=NULL WHERE invoice_id=%s",
+                         (self.invoice,))
+            recover_confirmed_deliveries(conn)
+        self.assertEqual(get_invoice_by_id(self.invoice)['invoice_email_status'], 'sending')
+        with get_conn() as conn:
+            conn.execute("UPDATE invoice_email_history SET accepted_at=now()-interval '10 minutes' WHERE invoice_id=%s",
+                         (self.invoice,))
+            recover_confirmed_deliveries(conn)
+        self.assertEqual(get_invoice_by_id(self.invoice)['invoice_email_status'], 'sent')
+        self.assertEqual(delivery_history(self.invoice, 1)[0]['status'], 'sent')
+
         with self.assertRaises(ValueError):queue_deliveries(plans,1,self.account)
+
+    def test_month_close_reports_only_open_exceptions_for_selected_month(self):
+        from app.dashboard.month_close import exceptions
+        from app.db.checking_storage import save_snapshot
+        from app.services.checking_refresh import _write, stamp
+
+        period = '2026-11'
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET email_faktury='incorrect', ksiegowa_id=1, vat_czynny=1 WHERE id=%s", (self.company,))
+            save_snapshot(conn, 'enova_checking', self.company, period, {
+                'declarations': [
+                    {'form': 'JPK_VAT', 'department': 'accounting', 'status': 'sent'},
+                    {'form': 'PIT-11', 'department': 'payroll', 'status': 'sent'},
+                ],
+            })
+            request = {'actor_id': 1, 'kind': 'platnik_declarations', 'company_ids': [self.company],
+                       'period': period, 'created_at': stamp(), 'finished_at': stamp()}
+            _write(conn, {**request, 'id': 'failed', 'state': 'failed', 'error': 'Import przerwany'})
+        with patch('app.dashboard.month_close.datetime') as now:
+            now.now.return_value = datetime(2026, 12, 8)
+            rows = {row['kind']: row for row in exceptions(1, period)}
+        self.assertEqual(set(rows), {'Brak kompletu dokumentów', 'Brak UPO', 'Błąd importu Płatnik', 'Adres do faktur'})
+        self.assertEqual(rows['Adres do faktur']['number'], 'FV/1')
+        self.assertEqual(rows['Brak UPO']['department'], 'accounting')
+        self.assertTrue(rows['Brak UPO']['owner'])
+        with get_conn() as conn:
+            _write(conn, {**request, 'id': 'recovered', 'created_at': stamp(), 'finished_at': stamp(), 'state': 'completed'})
+        self.assertNotIn('Błąd importu Płatnik', {row['kind'] for row in exceptions(1, period)})
+        self.assertNotIn('Adres do faktur', {row['kind'] for row in exceptions(1, '2026-10')})
 
     def test_pdf_button_sends_local_invoices_to_both_types_of_contractors_in_a_mixed_selection(self):
         from app.invoices.faktury_ui import FakturyPage

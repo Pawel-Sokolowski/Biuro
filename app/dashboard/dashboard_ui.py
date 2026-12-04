@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from app.security.authorization import is_administrator
+from app.security.authorization import allowed_tabs, is_administrator
 from app.utils.backup_mail import refresh_backup_log_from_mail
 from app.utils.backup_status import get_backup_status
 from app.db.dao_dashboard import format_duration, format_event_time, get_dashboard_data
@@ -70,6 +70,10 @@ class DashboardPage(QWidget):
         refresh.clicked.connect(self.refresh_async)
         header.addWidget(self.title)
         header.addStretch()
+        self.month_close = QPushButton("Wyjątki miesiąca…")
+        self.month_close.clicked.connect(self._open_month_close)
+        self.month_close.setVisible(bool(set(allowed_tabs(pracownik_id)) & {'Widok miesięczny', 'Sprawdzanie', 'Faktury'}))
+        header.addWidget(self.month_close)
         header.addWidget(refresh)
         layout.addLayout(header)
 
@@ -139,6 +143,11 @@ class DashboardPage(QWidget):
         from app.remote.state import client
         if not defer_load:
             self.refresh_async() if client() is not None else self.refresh()
+
+    def _open_month_close(self):
+        from app.dashboard.month_close_ui import MonthCloseDialog
+
+        MonthCloseDialog(self.pracownik_id, self, self.window()._open_month_close_exception).exec()
 
     def showEvent(self, event):
         super().showEvent(event)

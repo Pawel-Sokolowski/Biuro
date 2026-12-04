@@ -44,3 +44,8 @@ def month_bounds(month: str) -> tuple[str, str]:
     except OverflowError as exc:
         raise ValueError("Następny miesiąc wykracza poza zakres kalendarza.") from exc
     return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
+
+
+def document_deadline(deadline_month: date, day: int | None) -> date:
+    day = day if day in range(1, 32) else 7
+    return deadline_month.replace(day=min(day, monthrange(deadline_month.year, deadline_month.month)[1]))

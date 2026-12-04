@@ -1,5 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+from runpy import run_path
+from PyInstaller.config import CONF
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
 from PyInstaller.utils.hooks import collect_delvewheel_libs_directory
 
@@ -36,6 +38,9 @@ SPEC_DIR = Path(SPEC).resolve().parent
 ROOT = SPEC_DIR.parent if SPEC_DIR.name.casefold() == "packaging" else SPEC_DIR
 APP = ROOT / "app"
 APP_VERSION = (APP / "VERSION").read_text(encoding="utf-8").strip()
+build_id_file = Path(CONF['workpath']) / 'BUILD_ID'
+build_id_file.parent.mkdir(parents=True, exist_ok=True)
+build_id_file.write_text(run_path(str(APP / 'version.py'))['BUILD_ID'] + '\n', encoding='ascii')
 # The installer, application and Windows EXE resource share one version source.
 version_resource = None
 import sys
@@ -60,6 +65,7 @@ datas = [
     (str(APP / "documents" / "templates"), "app/documents/templates"),
     (str(APP / "db" / "migrations"), "app/db/migrations"),
     (str(APP / "invoices" / "schemas"), "app/invoices/schemas"),
+    (str(build_id_file), "app"),
 ]
 # Offscreen Qt on Windows cannot depend on the desktop user's fonts.
 invoice_fonts = APP / "invoices" / "fonts"

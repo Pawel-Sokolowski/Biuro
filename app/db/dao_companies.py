@@ -1,6 +1,7 @@
 from app.remote.boundary import endpoint as office_endpoint
 # app/db/dao_companies.py
 import psycopg
+from contextlib import nullcontext
 from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 
@@ -1260,12 +1261,12 @@ def get_partners(firma_id: int) -> List[Dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-def get_partners_for_companies(company_ids):
+def get_partners_for_companies(company_ids, *, connection=None):
     """Load partners for many companies in one query, keyed by company id."""
     ids = sorted({int(company_id) for company_id in company_ids})
     if not ids:
         return {}
-    with get_conn() as conn:
+    with (get_conn() if connection is None else nullcontext(connection)) as conn:
         rows = conn.execute(
             "SELECT * FROM udzialowcy WHERE firma_id = ANY(%s) ORDER BY firma_id, id",
             (ids,),

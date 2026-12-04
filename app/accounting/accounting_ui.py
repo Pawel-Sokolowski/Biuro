@@ -302,6 +302,17 @@ class AccountingPage(QWidget):
         self.month.setCurrentText(month)
         self.period = month
 
+    def focus_report(self, month, company, report):
+        department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
+        selector = self.report_selectors[department]
+        selector.setCurrentIndex(selector.findData(report))
+        self.search.setText(company)
+        self.attention.setChecked(False)
+        self.tax_filter.setCurrentIndex(0)
+        self.declaration_filters[department].setCurrentIndex(0)
+        self.set_month(month)
+        self.refresh_async()
+
     def _add_report(self, department, label, key, widget):
         stack = self.report_stacks[department]
         index = stack.indexOf(widget)

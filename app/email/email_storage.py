@@ -1200,6 +1200,12 @@ _SAME_MESSAGE = (
     "(w2.id = we.id OR (we.message_id IS NOT NULL AND we.message_id <> '' "
     "AND w2.message_id = we.message_id))"
 )
+_COMPLETED_MESSAGE = (
+    "(COALESCE(we.email_done, 0) = 1 OR (we.message_id <> '' AND EXISTS ("
+    "SELECT 1 FROM wiadomosci_email w2 WHERE w2.konto_id = we.konto_id "
+    "AND w2.message_id = we.message_id AND w2.message_id <> '' "
+    "AND COALESCE(w2.email_done, 0) = 1)))"
+)
 
 
 def apply_server_flags(
@@ -1322,10 +1328,9 @@ def get_completed_map(row_ids: List[int], *, connection=None) -> set[int]:
     try:
         rows = conn.execute(
             f"""
-            SELECT DISTINCT we.id
+            SELECT we.id
             FROM wiadomosci_email we
-            JOIN wiadomosci_email w2 ON w2.konto_id = we.konto_id AND {_SAME_MESSAGE}
-            WHERE we.id = ANY(%s) AND COALESCE(w2.email_done, 0) = 1
+            WHERE we.id = ANY(%s) AND {_COMPLETED_MESSAGE}
             """,
             (list(row_ids),),
         ).fetchall()
@@ -1364,12 +1369,7 @@ def count_completed_messages(konto_id: int) -> int:
             f"""
             SELECT COUNT(*)
             FROM wiadomosci_email we
-            WHERE we.konto_id = %s AND we.usunieta = 0 AND EXISTS (
-                SELECT 1
-                FROM wiadomosci_email w2
-                WHERE w2.konto_id = we.konto_id AND {_SAME_MESSAGE}
-                  AND COALESCE(w2.email_done, 0) = 1
-            )
+            WHERE we.konto_id = %s AND we.usunieta = 0 AND {_COMPLETED_MESSAGE}
             """,
             (konto_id,),
         ).fetchone()
@@ -1387,12 +1387,7 @@ def list_completed_rows(konto_id: int, limit: int = 500) -> List[Dict[str, Any]]
             SELECT we.*, fe.server_name
             FROM wiadomosci_email we
             JOIN foldery_email fe ON fe.id = we.folder_id
-            WHERE we.konto_id = %s AND we.usunieta = 0 AND EXISTS (
-                SELECT 1
-                FROM wiadomosci_email w2
-                WHERE w2.konto_id = we.konto_id AND {_SAME_MESSAGE}
-                  AND COALESCE(w2.email_done, 0) = 1
-            )
+            WHERE we.konto_id = %s AND we.usunieta = 0 AND {_COMPLETED_MESSAGE}
             ORDER BY we.data DESC
             LIMIT %s
             """,
@@ -1476,7 +1471,7 @@ def get_mail_page(konto_id: int, folder: str, *, phrase: str = "", limit: int = 
     where = ["we.konto_id=%s", "COALESCE(we.usunieta,0)=0"]
     params = [konto_id]
     if completed:
-        where.append(f"EXISTS (SELECT 1 FROM wiadomosci_email w2 WHERE w2.konto_id=we.konto_id AND {_SAME_MESSAGE} AND COALESCE(w2.email_done,0)=1)")
+        where.append(_COMPLETED_MESSAGE)
     elif employee_id:
         where.append(f"EXISTS (SELECT 1 FROM wiadomosci_email w2 JOIN email_message_assignments a ON a.message_id=w2.id WHERE w2.konto_id=we.konto_id AND {_SAME_MESSAGE} AND a.employee_id=%s)")
         params.append(employee_id)

@@ -52,6 +52,19 @@ class DepartmentPage(QWidget):
         self.empty.setVisible(not self._sections)
         self.tabs.currentChanged.connect(self.refresh_async)
 
+    def focus_month_close(self, month, entry):
+        monthly = entry['section'] == 'monthly'
+        section = 'Widok miesięczny' if monthly else 'Sprawdzanie'
+        host = self._sections.get(section)
+        if host is None or section not in allowed_tabs(self.actor_id):
+            return
+        self.tabs.setCurrentWidget(host)
+        if monthly:
+            self.monthly_page.focus_company(month, entry['company_id'])
+        else:
+            report = 'declarations' if entry['section'] == 'declarations' else 'documents'
+            self.checking_page.focus_report(month, entry['nip'] or entry['company'], report)
+
     def refresh_async(self, *_):
         host = self.tabs.currentWidget()
         title = self.tabs.tabText(self.tabs.currentIndex())

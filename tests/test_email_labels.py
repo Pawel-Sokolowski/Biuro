@@ -29,6 +29,7 @@ class LabelsAndImagesTests(DbTestCase):
         from app.email.email_storage import (
             count_completed_messages,
             get_completed_map,
+            get_mail_page,
             list_completed_rows,
             save_folder,
             set_messages_completed,
@@ -60,6 +61,7 @@ class LabelsAndImagesTests(DbTestCase):
         self.assertEqual(get_completed_map(row_ids), set(row_ids))
         self.assertEqual(count_completed_messages(1), 2)
         self.assertEqual(len(list_completed_rows(1)), 2)
+        self.assertEqual(len(get_mail_page(1, 'INBOX', completed=True)[0]), 2)
 
         set_messages_completed([row_ids[0]], False)
         self.assertEqual(get_completed_map(row_ids), set())

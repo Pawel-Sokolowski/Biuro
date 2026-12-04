@@ -8,7 +8,7 @@ import tempfile
 
 
 def run():
-    from app.version import __version__
+    from app.version import BUILD_ID, __version__
     from app.config import get_data_dir
     from app.db.schema import schema_is_current
     from app.documents.contract_pack import TEMPLATES, fill_template
@@ -19,7 +19,7 @@ def run():
     from pypdf import PdfReader
     output = Path(os.environ.get('BIO_SMOKE_OUTPUT') or get_data_dir() / 'logs' / 'release-smoke.json')
     output.parent.mkdir(parents=True, exist_ok=True)
-    result = {'version': __version__, 'checks': []}
+    result = {'version': __version__, 'build_id': BUILD_ID, 'checks': []}
     try:
         from openpyxl.compat import numbers
         from importlib.util import find_spec

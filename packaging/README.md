@@ -26,6 +26,8 @@ build definition. Do not keep a separate PyInstaller dependency list there.
 Run scripts/prepare_odbc_prerequisite.ps1 on Windows before compiling
 installer/biuro.iss in Inno Setup. The installer expects the PyInstaller output
 in dist/Biuro and the verified MSI in installer/prerequisites.
+The installer filename includes the Git build ID. Compare it with the IDs in
+the Biuro window title and the worker monitor when checking a rollout.
 
 To prefill the office HTTPS address on new workstations, build the installer
 with `DefaultServerUrl`. For example, from the repository root in PowerShell:

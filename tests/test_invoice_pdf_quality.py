@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import TestCase, mock
 
 from PyQt6.QtWidgets import QApplication
+from pypdf import PdfReader
 from app.invoices.invoice_preview import invoice_html, write_invoice_pdf
 from app.invoices.ksef import ksef_url
 
@@ -25,12 +26,12 @@ INVOICE = {'numer': 'FV/0001/11/2026', 'data_wystawienia': '2026-11-05',
 
 
 class InvoicePdfQualityTests(TestCase):
-    def render(self, invoice=None):
+    def render(self, invoice=None, positions=None):
         with mock.patch('app.invoices.invoice_preview.get_setting', side_effect=SETTINGS.get), \
                 mock.patch('app.invoices.invoice_preview.get_setting_first', return_value=''), \
                 mock.patch('app.invoices.ksef.get_setting', return_value=None):
-            return invoice_html(invoice or INVOICE, [{"nazwa": "Usługa księgowa – listopad", "ilosc": 1,
-                                                    "cena_netto": 100, "netto": 100, "vat": 23, "brutto": 123}])
+            return invoice_html(invoice or INVOICE, positions or [{"nazwa": "Usługa księgowa – listopad", "ilosc": 1,
+                                                                  "cena_netto": 100, "netto": 100, "vat": 23, "brutto": 123}])
 
     def test_seller_has_regon_country_email_and_identical_verification_target_to_qr(self):
         rendered = self.render()
@@ -68,3 +69,34 @@ class InvoicePdfQualityTests(TestCase):
                 lines = fonts.splitlines()[2:]
                 self.assertTrue(lines)
                 self.assertTrue(all(line.split()[-5] == 'yes' for line in lines))
+
+    def test_short_invoice_keeps_payment_and_full_verification_target_on_a4(self):
+        invoice = {**INVOICE, 'nabywca_pelna': 'Firma Żółć spółka z ograniczoną odpowiedzialnością',
+                   'nabywca_adres': 'Franciszka Ksawerego Długiego-Nazwisko 8 lok. 2',
+                   'opis_dodatkowy': 'Rozliczenie na podstawie umowy o świadczenie usług księgowych i płacowych z uzgodnieniem sald.'}
+        position = {'nazwa': 'Usługa księgowa i rozliczenie zobowiązań za okres rozliczeniowy',
+                    'ilosc': 1, 'cena_netto': 100, 'netto': 100, 'vat': 23, 'brutto': 123}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'invoice.pdf'
+            write_invoice_pdf(path, self.render(invoice, [position, {**position, 'nazwa': 'Zdrowotna'}]))
+            page, = PdfReader(path).pages
+            self.assertAlmostEqual(float(page.mediabox.width), 595, delta=1)
+            self.assertAlmostEqual(float(page.mediabox.height), 842, delta=1)
+            text = ' '.join(page.extract_text().split())
+            self.assertIn('Numer rachunku', text)
+            self.assertIn('Zdrowotna', text)
+            self.assertIn('Zweryfikuj fakturę w KSeF', text)
+            with mock.patch('app.invoices.ksef.get_setting', return_value=None):
+                expected = ksef_url(invoice['ksef_numer'], invoice)
+            self.assertIn(expected, [ref.get_object().get('/A', {}).get('/URI') for ref in page['/Annots']])
+
+    def test_long_invoice_still_uses_multiple_a4_pages(self):
+        positions = [{'nazwa': f'Usługa {i:03d}', 'ilosc': 1, 'cena_netto': 100, 'netto': 100,
+                      'vat': 23, 'brutto': 123} for i in range(1, 76)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'invoice.pdf'
+            write_invoice_pdf(path, self.render(positions=positions))
+            pdf = PdfReader(path)
+            self.assertGreater(len(pdf.pages), 1)
+            self.assertTrue(all(abs(float(page.mediabox.height) - 842) <= 1 for page in pdf.pages))
+            self.assertIn('Usługa 075', ' '.join(' '.join(page.extract_text().split()) for page in pdf.pages))

@@ -108,9 +108,10 @@ class KsefSendSignals(QObject):
 
 
 class KsefSendWorker(QRunnable):
-    def __init__(self, invoice_ids, actor_id, send):
+    def __init__(self, invoice_ids, actor_id, send, *, include_local=False):
         super().__init__()
         self.invoice_ids, self.actor_id, self.send = invoice_ids, actor_id, send
+        self.include_local = include_local
         self.signals = KsefSendSignals()
         self.setAutoDelete(False)
 
@@ -122,12 +123,16 @@ class KsefSendWorker(QRunnable):
 
     def run(self):
         try:
+            options = {"include_local": True} if self.include_local else {}
             result = process_invoice_batch(self.invoice_ids, self.actor_id, send=self.send,
-                                          progress=lambda done, total, text: self._emit("progress", done, total, str(text)))
+                                          progress=lambda done, total, text: self._emit("progress", done, total, str(text)),
+                                          **options)
         except Exception as exc:
             logger.exception("Błąd obsługi wysyłki KSeF")
             result = {"accepted": [], "pending": list(self.invoice_ids), "rejected": [],
                       "errors": [{"id": invoice_id, "description": str(exc)} for invoice_id in self.invoice_ids]}
+            if self.include_local:
+                result.update(pending=[], local_deliveries=[])
         self._emit("finished", result)
 
 
@@ -1037,10 +1042,10 @@ class FakturyPage(QWidget):
         if ids is None:
             ids = self._selected_ids(self.issued_table)
         if not ids:
-            QMessageBox.information(self, "Wysyłka PDF", "Zaznacz faktury przyjęte w KSeF.")
+            QMessageBox.information(self, "Wysyłka PDF", "Zaznacz wystawione faktury do wysyłki.")
             return
         try:
-            plan = review_delivery(self, ids, self.pracownik_id, accepted_only=True)
+            plan = review_delivery(self, ids, self.pracownik_id, accepted_only=True, include_local=True)
             if plan is None:
                 return
             queue_deliveries(plan[0], self.pracownik_id, plan[1])
@@ -1050,9 +1055,9 @@ class FakturyPage(QWidget):
         ids = [row['id'] for row in plan[0]]
         for invoice_id in ids:
             self._ksef_poll_counts[invoice_id] = 0
-        self._start_ksef_batch(ids, send=False)
+        self._start_ksef_batch(ids, send=False, include_local=any(row.get('mode') == 'local' for row in plan[0]))
 
-    def _start_ksef_batch(self, ids, *, send=False):
+    def _start_ksef_batch(self, ids, *, send=False, include_local=False):
         if self._ksef_send_worker is not None:
             return
         self._ksef_poll_timer.stop()
@@ -1064,15 +1069,27 @@ class FakturyPage(QWidget):
         self.btn_send_ksef.setEnabled(False)
         self.btn_issue_ksef.setEnabled(False)
         self.btn_status_ksef.setEnabled(False)
-        self.ksef_send_status.setText("Wysyłanie i sprawdzanie faktur w KSeF…" if send else "Sprawdzanie przyjęcia i pobieranie dokumentów z KSeF…")
-        worker = KsefSendWorker(list(ids), self.pracownik_id, send)
+        if include_local:
+            message = "Wysyłanie PDF e-mailem…"
+        elif send:
+            message = "Wysyłanie i sprawdzanie faktur w KSeF…"
+        else:
+            message = "Sprawdzanie przyjęcia i pobieranie dokumentów z KSeF…"
+        self.ksef_send_status.setText(message)
+        worker = KsefSendWorker(list(ids), self.pracownik_id, send, include_local=include_local)
         self._ksef_send_worker = worker
-        worker.signals.progress.connect(self._ksef_batch_progress)
+        if include_local:
+            worker.signals.progress.connect(self._pdf_batch_progress)
+        else:
+            worker.signals.progress.connect(self._ksef_batch_progress)
         worker.signals.finished.connect(self._ksef_batch_finished)
         QThreadPool.globalInstance().start(worker)
 
     def _ksef_batch_progress(self, done, total, text):
         self.ksef_send_status.setText(f"KSeF: {done}/{total} · {text}")
+
+    def _pdf_batch_progress(self, done, total, text):
+        self.ksef_send_status.setText(f"Wysyłka PDF: {done}/{total} · {text}")
 
     def _ksef_batch_finished(self, result):
         self._ksef_poll_timer.stop()
@@ -1092,10 +1109,13 @@ class FakturyPage(QWidget):
         accepted_numbers = [str(entry["number"]) for entry in result["accepted"]]
         accepted = ", ".join(accepted_numbers[:5]) + (f" i {len(accepted_numbers) - 5} innych" if len(accepted_numbers) > 5 else "")
         message = f"Przyjęte i pobrane: {len(result['accepted'])}. Oczekujące: {len(self._ksef_pending)}. Odrzucone: {len(result['rejected'])}."
-        emailed = sum(bool(entry.get("delivery")) and entry["delivery"].get("status") == "sent" for entry in result["accepted"])
-        if emailed:
+        deliveries = result["accepted"] + result.get("local_deliveries", [])
+        emailed = sum((entry.get("delivery") or {}).get("status") == "sent" for entry in deliveries)
+        if "local_deliveries" in result:
+            message = f"Wysłano PDF e-mailem: {emailed}."
+        elif emailed:
             message += f" PDF wysłane e-mailem: {emailed}."
-        copy_warnings = sum(bool((entry.get("delivery") or {}).get("warning")) for entry in result["accepted"])
+        copy_warnings = sum(bool((entry.get("delivery") or {}).get("warning")) for entry in deliveries)
         if copy_warnings:
             message += f" Sprawdź kopie w folderze Wysłane ({copy_warnings})."
         if accepted:

@@ -344,7 +344,8 @@ def refresh_invoice_submission(invoice_id: int, actor_id: int, *, client=None) -
             conn.execute(
                 """UPDATE faktury SET invoice_email_status = 'blocked_by_ksef',
                        invoice_email_error = %s, invoice_email_next_attempt_at = NULL
-                   WHERE id = %s AND invoice_email_status IN ('queued', 'preparing', 'failed_before_send')""",
+                   WHERE id = %s AND invoice_email_mode = 'ksef'
+                     AND invoice_email_status IN ('queued', 'preparing', 'failed_before_send')""",
                 ("KSeF odrzucił fakturę. PDF czeka na przyjęcie faktury.", invoice_id),
             )
         if not updated:
@@ -505,20 +506,35 @@ def download_submitted_invoice(invoice_id: int, actor_id: int, *, client=None) -
 
 
 @office_endpoint('app.invoices.ksef_submission.process_invoice_batch')
-def process_invoice_batch(invoice_ids, actor_id, *, send=False, progress=None):
+def process_invoice_batch(invoice_ids, actor_id, *, send=False, progress=None, include_local=False):
     """One nonblocking worker pass: send once, poll once, download accepted XML.
 
     Subsequent UI timer passes use send=False, including after network errors.
     Acceptance is saved before download, so download retries never resubmit.
     """
+    from app.invoices.invoice_delivery import deliver_if_queued
+
+    if send and include_local:
+        raise ValueError('Wybierz wysyłkę do KSeF albo obsługę kolejki e-mail.')
     result = {"accepted": [], "pending": [], "rejected": [], "errors": []}
+    if include_local:
+        result["local_deliveries"] = []
     client = None
     ids = list(dict.fromkeys(invoice_ids))
     for ordinal, invoice_id in enumerate(ids, 1):
+        local = False
         try:
             invoice = _authorized_invoice(invoice_id, actor_id)
             if progress:
                 progress(ordinal - 1, len(ids), str(invoice.get("numer") or invoice_id))
+            local = include_local and invoice.get("invoice_email_mode") == "local"
+            if local:
+                delivery = deliver_if_queued(invoice_id, actor_id)
+                result["local_deliveries"].append({"id": invoice_id, "delivery": delivery})
+                if delivery and delivery.get("status") != "sent":
+                    result["errors"].append({"id": invoice_id,
+                                             "description": delivery.get("error") or "Sprawdź wynik wysyłki e-mail."})
+                continue
             if client is None:
                 client = client_from_settings()
             active = invoice.get("ksef_status") in ("wysylanie", "oczekuje", "do_sprawdzenia")
@@ -540,7 +556,6 @@ def process_invoice_batch(invoice_ids, actor_id, *, send=False, progress=None):
                     result["pending"].append(invoice_id)
                     continue
             path = download_submitted_invoice(invoice_id, actor_id, client=client)
-            from app.invoices.invoice_delivery import deliver_if_queued
             delivery = deliver_if_queued(invoice_id, actor_id, path)
             accepted = _authorized_invoice(invoice_id, actor_id)
             result["accepted"].append({"id": invoice_id, "number": accepted.get("ksef_numer"), "path": path, "delivery": delivery})
@@ -548,12 +563,13 @@ def process_invoice_batch(invoice_ids, actor_id, *, send=False, progress=None):
                 result["errors"].append({"id":invoice_id, "description":delivery.get("error") or "Sprawdź wynik wysyłki e-mail."})
         except Exception as exc:
             result["errors"].append({"id": invoice_id, "description": str(exc)})
-            try:
-                invoice = _authorized_invoice(invoice_id, actor_id)
-                if invoice.get("ksef_status") in ("wysylanie", "oczekuje", "do_sprawdzenia", "przyjeta"):
-                    result["pending"].append(invoice_id)
-            except Exception:
-                pass
+            if not local:
+                try:
+                    invoice = _authorized_invoice(invoice_id, actor_id)
+                    if invoice.get("ksef_status") in ("wysylanie", "oczekuje", "do_sprawdzenia", "przyjeta"):
+                        result["pending"].append(invoice_id)
+                except Exception:
+                    pass
         finally:
             if progress:
                 progress(ordinal, len(ids), str(invoice_id))

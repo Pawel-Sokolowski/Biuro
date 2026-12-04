@@ -1,4 +1,4 @@
-"""Explicitly queued PDF delivery, only after confirmed KSeF acceptance."""
+"""PDF delivery for issued invoices and documents accepted in KSeF."""
 from app.remote.boundary import endpoint as office_endpoint
 import json
 import base64
@@ -56,6 +56,16 @@ def _invoice_recipients(invoice, buyer):
     return parse_recipients(snapshot or contact)
 
 
+def _is_local_invoice(invoice):
+    return (
+        bool(invoice.get('eksportowana') and invoice.get('numer'))
+        and invoice.get('rodzaj') != 'proforma'
+        and not invoice.get('cancelled_at')
+        and not any(invoice.get(field) for field in
+                    ('ksef_numer', 'ksef_status', 'ksef_referencja_sesji', 'ksef_referencja_faktury'))
+    )
+
+
 @office_endpoint('app.invoices.invoice_delivery.delivery_plan')
 def delivery_plan(invoice_ids, actor_id):
     from app.invoices.ksef_submission import _authorized_invoice
@@ -71,7 +81,8 @@ def delivery_plan(invoice_ids, actor_id):
         number = invoice.get('numer') or 'Robocza — numer zostanie nadany przy wystawieniu'
         name = invoice.get('nabywca_pelna') or invoice.get('nabywca_skrocona') or buyer.get('nazwa') or ''
         accepted = bool(invoice.get('ksef_numer')) and invoice.get('ksef_status') in (None, '', 'przyjeta')
-        plan = {'id': invoice_id, 'number': number, 'buyer': name, 'accepted': accepted, 'recipients': []}
+        plan = {'id': invoice_id, 'number': number, 'buyer': name, 'accepted': accepted,
+                'outside_ksef': _is_local_invoice(invoice), 'recipients': []}
         status = invoice.get('invoice_email_status')
         if status == 'sent':
             plan['error'] = 'PDF już wysłano.'
@@ -100,23 +111,32 @@ def queue_deliveries(plans, actor_id, account_id):
     try:
         # Use a fixed lock order for overlapping selections.
         for plan in sorted(plans, key=lambda item: item['id']):
-            row = conn.execute('SELECT * FROM faktury WHERE id=%s FOR UPDATE', (plan['id'],)).fetchone()
+            row = conn.execute('''SELECT * FROM faktury WHERE id=%s AND NOT EXISTS (
+                                      SELECT 1 FROM faktury_kosz t WHERE t.faktura_id=faktury.id
+                                       AND t.restored_at IS NULL
+                                  ) FOR UPDATE''', (plan['id'],)).fetchone()
             if not row or row['cancelled_at']:
                 raise ValueError('Faktura została usunięta lub anulowana. Odśwież listę.')
             invoice = dict(row)
+            mode = plan.get('mode', 'ksef')
+            if mode not in ('ksef', 'local'):
+                raise ValueError('Nieprawidłowy tryb wysyłki faktury.')
+            if mode == 'local' and not _is_local_invoice(invoice):
+                raise ValueError(f"Faktura {plan['number']} nie jest dostępna do wysyłki poza KSeF. Odśwież podgląd wysyłki.")
             current = _invoice_recipients(invoice, _invoice_buyer(invoice))
             if current != plan['recipients']:
                 raise ValueError(f"Faktura {invoice.get('numer') or plan['id']}: adres odbiorcy się zmienił. Otwórz ponownie podgląd wysyłki.")
             encoded = json.dumps(plan['recipients'], ensure_ascii=False)
             if (row['invoice_email_status'] in ('queued', 'preparing')
-                    and row['invoice_email_recipients'] == encoded and row['invoice_email_account_id'] == account_id):
+                    and row['invoice_email_recipients'] == encoded and row['invoice_email_account_id'] == account_id
+                    and row['invoice_email_mode'] == mode):
                 continue
             if row['invoice_email_status'] not in (None, '', 'failed_before_send', 'blocked_before_send', 'blocked_by_ksef'):
                 raise ValueError(f"Faktura {plan['number']}: e-mail jest już w kolejce, został wysłany albo wymaga sprawdzenia. Nie wysyłam drugi raz.")
             conn.execute('''UPDATE faktury SET invoice_email_status='queued', invoice_email_recipients=%s,
-                            invoice_email_account_id=%s, invoice_email_actor_id=%s, invoice_email_error=NULL,
+                            invoice_email_account_id=%s, invoice_email_actor_id=%s, invoice_email_mode=%s, invoice_email_error=NULL,
                             invoice_email_attempts=0, invoice_email_next_attempt_at=NULL WHERE id=%s''',
-                         (encoded,account_id,actor_id,plan['id']))
+                         (encoded,account_id,actor_id,mode,plan['id']))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -127,7 +147,7 @@ def queue_deliveries(plans, actor_id, account_id):
 
 def official_pdf(invoice, xml_path):
     from app.invoices.ksef_sync import parse_fa3_invoice
-    from app.invoices.invoice_preview import _qr_data_url, invoice_attachment_font, invoice_html, write_invoice_pdf
+    from app.invoices.invoice_preview import _qr_data_url
     raw = Path(xml_path).read_bytes()
     digest = base64.b64encode(hashlib.sha256(raw).digest()).decode('ascii')
     if digest != invoice.get('ksef_hash_faktury'):
@@ -152,11 +172,36 @@ def official_pdf(invoice, xml_path):
     if not official.get('ksef_numer') or not official['_qr_data_url']:
         raise KsefError('PDF do wysyłki wymaga numeru KSeF i poprawnie wygenerowanego kodu QR.')
     destination = Path(xml_path).with_suffix('.pdf')
+    return _write_pdf_attachment(destination, official, data['positions'], show_ksef=True)
+
+
+def _local_pdf(invoice):
+    from app.config import get_data_dir
+    from app.db.dao_invoices import get_invoice_by_id
+    from app.invoices.positions import decode_positions
+
+    positions = decode_positions(invoice.get('pozycje_json'))
+    if not positions:
+        raise ValueError('Brak pozycji wystawionej faktury.')
+    if original_id := invoice.get('korygowana_faktura_id'):
+        original = get_invoice_by_id(original_id) or {}
+        invoice = {**invoice, 'korygowana_faktura_numer': original.get('numer')}
+    folder = get_data_dir() / 'invoice-pdfs' / str(int(invoice['id']))
+    folder.mkdir(parents=True, exist_ok=True)
+    safe_number = re.sub(r'[^A-Za-z0-9._-]+', '_', invoice['numer'])[:100]
+    return _write_pdf_attachment(folder / f'Faktura_{safe_number}.pdf', invoice, positions, show_ksef=False)
+
+
+def _write_pdf_attachment(destination, invoice, positions, *, show_ksef):
+    from app.invoices.invoice_preview import invoice_attachment_font, invoice_html, write_invoice_pdf
+
     family = invoice_attachment_font()
+    required = ('Sprzedawca', 'Ilość', invoice['numer'])
+    if show_ksef:
+        required += (invoice['ksef_numer'],)
     write_invoice_pdf(
-        destination, invoice_html(official, data['positions'], font_family=family),
-        title='Faktura ' + data['number'], font_family=family,
-        required_text=('Sprzedawca', 'Ilość', data['number'], official['ksef_numer']),
+        destination, invoice_html(invoice, positions, font_family=family, show_ksef=show_ksef),
+        title='Faktura ' + invoice['numer'], font_family=family, required_text=required,
     )
     return str(destination)
 
@@ -177,9 +222,10 @@ def _delivery_state(invoice_id, status, *, error=None, pdf=None, expected=None, 
         if expected is not None:
             predicate = ''' AND invoice_email_recipients IS NOT DISTINCT FROM %s
                             AND invoice_email_account_id IS NOT DISTINCT FROM %s
-                            AND invoice_email_actor_id IS NOT DISTINCT FROM %s'''
+                            AND invoice_email_actor_id IS NOT DISTINCT FROM %s
+                            AND invoice_email_mode = %s'''
             snapshot = (expected.get('invoice_email_recipients'), expected.get('invoice_email_account_id'),
-                        expected.get('invoice_email_actor_id'))
+                        expected.get('invoice_email_actor_id'), expected.get('invoice_email_mode', 'ksef'))
         if smtp_reserved:
             predicate += " AND invoice_email_status = 'sending'"
         else:
@@ -194,14 +240,16 @@ def _delivery_state(invoice_id, status, *, error=None, pdf=None, expected=None, 
         conn.close()
 
 
-def deliver_if_queued(invoice_id, actor_id, xml_path):
-    """Deliver a queued invoice from the server's verified KSeF archive."""
+def deliver_if_queued(invoice_id, actor_id, xml_path=None):
+    """Deliver only the document source approved when the invoice was queued."""
     from app.invoices.ksef_submission import _authorized_invoice
     from app.email.email_storage import get_email_accounts_for_employee
     from app.email.email_actions import _send_smtp_message, get_smtp_config_for_account, prepare_message
     invoice = _authorized_invoice(invoice_id,actor_id)
+    mode = invoice.get('invoice_email_mode', 'ksef')
+    local = mode == 'local'
     status = invoice.get('invoice_email_status')
-    if not status:
+    if not status or local != (xml_path is None):
         return None
     if status == 'sent':
         return {'status':'sent','recipients':invoice.get('invoice_email_recipients'),
@@ -210,9 +258,11 @@ def deliver_if_queued(invoice_id, actor_id, xml_path):
         return {'status':'uncertain','error':'Wynik poprzedniej wysyłki SMTP jest niepewny. Sprawdź folder Wysłane przed ponowieniem.'}
     if status in ('blocked_before_send', 'blocked_by_ksef'):
         return {'status':status,'error':invoice.get('invoice_email_error')}
-    if invoice.get('ksef_status') != 'przyjeta' or not invoice.get('ksef_numer'):
+    if not local and (invoice.get('ksef_status') != 'przyjeta' or not invoice.get('ksef_numer')):
         raise KsefError('PDF można wysłać dopiero po przyjęciu faktury w KSeF.')
     try:
+        if local and not _is_local_invoice(invoice):
+            raise ValueError('Faktura nie jest już dostępna do wysyłki poza KSeF. Sprawdź jej bieżący status.')
         recipients = json.loads(invoice.get('invoice_email_recipients') or '[]')
         parse_recipients(','.join(recipients))
         account_id = invoice.get('invoice_email_account_id')
@@ -221,13 +271,15 @@ def deliver_if_queued(invoice_id, actor_id, xml_path):
         config = get_smtp_config_for_account(account_id)
         if not config.get('host') or not config.get('user'):
             raise ValueError('Uzupełnij konfigurację SMTP wybranego nadawcy.')
-        pdf = official_pdf(invoice,xml_path)
+        pdf = _local_pdf(invoice) if local else official_pdf(invoice,xml_path)
         attachment = Path(pdf).read_bytes()
         if not attachment.startswith(b'%PDF-') or not attachment.rstrip().endswith(b'%%EOF'):
             raise OSError('Plik PDF faktury jest niekompletny. Wiadomość nie została wysłana.')
         subject = 'Faktura ' + str(invoice['numer'])
-        body = (f"Dzień dobry,\n\nw załączeniu faktura {invoice['numer']}.\n"
-                f"Numer KSeF: {invoice['ksef_numer']}\n\nPozdrawiamy")
+        body = f"Dzień dobry,\n\nw załączeniu faktura {invoice['numer']}."
+        if not local:
+            body += f"\nNumer KSeF: {invoice['ksef_numer']}"
+        body += "\n\nPozdrawiamy"
         message = prepare_message(config['user'], config.get('display_name'), recipients, subject, body)
         # Freeze the validated bytes in the MIME message before reserving SMTP.
         message.add_attachment(attachment, maintype='application', subtype='pdf', filename=Path(pdf).name)
@@ -243,10 +295,19 @@ def deliver_if_queued(invoice_id, actor_id, xml_path):
         reserved = conn.execute('''UPDATE faktury SET invoice_email_status='sending', invoice_email_error=NULL,
                                    invoice_email_pdf_path=%s WHERE id=%s
                                    AND invoice_email_status IN ('queued','preparing','failed_before_send')
+                                   AND cancelled_at IS NULL AND NOT EXISTS (
+                                       SELECT 1 FROM faktury_kosz t WHERE t.faktura_id=faktury.id
+                                        AND t.restored_at IS NULL
+                                   )
                                    AND invoice_email_recipients IS NOT DISTINCT FROM %s
                                    AND invoice_email_account_id IS NOT DISTINCT FROM %s
-                                   AND invoice_email_actor_id IS NOT DISTINCT FROM %s RETURNING id''',
-                                (pdf,invoice_id,invoice.get('invoice_email_recipients'),account_id,invoice.get('invoice_email_actor_id'))).fetchone()
+                                   AND invoice_email_actor_id IS NOT DISTINCT FROM %s
+                                   AND invoice_email_mode = %s
+                                   AND (invoice_email_mode = 'ksef' OR
+                                        (COALESCE(ksef_numer, '') = '' AND COALESCE(ksef_status, '') = ''))
+                                   RETURNING id''',
+                                (pdf, invoice_id, invoice.get('invoice_email_recipients'), account_id,
+                                 invoice.get('invoice_email_actor_id'), mode)).fetchone()
         conn.commit()
     finally:
         conn.close()
@@ -265,7 +326,7 @@ def deliver_if_queued(invoice_id, actor_id, xml_path):
     return {'status':'sent','recipients':recipients,'path':pdf,'warning':warning}
 
 
-def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False):
+def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False, include_local=False):
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
                                  QTableWidget, QVBoxLayout, QHeaderView)
@@ -275,7 +336,10 @@ def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False):
     plans = delivery_plan(invoice_ids, actor_id)
     for plan in plans:
         if accepted_only and not plan.get('accepted', True) and not plan.get('error'):
-            plan['error'] = 'Poczekaj na przyjęcie faktury i numer KSeF.'
+            if include_local and plan.get('outside_ksef'):
+                plan['mode'] = 'local'
+            else:
+                plan['error'] = 'Wystaw fakturę lub poczekaj na przyjęcie jej w KSeF.'
     ready = [plan for plan in plans if plan['recipients'] and not plan.get('error')]
     skipped = len(plans) - len(ready)
     accounts = get_email_accounts_for_employee(actor_id)
@@ -288,7 +352,8 @@ def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False):
     info = QLabel(
         f'Gotowe do wysyłki: {len(ready)}. Pominięte: {skipped}. '
         'Każda faktura zostanie wysłana osobnym e-mailem do odbiorców wskazanych w jej wierszu. '
-        'Wysyłka PDF nastąpi po przyjęciu faktury w KSeF.'
+        + ('Źródło PDF jest podane przy każdej fakturze.' if include_local else
+           'Wysyłka PDF nastąpi po przyjęciu faktury w KSeF.')
     )
     info.setWordWrap(True)
     layout.addWidget(info)
@@ -310,8 +375,11 @@ def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False):
     header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     for row, plan in enumerate(plans):
+        status = 'Do wysłania'
+        if include_local:
+            status = 'PDF z Biura — poza KSeF' if plan.get('mode') == 'local' else 'PDF z dokumentu KSeF'
         values = (plan['number'], plan.get('buyer') or '—', ', '.join(plan['recipients']) or '—',
-                  plan.get('error') or 'Do wysłania')
+                  plan.get('error') or status)
         for column, value in enumerate(values):
             item = SortableItem(value)
             item.setToolTip(value)

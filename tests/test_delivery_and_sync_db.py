@@ -2,18 +2,20 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
+from io import BytesIO
 import json
 from pathlib import Path
 from smtplib import SMTPServerDisconnected
 import tempfile
 import threading
 from unittest.mock import Mock, patch
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from PyQt6.QtWidgets import QDialog, QTableWidget
 from app.db.dao_conn import get_conn
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_employees import add_email_account_for_employee
 from app.db.dao_invoices import create_manual_invoice, get_invoice_by_id, mark_exported, update_invoice_draft
+from app.db.dao_kontrahenci import save_kontrahent
 from app.email.email_storage import (save_folder,save_message_headers,get_folder_id,get_cached_messages,
     load_raw_message,set_employee_assignment,count_unread_assigned_by_employee,resolve_assigned_message,mark_deleted)
 from app.email import email_sync
@@ -67,6 +69,96 @@ class DeliveryAndSyncDbTests(DbTestCase):
         self.assertEqual(get_invoice_by_id(self.invoice)['invoice_email_status'],'sent')
         self.assertTrue(any(result['status']=='sent' for result in results))
         with self.assertRaises(ValueError):queue_deliveries(plans,1,self.account)
+
+    def test_pdf_button_sends_local_invoices_to_both_types_of_contractors_in_a_mixed_selection(self):
+        from app.invoices.faktury_ui import FakturyPage
+        from tests.test_review_optimizations import wait_until
+
+        buyers = (
+            ('osoba_fizyczna', 'Żaneta Kupująca', 'private@example.test', ''),
+            ('firma', 'Spółka Przykładowa', 'company@example.test', '9240000010'),
+        )
+        local_ids = []
+        for index, (kind, name, address, nip) in enumerate(buyers, 2):
+            buyer = save_kontrahent({'typ': kind, 'nazwa': name, 'email': address, 'nip': nip})
+            invoice = create_manual_invoice('kontrahent', buyer, self.positions, '2026-11-02', '2026-11-02', '2026-11-12')
+            update_invoice_draft(invoice, self.positions, numer=f'FV/{index}', data_wystawienia='2026-11-02')
+            local_ids.append(invoice)
+        pending = create_manual_invoice('firma', self.company, self.positions, '2026-11-03', '2026-11-03', '2026-11-13')
+        mark_exported([*local_ids, pending], 1)
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET ksef_status='oczekuje' WHERE id=%s", (pending,))
+
+        def accept(dialog):
+            table = dialog.findChild(QTableWidget)
+            shown = {table.item(row, 0).text(): table.item(row, 3).text() for row in range(table.rowCount())}
+            self.assertEqual(shown['FV/1'], 'PDF z dokumentu KSeF')
+            self.assertEqual(shown['FV/2'], 'PDF z Biura — poza KSeF')
+            self.assertEqual(shown['FV/3'], 'PDF z Biura — poza KSeF')
+            self.assertIn('poczekaj', shown[get_invoice_by_id(pending)['numer']])
+            return QDialog.DialogCode.Accepted
+
+        page = FakturyPage(1)
+        self.addCleanup(page.close)
+        with (
+            patch.object(page, '_selected_ids', return_value=[self.invoice, *local_ids, pending]),
+            patch.object(QDialog, 'exec', new=accept),
+            patch('app.config.get_data_dir', return_value=Path(self._tmp)),
+            patch('app.invoices.ksef_submission.client_from_settings', return_value=object()),
+            patch('app.invoices.ksef_submission.download_submitted_invoice', return_value='accepted.xml') as download,
+            patch('app.invoices.ksef_submission.send_invoice_document') as send_to_ksef,
+            patch('app.invoices.ksef_submission.refresh_invoice_submission') as refresh_ksef,
+            patch('app.invoices.invoice_delivery.official_pdf', return_value=str(self.pdf)) as official,
+            patch('app.email.email_actions.get_smtp_config_for_account',
+                  return_value={'host': 'smtp.invalid', 'user': 'office@example.com'}),
+            patch('app.email.email_actions._send_smtp_message', return_value=('sent', 'OK')) as smtp,
+        ):
+            page.btn_email_pdf.click()
+            self.assertTrue(wait_until(lambda: page._ksef_send_worker is None and smtp.call_count == 3))
+        download.assert_called_once()
+        self.assertEqual(download.call_args.args[0], self.invoice)
+        send_to_ksef.assert_not_called()
+        refresh_ksef.assert_not_called()
+        official.assert_called_once()
+        self.assertEqual(official.call_args.args[0]['id'], self.invoice)
+        messages = {str(call.args[2]['To']): call.args[2] for call in smtp.call_args_list}
+        self.assertEqual(set(messages), {'invoices@client.com', *(buyer[2] for buyer in buyers)})
+        for index, (invoice, (_, name, address, _)) in enumerate(zip(local_ids, buyers, strict=True), 2):
+            message = messages[address]
+            attachment, = message.iter_attachments()
+            pdf = PdfReader(BytesIO(attachment.get_payload(decode=True)))
+            text = ' '.join(' '.join(page.extract_text() for page in pdf.pages).split())
+            self.assertIn(name, text)
+            self.assertIn(f'FV/{index}', text)
+            self.assertNotIn('KSeF', text)
+            self.assertNotIn('KSeF', message.get_body().get_content())
+            saved = get_invoice_by_id(invoice)
+            self.assertEqual(saved['invoice_email_status'], 'sent')
+            self.assertEqual(saved['invoice_email_mode'], 'local')
+            self.assertIsNone(saved['ksef_numer'])
+        self.assertFalse(get_invoice_by_id(pending)['invoice_email_status'])
+
+    def test_worker_retries_a_local_pdf_without_loading_ksef_credentials(self):
+        from app.worker import invoices_job
+
+        invoice = create_manual_invoice('firma', self.company, self.positions, '2026-11-02', '2026-11-02', '2026-11-12')
+        mark_exported([invoice], 1)
+        local = {**delivery_plan([invoice], 1)[0], 'mode': 'local'}
+        queue_deliveries([local], 1, self.account)
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET invoice_email_status='failed_before_send' WHERE id=%s", (invoice,))
+
+        with (
+            patch('app.config.get_data_dir', return_value=Path(self._tmp)),
+            patch('app.invoices.ksef_submission.client_from_settings') as ksef_client,
+            patch('app.email.email_actions.get_smtp_config_for_account',
+                  return_value={'host': 'smtp.invalid', 'user': 'office@example.com'}),
+            patch('app.email.email_actions._send_smtp_message', return_value=('sent', 'OK')) as smtp,
+        ):
+            self.assertEqual(invoices_job(), {'queued': 1, 'sent': 1})
+            self.assertEqual(invoices_job(), {'queued': 0, 'sent': 0})
+        ksef_client.assert_not_called()
+        smtp.assert_called_once()
 
     def test_replaced_delivery_plan_cannot_be_claimed_by_stale_renderer(self):
         from app.invoices import invoice_delivery as delivery

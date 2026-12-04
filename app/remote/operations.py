@@ -2798,7 +2798,7 @@ OPERATIONS = {
                                                        'function': 'generate_invoice_xml',
                                                        'module': 'app.invoices.ksef_submission'},
  'app.invoices.ksef_submission.process_invoice_batch': {'actors': ['actor_id'],
-                                                        'arguments': ['invoice_ids', 'actor_id', 'send', 'progress'],
+                                                        'arguments': ['invoice_ids', 'actor_id', 'send', 'progress', 'include_local'],
                                                         'callbacks': ['progress'],
                                                         'capability': 'tab:Faktury',
                                                         'function': 'process_invoice_batch',

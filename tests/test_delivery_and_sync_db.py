@@ -145,6 +145,8 @@ class DeliveryAndSyncDbTests(DbTestCase):
         mark_exported([*local_ids, pending], 1)
         with get_conn() as conn:
             conn.execute("UPDATE faktury SET ksef_status='oczekuje' WHERE id=%s", (pending,))
+            conn.execute("UPDATE faktury SET invoice_email_status='sent', invoice_email_sent_at=now() WHERE id=%s",
+                         (self.invoice,))
 
         def accept(dialog):
             table = dialog.findChild(QTableWidget)
@@ -161,6 +163,7 @@ class DeliveryAndSyncDbTests(DbTestCase):
             patch.object(page, '_selected_ids', return_value=[self.invoice, *local_ids, pending]),
             patch.object(QMessageBox, 'question',
                          return_value=QMessageBox.StandardButton.Yes),
+            patch.object(QMessageBox, 'warning') as warning,
             patch.object(QDialog, 'exec', new=accept),
             patch('app.config.get_data_dir', return_value=Path(self._tmp)),
             patch('app.invoices.ksef_submission.client_from_settings', return_value=object()),
@@ -174,6 +177,7 @@ class DeliveryAndSyncDbTests(DbTestCase):
         ):
             page.btn_email_pdf.click()
             self.assertTrue(wait_until(lambda: page._ksef_send_worker is None and smtp.call_count == 3))
+        warning.assert_not_called()
         download.assert_called_once()
         self.assertEqual(download.call_args.args[0], self.invoice)
         send_to_ksef.assert_not_called()

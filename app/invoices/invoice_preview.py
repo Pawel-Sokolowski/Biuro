@@ -114,12 +114,8 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
         return value or ""
     seller_regon, seller_country, seller_email = (seller_detail(field) for field in ("regon", "kraj", "email"))
     logo = get_setting("faktury_logo_data") or ""
-    # Do not set width and height together. Qt then keeps the source image's
-    # aspect ratio instead of squeezing a wide logo into the header cell.
-    # The uploaded EM-KA logo is deliberately wide, so give it enough width
-    # while keeping the header itself compact.
     logo_html = (
-        f'<img class="invoice-logo" src="{_escape(logo)}" width="250">'
+        f'<img class="invoice-logo" src="{_escape(logo)}" width="176">'
         if logo.startswith("data:image/") else ""
     )
     qr = (invoice.get("_qr_data_url") or _qr_data_url(invoice)) if show_ksef else ""
@@ -201,14 +197,12 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
       .verify-copy {{ padding-left: 12px; vertical-align: middle; line-height: 1.3; }}
       .verify-link {{ color: #0563c1; font-weight: bold; }}
       .muted {{ color: #777; font-size: 9pt; }}
-      .qr-spacer {{ min-height: 0; }}
-      .qr-spacer {{ min-height: 0; }}
     </style></head><body>
     {('<h1>ANULOWANA</h1><p>' + _escape(invoice.get('cancelled_reason')) + '</p>') if invoice.get('cancelled_at') else ''}
       <table class="box header" width="100%" border="0" cellspacing="0" cellpadding="0"><tr>
         <td width="43%">{logo_html}</td>
-        <td width="57%" align="right" style="border-left:1px solid #8a8a8a"><div class="doc-number">{document_title.title()} nr: {_escape(document_number)}</div>
-        {ksef_heading}
+        <td width="57%" align="right" style="border-left:1px solid #8a8a8a"><div class="doc-number">{_escape(document_title)} nr: {_escape(document_number)}</div>
+        {ksef_heading}</td>
       </tr></table>
       <table class="box" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-top:5px"><tr>
         <td width="50%" style="padding:4px 8px"><b>Data wystawienia:</b>&nbsp; {_escape(invoice.get('data_wystawienia'))}</td>
@@ -239,7 +233,7 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
       </tr></table>
       {f'<div class="box extra-desc" style="margin-top:6px"><b>Uwagi:</b><br>{_escape(invoice.get("opis_dodatkowy"))}</div>' if invoice.get("opis_dodatkowy") else ''}
       {f'<div><b>Faktura korygowana:</b> {_escape(invoice.get("korygowana_faktura_numer"))}<br><b>Przyczyna:</b> {_escape(invoice.get("przyczyna_korekty"))}</div>' if invoice.get('rodzaj') == 'korekta' else ''}
-      {f'<div class="qr-spacer"></div><div class="ksef-bottom" style="margin-top:7px">{ksef_verification}</div>' if ksef_verification else ''}
+      {f'<div class="ksef-bottom" style="margin-top:7px">{ksef_verification}</div>' if ksef_verification else ''}
     </body></html>
     """
 
@@ -289,15 +283,17 @@ def write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Aria
 def _write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Arial"):
     """Qt's reentrant document/PDF classes also support background delivery jobs."""
     writer = QPdfWriter(str(path))
-    writer.setResolution(300)
+    writer.setResolution(600)
     writer.setTitle(title)
     writer.setPageLayout(QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
                                     QMarginsF(12, 12, 12, 12), QPageLayout.Unit.Millimeter))
     document = QTextDocument()
-    # Layout against the actual PDF device. This keeps typographic points and
-    # physical A4 dimensions in the same coordinate system and avoids the
-    # previous 96-DPI-to-600-DPI compensation/scaling effect.
-    document.documentLayout().setPaintDevice(writer)
+    # Lay out HTML in stable logical units, independently of the screen DPI.
+    # The metric device is never painted: PDF text remains vector text.
+    metrics = QImage(1, 1, QImage.Format.Format_ARGB32)
+    metrics.setDotsPerMeterX(round(96 / 0.0254))
+    metrics.setDotsPerMeterY(round(96 / 0.0254))
+    document.documentLayout().setPaintDevice(metrics)
     font = QFont(font_family)
     font.setPointSizeF(INVOICE_FONT_PT)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
@@ -305,25 +301,18 @@ def _write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Ari
     document.setUseDesignMetrics(True)
     document.setDocumentMargin(0)
     document.setHtml(rendered_html)
-    paper = QSizeF(writer.width(), writer.height())
+    paper = QSizeF(writer.width() * metrics.logicalDpiX() / writer.resolution(),
+                   writer.height() * metrics.logicalDpiY() / writer.resolution())
     document.setPageSize(paper)
-    # For a one-page invoice, push the KSeF verification block towards the
-    # bottom printable area instead of leaving a large blank tail below it.
-    # If the invoice is already too tall, leave the spacer at zero so Qt can
-    # naturally move the indivisible verification block to the next page.
-    if 'class="qr-spacer"' in rendered_html and document.pageCount() == 1:
-        available = paper.height()
-        used = document.size().height()
-        # Reserve a small bottom margin and never stretch enough to create a
-        # second page only for whitespace.
-        spacer = max(0.0, available - used - 54.0)
-        if spacer > 4.0:
-            adjusted = rendered_html.replace(
-                'class="qr-spacer"',
-                f'class="qr-spacer" style="height:{spacer:.1f}px"',
-                1,
-            )
-            document.setHtml(adjusted)
+    if document.pageCount() == 2:
+        # Qt scales the document page onto the printable area. A larger virtual
+        # page keeps the whole short invoice on A4, with fonts at least 10 pt
+        # for the 12 pt body. Longer invoices keep their normal pagination.
+        for scale in (1.05, 1.10, 1.15, 1.20):
+            document.setPageSize(paper * scale)
+            if document.pageCount() == 1:
+                break
+        else:
             document.setPageSize(paper)
     document.print(writer)
     del writer
@@ -344,7 +333,8 @@ class InvoicePreviewDialog(QDialog):
         self.preview.setOpenExternalLinks(True)
         # Invoice paper stays white independently of the application theme.
         self.preview.setStyleSheet("QTextBrowser { background: white; color: #111; }")
-        self.html = invoice_html(self.invoice, get_invoice_positions(int(self.invoice["id"])))
+        self.html = invoice_html(self.invoice, get_invoice_positions(int(self.invoice["id"])),
+                                 font_family=invoice_attachment_font(), show_ksef=bool(self.invoice.get("ksef_numer")))
         self.preview.setHtml(self.html)
         self.preview.document().setDocumentMargin(8)
         layout.addWidget(self.preview)
@@ -367,7 +357,8 @@ class InvoicePreviewDialog(QDialog):
             if latest and latest.get("ksef_numer") and latest.get("ksef_numer") != self.invoice.get("ksef_numer"):
                 for key in ("ksef_numer", "ksef_data", "ksef_nip_wysylki", "ksef_hash_faktury", "ksef_status"):
                     self.invoice[key] = latest.get(key)
-                self.html = invoice_html(self.invoice, get_invoice_positions(int(self.invoice["id"])))
+                self.html = invoice_html(self.invoice, get_invoice_positions(int(self.invoice["id"])),
+                                         font_family=invoice_attachment_font())
                 self.preview.setHtml(self.html)
                 self._ksef_refresh_timer.stop()
             elif latest and latest.get("ksef_status") == "odrzucona":
@@ -393,7 +384,7 @@ class InvoicePreviewDialog(QDialog):
         if not path.lower().endswith(".pdf"):
             path += ".pdf"
         try:
-            write_invoice_pdf(path, self.html, title=f"Faktura {self.invoice.get('numer') or self.invoice['id']}")
+            write_invoice_pdf(path, self.html, font_family=invoice_attachment_font(), title=f"Faktura {self.invoice.get('numer') or self.invoice['id']}")
         except (OSError, RuntimeError) as exc:
             QMessageBox.warning(self, "PDF", f"Nie udało się zapisać pliku PDF: {exc}")
             return

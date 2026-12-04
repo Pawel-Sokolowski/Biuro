@@ -161,7 +161,10 @@ def queue_deliveries(plans, actor_id, account_id):
                     and row['invoice_email_mode'] == mode):
                 continue
             allowed = (None, '', 'failed_before_send', 'blocked_before_send', 'blocked_by_ksef')
-            if row['invoice_email_status'] not in allowed and not (row['invoice_email_status'] == 'sent' and plan.get('resend')):
+            if plan.get('resend') and (row['invoice_email_status'] != 'sent'
+                                       or row['invoice_email_sent_at'] != plan.get('previously_sent_at')):
+                raise ValueError(f"Faktura {plan['number']}: stan wysyłki się zmienił. Otwórz ponownie podgląd wysyłki.")
+            if row['invoice_email_status'] not in allowed and not plan.get('resend'):
                 raise ValueError(f"Faktura {plan['number']}: e-mail jest już w kolejce, został wysłany albo wymaga sprawdzenia. Nie wysyłam drugi raz.")
             pending.append((plan['id'], encoded, mode))
         if pending:
@@ -435,6 +438,8 @@ def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False, inclu
 
     plans, accounts = data if data is not None else load_delivery_review(invoice_ids, actor_id)
     for plan in plans:
+        if plan.get('resend') and not accepted_only:
+            plan['error'] = 'PDF już wysłano. Aby ponowić, użyj przycisku Wyślij pdf e-mailem.'
         if accepted_only and not plan.get('accepted', True) and not plan.get('error'):
             if include_local and plan.get('outside_ksef'):
                 plan['mode'] = 'local'

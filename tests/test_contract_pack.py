@@ -73,6 +73,24 @@ class ContractTemplateTests(unittest.TestCase):
         self.assertIn('01.10.2026 r.', text)
         self.assertNotIn('09.02.2026 r.', text)
 
+    def test_framework_embeds_office_logo_and_marks_missing_pesel(self):
+        from base64 import b64encode
+        from io import BytesIO
+        from PIL import Image
+
+        image = BytesIO()
+        Image.new('RGB', (12, 4), 'blue').save(image, format='PNG')
+        self.data['office_logo'] = 'data:image/png;base64,' + b64encode(image.getvalue()).decode('ascii')
+        for pesel, expected in (('', '1'), ('12345678901', '0')):
+            self.data['pesel'] = pesel
+            result = self.fill('00_framework')
+            paragraphs = result.element.body.iter(qn('w:p'))
+            row = next(p for p in paragraphs if 'brak numeru PESEL' in
+                       ''.join(node.text or '' for node in p.iter(qn('w:t'))))
+            self.assertEqual(row.find('.//' + qn('w14:checked')).get(qn('w14:val')), expected)
+            with ZipFile(self.root / '00_framework.docx') as archive:
+                self.assertTrue(any(name.startswith('word/media/') for name in archive.namelist()))
+
     def test_office_identity_and_privacy_contact_are_loaded_from_configuration(self):
         configured = {'faktury_sprzedawca_nazwa': 'Testowe Biuro',
                       'faktury_sprzedawca_kontakt_rodo': 'Anna Testowa',

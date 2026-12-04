@@ -59,7 +59,7 @@ def exceptions(actor_id, month):
             LEFT JOIN pracownicy pk ON pk.id=f.ksiegowa_id
             LEFT JOIN pracownicy ph ON ph.id=f.kadrowa_id
             LEFT JOIN statusy_miesieczne s ON s.firma_id=f.id AND s.miesiac=%s
-            WHERE f.id=ANY(%s) AND COALESCE(f.status, 'Aktywne')='Aktywne'
+            WHERE f.id=ANY(%s) AND COALESCE(NULLIF(f.status, ''), 'Aktywne')='Aktywne'
               AND (NULLIF(f.data_rozpoczecia_obslugi, '') IS NULL OR f.data_rozpoczecia_obslugi < %s)
               AND (NULLIF(f.data_zakonczenia_obslugi, '') IS NULL OR f.data_zakonczenia_obslugi >= %s)
         """, (month, ids, end, start))]

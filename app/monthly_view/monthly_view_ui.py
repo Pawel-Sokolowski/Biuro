@@ -542,7 +542,7 @@ class MonthlyViewPage(QWidget):
         self._monthly_reads = TaskRunner(self)
         self._loaded_context = None
         self._requested_context = None
-        self._focus_company_id = None
+        self._company_focus = None
 
         self.model_ks = MonthlyViewModel([], "ksiegowosc", self)
         self.model_kadry = MonthlyViewModel([], "kadry", self)
@@ -821,12 +821,13 @@ class MonthlyViewPage(QWidget):
             self.employee_combo.blockSignals(blocked)
 
     def focus_company(self, month, company_id):
-        self._focus_company_id = company_id
+        self._company_focus = (month, company_id)
         with (QSignalBlocker(self.month_combo), QSignalBlocker(self.employee_combo),
-              QSignalBlocker(self.delivery_combo), QSignalBlocker(self.stage_combo)):
-            self.employee_combo.setCurrentIndex(self.employee_combo.findData(None))
+              QSignalBlocker(self.delivery_combo), QSignalBlocker(self.stage_combo), QSignalBlocker(self.status_combo)):
+            self.employee_combo.setCurrentIndex(self.employee_combo.findData(0))
             self.delivery_combo.setCurrentIndex(0)
             self.stage_combo.setCurrentIndex(0)
+            self.status_combo.setCurrentText("Aktywne")
             self.month_combo.setCurrentText(month)
         self._on_filters_changed()
 
@@ -937,15 +938,16 @@ class MonthlyViewPage(QWidget):
             self._loaded_context = request
             self.activity_label.setToolTip('')
             self._render_tables()
-            if self._focus_company_id is not None:
+            focus = self._company_focus
+            self._company_focus = None
+            if focus and focus[0] == request[0]:
                 table = self.table_ks
                 for index in range(table.model().rowCount()):
                     cell = table.model().index(index, 0)
-                    if (cell.data(Qt.ItemDataRole.UserRole) or {}).get('id') == self._focus_company_id:
+                    if (cell.data(Qt.ItemDataRole.UserRole) or {}).get('id') == focus[1]:
                         table.selectRow(index)
                         table.scrollTo(cell)
                         break
-                self._focus_company_id = None
 
         def failed(exc):
             if current():

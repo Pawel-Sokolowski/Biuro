@@ -10,6 +10,7 @@ import tempfile
 import threading
 from unittest.mock import Mock, patch
 from pypdf import PdfReader, PdfWriter
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QDialog, QTableWidget
 from app.db.dao_conn import get_conn
 from app.db.dao_app_settings import get_setting, set_setting
@@ -90,11 +91,15 @@ class DeliveryAndSyncDbTests(DbTestCase):
     def test_month_close_reports_only_open_exceptions_for_selected_month(self):
         from app.dashboard.month_close import exceptions
         from app.db.checking_storage import save_snapshot
+        from app.monthly_view.monthly_view_ui import MonthlyViewPage
         from app.services.checking_refresh import _write, stamp
+        from tests.test_review_optimizations import wait_until
 
+        owner = self.make_employee()
         period = '2026-11'
         with get_conn() as conn:
-            conn.execute("UPDATE firmy SET email_faktury='incorrect', ksiegowa_id=1, vat_czynny=1 WHERE id=%s", (self.company,))
+            conn.execute("UPDATE firmy SET email_faktury='incorrect', ksiegowa_id=%s, vat_czynny=1 WHERE id=%s",
+                         (owner, self.company))
             save_snapshot(conn, 'enova_checking', self.company, period, {
                 'declarations': [
                     {'form': 'JPK_VAT', 'department': 'accounting', 'status': 'sent'},
@@ -106,11 +111,17 @@ class DeliveryAndSyncDbTests(DbTestCase):
             _write(conn, {**request, 'id': 'failed', 'state': 'failed', 'error': 'Import przerwany'})
         with patch('app.dashboard.month_close.datetime') as now:
             now.now.return_value = datetime(2026, 12, 8)
-            rows = {row['kind']: row for row in exceptions(1, period)}
+            rows = {row['kind']: row for row in exceptions(1, period) if row['company_id'] == self.company}
         self.assertEqual(set(rows), {'Brak kompletu dokumentów', 'Brak UPO', 'Błąd importu Płatnik', 'Adres do faktur'})
         self.assertEqual(rows['Adres do faktur']['number'], 'FV/1')
         self.assertEqual(rows['Brak UPO']['department'], 'accounting')
-        self.assertTrue(rows['Brak UPO']['owner'])
+        self.assertEqual(rows['Brak UPO']['owner'], 'Jan Kowalski')
+        page = MonthlyViewPage(1)
+        self.addCleanup(page.close)
+        page.focus_company(period, rows['Brak kompletu dokumentów']['company_id'])
+        self.assertTrue(wait_until(lambda: page._company_focus is None))
+        selected, = page.table_ks.selectionModel().selectedRows()
+        self.assertEqual(selected.data(Qt.ItemDataRole.UserRole)['id'], self.company)
         with get_conn() as conn:
             _write(conn, {**request, 'id': 'recovered', 'created_at': stamp(), 'finished_at': stamp(), 'state': 'completed'})
         self.assertNotIn('Błąd importu Płatnik', {row['kind'] for row in exceptions(1, period)})

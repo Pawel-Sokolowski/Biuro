@@ -6,6 +6,8 @@ templates rather than rebuilding their layout in HTML. No document is sent.
 from __future__ import annotations
 from app.remote.boundary import endpoint as office_endpoint
 
+import base64
+import binascii
 import json
 import os
 from pathlib import Path
@@ -16,7 +18,8 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from docx import Document
 from docx.oxml.ns import qn
-from docx.shared import Pt
+from docx.image.exceptions import UnrecognizedImageError
+from docx.shared import Inches, Pt
 from pypdf import PdfReader, PdfWriter
 
 TEMPLATES = Path(__file__).with_name('templates')
@@ -99,6 +102,7 @@ def office_context():
     result['office_postal'] = ' '.join(str(get_setting('faktury_sprzedawca_' + key) or '') for key in ('kod', 'miasto')).strip()
     result['office_address'] = ', '.join(v for v in (result['office_street'], result['office_postal']) if v)
     result['office_email'] = office_email()
+    result['office_logo'] = get_setting('faktury_logo_data') or ''
     return result
 
 
@@ -191,6 +195,26 @@ def fill_template(key, data, destination):
     template.save(rendered)
     rendered.seek(0)
     document = Document(rendered)
+    logo_type, _, encoded = str(data.get('office_logo') or '').partition(',')
+    if logo_type in ('data:image/png;base64', 'data:image/jpeg;base64'):
+        headers = {}
+        for section in document.sections:
+            for header in (section.header, section.first_page_header, section.even_page_header):
+                if not header.is_linked_to_previous and header.tables:
+                    headers[header.part.partname] = header
+        try:
+            image = base64.b64decode(encoded, validate=True)
+            for header in headers.values():
+                paragraph = header.tables[0].cell(0, 0).paragraphs[0]
+                paragraph.add_run().add_picture(BytesIO(image), width=Inches(1.65))
+        except (binascii.Error, ValueError, UnrecognizedImageError):
+            pass
+    for paragraph in document.element.body.iter(qn('w:p')):
+        caption = ''.join(node.text or '' for node in paragraph.iter(qn('w:t'))).lower()
+        for field in ('nip', 'krs', 'pesel'):
+            if f'brak numeru {field}' in caption:
+                _check(paragraph, not str(data.get(field) or '').strip())
+                break
     if key == '00_framework':
         accounting = data.get('accounting', '')
         choices = {'Usług księgowych': bool(accounting),
@@ -217,17 +241,22 @@ try {
     $word.DisplayAlerts = 0
     $word.AutomationSecurity = 3
     $word.Options.UpdateLinksAtOpen = $false
+    $word.Options.SaveNormalPrompt = $false
     foreach ($job in $jobs) {
         $doc = $null
         try {
             $doc = $word.Documents.Open([string]$job.source, $false, $true, $false)
             $doc.ExportAsFixedFormat([string]$job.target, 17)
         } finally {
-            if ($null -ne $doc) { $doc.Close(0); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($doc) }
+            if ($null -ne $doc) {
+                try { $doc.Close(0) } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($doc) }
+            }
         }
     }
 } finally {
-    if ($null -ne $word) { $word.Quit(0); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($word) }
+    if ($null -ne $word) {
+        try { $word.Quit(0) } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($word) }
+    }
 }
 '''
 
@@ -427,7 +456,8 @@ def generate_pack(company_id, actor_id, overrides, selected, destination, *, ext
     if destination.resolve() in {Path(p).resolve() for p in extra_pdfs}:
         raise ValueError('Plik wynikowy musi być inny niż dołączone PDF-y.')
     # Staging on the destination filesystem permits atomic replacement.
-    with tempfile.TemporaryDirectory(prefix='.biuro-komplet-', dir=destination.parent) as temp:
+    with tempfile.TemporaryDirectory(prefix='.biuro-komplet-', dir=destination.parent,
+                                     ignore_cleanup_errors=True) as temp:
         staging = Path(temp)
         documents = []
         for key, _, _ in DOCUMENTS:

@@ -202,8 +202,8 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
     </style></head><body>
     {('<h1>ANULOWANA</h1><p>' + _escape(invoice.get('cancelled_reason')) + '</p>') if invoice.get('cancelled_at') else ''}
       <table class="box header" width="100%" border="0" cellspacing="0" cellpadding="0"><tr>
-        <td width="43%">{logo_html}</td>
-        <td width="57%" align="right" style="border-left:1px solid #8a8a8a"><div class="doc-number">{_escape(document_title)} nr: {_escape(document_number)}</div>
+        <td width="50%">{logo_html}</td>
+        <td width="50%" align="right" style="border-left:1px solid #8a8a8a"><div class="doc-number">{_escape(document_title)} nr: {_escape(document_number)}</div>
         {ksef_heading}</td>
       </tr></table>
       <table class="box" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-top:5px"><tr>

@@ -30,6 +30,8 @@ from app.invoices.vat_summary import summary_html
 logger = logging.getLogger(__name__)
 
 INVOICE_FONT_PT = 11.0
+INVOICE_LAYOUT_WIDTH = 1104
+INVOICE_LAYOUT_DPI = 96
 
 
 def _with_buyer_data(invoice: dict) -> dict:
@@ -200,8 +202,8 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
     </style></head><body>
     {('<h1>ANULOWANA</h1><p>' + _escape(invoice.get('cancelled_reason')) + '</p>') if invoice.get('cancelled_at') else ''}
       <table class="box header" width="100%" border="0" cellspacing="0" cellpadding="0"><tr>
-        <td width="43%">{logo_html}</td>
-        <td width="57%" align="right" style="border-left:1px solid #8a8a8a"><div class="doc-number">{_escape(document_title)} nr: {_escape(document_number)}</div>
+        <td width="50%">{logo_html}</td>
+        <td width="50%" align="right" style="border-left:1px solid #8a8a8a"><div class="doc-number">{_escape(document_title)} nr: {_escape(document_number)}</div>
         {ksef_heading}</td>
       </tr></table>
       <table class="box" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-top:5px"><tr>
@@ -280,40 +282,40 @@ def write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Aria
             temporary.unlink(missing_ok=True)
 
 
-def _write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Arial"):
-    """Qt's reentrant document/PDF classes also support background delivery jobs."""
-    writer = QPdfWriter(str(path))
-    writer.setResolution(600)
-    writer.setTitle(title)
-    writer.setPageLayout(QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
-                                    QMarginsF(12, 12, 12, 12), QPageLayout.Unit.Millimeter))
-    document = QTextDocument()
-    # Lay out HTML in stable logical units, independently of the screen DPI.
-    # The metric device is never painted: PDF text remains vector text.
+def _invoice_layout_metrics():
+    # Keep text and image geometry independent of physical screen/printer DPI.
     metrics = QImage(1, 1, QImage.Format.Format_ARGB32)
-    metrics.setDotsPerMeterX(round(96 / 0.0254))
-    metrics.setDotsPerMeterY(round(96 / 0.0254))
+    dots_per_meter = round(INVOICE_LAYOUT_DPI / 0.0254)
+    metrics.setDotsPerMeterX(dots_per_meter)
+    metrics.setDotsPerMeterY(dots_per_meter)
+    return metrics
+
+
+def _layout_invoice(document, rendered_html, font_family, metrics, *, page_height=-1):
     document.documentLayout().setPaintDevice(metrics)
     font = QFont(font_family)
     font.setPointSizeF(INVOICE_FONT_PT)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     document.setDefaultFont(font)
     document.setUseDesignMetrics(True)
-    document.setDocumentMargin(0)
+    document.setDocumentMargin(8)
     document.setHtml(rendered_html)
-    paper = QSizeF(writer.width() * metrics.logicalDpiX() / writer.resolution(),
-                   writer.height() * metrics.logicalDpiY() / writer.resolution())
-    document.setPageSize(paper)
-    if document.pageCount() == 2:
-        # Qt scales the document page onto the printable area. A larger virtual
-        # page keeps the whole short invoice on A4, with fonts at least 10 pt
-        # for the 12 pt body. Longer invoices keep their normal pagination.
-        for scale in (1.05, 1.10, 1.15, 1.20):
-            document.setPageSize(paper * scale)
-            if document.pageCount() == 1:
-                break
-        else:
-            document.setPageSize(paper)
+    document.setPageSize(QSizeF(INVOICE_LAYOUT_WIDTH, page_height))
+
+
+def _write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Arial"):
+    """Scale the preview layout uniformly onto printable A4 pages."""
+    writer = QPdfWriter(str(path))
+    writer.setResolution(600)
+    writer.setTitle(title)
+    writer.setPageLayout(QPageLayout(
+        QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
+        QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter,
+    ))
+    metrics = _invoice_layout_metrics()
+    document = QTextDocument()
+    page_height = INVOICE_LAYOUT_WIDTH * writer.height() / writer.width()
+    _layout_invoice(document, rendered_html, font_family, metrics, page_height=page_height)
     document.print(writer)
     del writer
 
@@ -331,12 +333,13 @@ class InvoicePreviewDialog(QDialog):
         layout = QVBoxLayout(self)
         self.preview = QTextBrowser(self)
         self.preview.setOpenExternalLinks(True)
+        self.preview.setLineWrapMode(QTextBrowser.LineWrapMode.FixedPixelWidth)
+        self.preview.setLineWrapColumnOrWidth(INVOICE_LAYOUT_WIDTH)
+        self._layout_metrics = _invoice_layout_metrics()
+        self._font_family = invoice_attachment_font()
         # Invoice paper stays white independently of the application theme.
         self.preview.setStyleSheet("QTextBrowser { background: white; color: #111; }")
-        self.html = invoice_html(self.invoice, get_invoice_positions(int(self.invoice["id"])),
-                                 font_family=invoice_attachment_font(), show_ksef=bool(self.invoice.get("ksef_numer")))
-        self.preview.setHtml(self.html)
-        self.preview.document().setDocumentMargin(8)
+        self._render_preview()
         layout.addWidget(self.preview)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
         save = QPushButton("Zapisz PDF…", self)
@@ -350,6 +353,11 @@ class InvoicePreviewDialog(QDialog):
         if self.invoice.get("ksef_status") in ("wysylanie", "oczekuje", "do_sprawdzenia"):
             self._ksef_refresh_timer.start()
 
+    def _render_preview(self):
+        self.html = invoice_html(self.invoice, get_invoice_positions(int(self.invoice["id"])),
+                                 font_family=self._font_family, show_ksef=bool(self.invoice.get("ksef_numer")))
+        _layout_invoice(self.preview.document(), self.html, self._font_family, self._layout_metrics)
+
     def _refresh_ksef_identity(self):
         from app.db.dao_invoices import get_invoice_by_id
         try:
@@ -357,21 +365,12 @@ class InvoicePreviewDialog(QDialog):
             if latest and latest.get("ksef_numer") and latest.get("ksef_numer") != self.invoice.get("ksef_numer"):
                 for key in ("ksef_numer", "ksef_data", "ksef_nip_wysylki", "ksef_hash_faktury", "ksef_status"):
                     self.invoice[key] = latest.get(key)
-                self.html = invoice_html(self.invoice, get_invoice_positions(int(self.invoice["id"])),
-                                         font_family=invoice_attachment_font())
-                self.preview.setHtml(self.html)
+                self._render_preview()
                 self._ksef_refresh_timer.stop()
             elif latest and latest.get("ksef_status") == "odrzucona":
                 self._ksef_refresh_timer.stop()
         except Exception:
             logger.exception("Nie udało się odświeżyć numeru KSeF w podglądzie")
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if hasattr(self, "preview"):
-            # Podgląd wykorzystuje całą szerokość okna. Wysokość wynika z
-            # proporcji i kolejnych stron A4, a eksport ma osobny układ strony.
-            self.preview.document().setTextWidth(max(560, self.preview.viewport().width() - 20))
 
     def _default_name(self) -> str:
         number = re.sub(r"[^A-Za-z0-9._-]+", "_", str(self.invoice.get("numer") or self.invoice["id"]))
@@ -384,7 +383,7 @@ class InvoicePreviewDialog(QDialog):
         if not path.lower().endswith(".pdf"):
             path += ".pdf"
         try:
-            write_invoice_pdf(path, self.html, font_family=invoice_attachment_font(), title=f"Faktura {self.invoice.get('numer') or self.invoice['id']}")
+            write_invoice_pdf(path, self.html, font_family=self._font_family, title=f"Faktura {self.invoice.get('numer') or self.invoice['id']}")
         except (OSError, RuntimeError) as exc:
             QMessageBox.warning(self, "PDF", f"Nie udało się zapisać pliku PDF: {exc}")
             return

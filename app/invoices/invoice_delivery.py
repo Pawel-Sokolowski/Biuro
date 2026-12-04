@@ -26,6 +26,7 @@ def _delivery_rows(conn, invoice_ids, *, lock=False):
                i.firma_id, i.eksportowana, i.rodzaj, i.cancelled_at,
                i.ksef_numer, i.ksef_status, i.ksef_referencja_sesji, i.ksef_referencja_faktury,
                i.invoice_email_status, i.invoice_email_recipients, i.invoice_email_account_id, i.invoice_email_mode,
+               i.invoice_email_sent_at,
                CASE WHEN f.id IS NOT NULL THEN jsonb_build_object(
                      'nazwa', f.nazwa, 'nip', f.nip, 'forma_dzialalnosci', f.forma_dzialalnosci,
                      'email_faktury', f.email_faktury, 'adres_email', f.adres_email)
@@ -115,10 +116,11 @@ def delivery_plan(invoice_ids, actor_id):
                 'outside_ksef': _is_local_invoice(invoice), 'recipients': []}
         status = invoice.get('invoice_email_status')
         if status == 'sent':
-            plan['error'] = 'PDF już wysłano.'
+            plan['resend'] = True
+            plan['previously_sent_at'] = invoice.get('invoice_email_sent_at')
         elif status in ('sending', 'uncertain'):
             plan['error'] = 'Sprawdź wynik poprzedniej wysyłki.'
-        else:
+        if not plan.get('error'):
             try:
                 plan['recipients'] = _invoice_recipients(invoice, buyer, invoice['partners'])
             except ValueError as exc:
@@ -158,7 +160,8 @@ def queue_deliveries(plans, actor_id, account_id):
                     and row['invoice_email_recipients'] == encoded and row['invoice_email_account_id'] == account_id
                     and row['invoice_email_mode'] == mode):
                 continue
-            if row['invoice_email_status'] not in (None, '', 'failed_before_send', 'blocked_before_send', 'blocked_by_ksef'):
+            allowed = (None, '', 'failed_before_send', 'blocked_before_send', 'blocked_by_ksef')
+            if row['invoice_email_status'] not in allowed and not (row['invoice_email_status'] == 'sent' and plan.get('resend')):
                 raise ValueError(f"Faktura {plan['number']}: e-mail jest już w kolejce, został wysłany albo wymaga sprawdzenia. Nie wysyłam drugi raz.")
             pending.append((plan['id'], encoded, mode))
         if pending:
@@ -424,9 +427,10 @@ def load_delivery_review(invoice_ids, actor_id):
 
 
 def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False, include_local=False, data=None):
-    from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel,
-                                 QTableWidget, QVBoxLayout, QHeaderView)
+    from PyQt6.QtCore import QSettings, Qt
+    from PyQt6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
+                                 QFormLayout, QLabel, QMessageBox, QTableWidget,
+                                 QVBoxLayout, QHeaderView)
     from app.utils.table_sorting import SortableItem, enable_header_sort
 
     plans, accounts = data if data is not None else load_delivery_review(invoice_ids, actor_id)
@@ -466,13 +470,23 @@ def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False, inclu
     enable_header_sort(table)
     table.setHorizontalHeaderLabels(['Faktura', 'Nabywca', 'Adres do faktur', 'Wynik sprawdzenia'])
     header = table.horizontalHeader()
-    header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
     header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+    header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+    header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+    header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+    table.setColumnWidth(1, 260)
+    table.setColumnWidth(2, 330)
+    table.setWordWrap(False)
+    table.setTextElideMode(Qt.TextElideMode.ElideNone)
+    table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
     table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
     for row, plan in enumerate(plans):
         status = 'Do wysłania'
         if include_local:
             status = 'PDF z Biura — poza KSeF' if plan.get('mode') == 'local' else 'PDF z dokumentu KSeF'
+        if plan.get('resend'):
+            sent_at = str(plan.get('previously_sent_at') or '').strip()
+            status = 'PONOWNA WYSYŁKA' + (f' · poprzednio {sent_at}' if sent_at else '')
         values = (plan['number'], plan.get('buyer') or '—', ', '.join(plan['recipients']) or '—',
                   plan.get('error') or status)
         for column, value in enumerate(values):
@@ -491,5 +505,21 @@ def review_delivery(parent, invoice_ids, actor_id, *, accepted_only=False, inclu
     layout.addWidget(buttons)
     if dialog.exec() != QDialog.DialogCode.Accepted or not ready:
         return None
+    repeated = [plan for plan in ready if plan.get('resend')]
+    if repeated:
+        numbers = '\n'.join(f"• {plan['number']} → {', '.join(plan['recipients'])}"
+                            for plan in repeated[:20])
+        if len(repeated) > 20:
+            numbers += f"\n• … i {len(repeated) - 20} kolejnych"
+        answer = QMessageBox.question(
+            parent,
+            'Potwierdź ponowną wysyłkę',
+            f'{len(repeated)} zaznaczonych faktur było już wcześniej wysłanych.\n\n'
+            f'{numbers}\n\nCzy na pewno wysłać je ponownie?',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return None
     settings.setValue(key, sender.currentData())
     return ready, sender.currentData()

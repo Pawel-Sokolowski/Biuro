@@ -29,7 +29,7 @@ from app.invoices.vat_summary import summary_html
 
 logger = logging.getLogger(__name__)
 
-INVOICE_FONT_PT = 12.0
+INVOICE_FONT_PT = 11.0
 
 
 def _with_buyer_data(invoice: dict) -> dict:
@@ -114,16 +114,20 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
         return value or ""
     seller_regon, seller_country, seller_email = (seller_detail(field) for field in ("regon", "kraj", "email"))
     logo = get_setting("faktury_logo_data") or ""
-    logo_html = f'<img src="{_escape(logo)}" width="180"><br>' if logo.startswith("data:image/") else ""
+    # Do not set width and height together. Qt then keeps the source image's
+    # aspect ratio instead of squeezing a wide logo into the header cell.
+    # The uploaded EM-KA logo is deliberately wide, so give it enough width
+    # while keeping the header itself compact.
+    logo_html = (
+        f'<img class="invoice-logo" src="{_escape(logo)}" width="250">'
+        if logo.startswith("data:image/") else ""
+    )
     qr = (invoice.get("_qr_data_url") or _qr_data_url(invoice)) if show_ksef else ""
     verification_url = ksef_url(invoice["ksef_numer"], invoice=invoice) if show_ksef and invoice.get("ksef_numer") else ""
     verification_html = ""
     if verification_url.startswith("https://"):
-        visible_url = "\u200b".join(verification_url[index:index + 20] for index in range(0, len(verification_url), 20))
-        verification_html = (f'<br><a href="{_escape(verification_url)}">Zweryfikuj fakturę w KSeF</a>'
-                             f'<br><span style="font-size: 8pt"><a href="{_escape(verification_url)}">'
-                             f'{_escape(visible_url)}</a></span>')
-    qr_html = (f'<img src="{_escape(qr)}" width="120" height="120"><br>' if qr else
+        verification_html = f'<a class="verify-link" href="{_escape(verification_url)}">Zweryfikuj fakturę w KSeF</a>'
+    qr_html = (f'<img src="{_escape(qr)}" width="92" height="92">' if qr else
                '<span style="color:#8b98a5">Kod QR niedostępny</span><br>')
     buyer_address = " ".join(filter(None, (
         invoice.get("nabywca_adres"), invoice.get("nabywca_kod"), invoice.get("nabywca_miasto"),
@@ -144,6 +148,7 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
             f"<td class='num'>{_money(unit_net)}</td>"
             f"<td class='num'>{_escape(item.get('vat', item.get('stawka_vat', '')))}</td>"
             f"<td class='num'>{_money(item.get('netto', item.get('wartosc_netto')))}</td>"
+            f"<td class='num'>{_money(Decimal(str(item.get('brutto', item.get('wartosc_brutto')) or 0)) - Decimal(str(item.get('netto', item.get('wartosc_netto')) or 0)))}</td>"
             f"<td class='num'>{_money(item.get('brutto', item.get('wartosc_brutto')))}</td>"
             "</tr>"
         )
@@ -158,73 +163,83 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
         # Data z numeru KSeF to faktyczna data nadania; ksef_data w starszych importach bywa datą pobrania.
         ksef_date = f"{number_part[1][:4]}-{number_part[1][4:6]}-{number_part[1][6:]}"
     ksef_heading = (
-        f'<b>Nr KSeF:</b><br><span class="ksef-head">{_escape(invoice.get("ksef_numer") or "—")}</span><br>'
-        f'<span class="label">Data przyjęcia do KSeF:</span><br><b>{_escape(ksef_date or "—")}</b><br>'
+        f'<div><b>Nr KSeF:</b> <span class="ksef-head">{_escape(invoice.get("ksef_numer") or "—")}</span></div>'
+        f'<div><span class="label">Data przyjęcia do KSeF:</span> <b>{_escape(ksef_date or "—")}</b></div>'
     ) if show_ksef else ""
     ksef_verification = (
-        f'<td width="40%" align="center">{qr_html}<span class="label">'
-        f'Zeskanuj kod, aby zweryfikować fakturę w KSeF</span>{verification_html}</td>'
+        f'<div class="verify-box"><table width="100%" border="0" cellspacing="0" cellpadding="0"><tr>'
+        f'<td class="qr-cell" width="21%">{qr_html}</td>'
+        f'<td class="verify-copy" width="79%"><b>Zweryfikuj fakturę w KSeF</b><br>'
+        f'Zeskanuj kod, aby zweryfikować fakturę w KSeF.<br>'
+        f'Możesz również kliknąć w poniższy link:<br>{verification_html}<br>'
+        f'<span class="muted">Link kieruje do systemu Ministerstwa Finansów (KSeF).</span></td>'
+        f'</tr></table></div>'
     ) if show_ksef else ""
     return f"""
     <html><head><style>
-      body {{ background-color: white; font-family: '{font_family}'; font-size: {INVOICE_FONT_PT:g}pt; color: #111; margin: 10px; }}
+      body {{ background-color: white; font-family: '{font_family}'; font-size: {INVOICE_FONT_PT:g}pt; color: #111; margin: 4px; }}
       table {{ border-collapse: collapse; }}
       td {{ vertical-align: top; }}
-      .doc-title {{ font-size: 13pt; font-weight: bold; text-align: right; }}
-      .doc-number {{ font-size: 16pt; font-weight: bold; text-align: right; }}
-      .ksef-head {{ color: #d71920; font-size: 12pt; font-weight: bold; text-align: right; }}
-      .label {{ color: #444; font-size: 12pt; }}
-      .party-name {{ font-size: 12pt; font-weight: bold; }}
-      .items th {{ background: #eeeeee; padding: 6px 4px; }}
-      .items td {{ padding: 7px 4px; }}
+      .box {{ border: 1px solid #8a8a8a; }}
+      .header td {{ padding: 5px 8px; vertical-align: middle; }}
+      .invoice-logo {{ display: block; }}
+      .doc-title {{ font-size: 11pt; font-weight: bold; text-align: right; }}
+      .doc-number {{ font-size: 12pt; font-weight: bold; text-align: right; }}
+      .ksef-head {{ color: #d71920; font-size: 9.5pt; font-weight: bold; }}
+      .label {{ color: #333; font-size: 10pt; }}
+      .section-head {{ background: #eeeeee; font-weight: bold; padding: 4px 8px; border-bottom: 1px solid #8a8a8a; }}
+      .party {{ padding: 6px 8px; line-height: 1.22; }}
+      .party-name {{ font-size: 11pt; font-weight: bold; }}
+      .payment td {{ padding: 4px 8px; line-height: 1.25; }}
+      .items th {{ background: #eeeeee; padding: 4px 3px; font-size: 10pt; }}
+      .items td {{ padding: 5px 3px; font-size: 10pt; }}
       .num {{ text-align: right; white-space: nowrap; }}
-      .grand {{ font-size: 14pt; font-weight: bold; }}
-      .ksef-number {{ font-family: monospace; font-size: 12pt; color: #333; }}
-      .extra-desc {{ font-size: {INVOICE_FONT_PT:g}pt; color: #111; }}
+      .amount-due td {{ background: #eeeeee; padding: 6px 9px; font-size: 12pt; font-weight: bold; }}
+      .extra-desc {{ font-size: {INVOICE_FONT_PT:g}pt; color: #111; padding: 6px 8px; }}
+      .verify-box {{ border: 1px solid #8a8a8a; padding: 6px; page-break-inside: avoid; }}
+      .qr-cell {{ text-align: center; vertical-align: middle; border-right: 1px solid #aaa; }}
+      .verify-copy {{ padding-left: 12px; vertical-align: middle; line-height: 1.3; }}
+      .verify-link {{ color: #0563c1; font-weight: bold; }}
+      .muted {{ color: #777; font-size: 9pt; }}
+      .qr-spacer {{ min-height: 0; }}
+      .qr-spacer {{ min-height: 0; }}
     </style></head><body>
     {('<h1>ANULOWANA</h1><p>' + _escape(invoice.get('cancelled_reason')) + '</p>') if invoice.get('cancelled_at') else ''}
-      <table width="100%" border="0" cellspacing="0" cellpadding="8"><tr>
-        <td width="45%">{logo_html}</td>
-        <td width="55%" align="right"><div class="doc-title">{document_title} nr</div>
-        <div class="doc-number">{_escape(document_number)}</div><br>
+      <table class="box header" width="100%" border="0" cellspacing="0" cellpadding="0"><tr>
+        <td width="43%">{logo_html}</td>
+        <td width="57%" align="right" style="border-left:1px solid #8a8a8a"><div class="doc-number">{document_title.title()} nr: {_escape(document_number)}</div>
         {ksef_heading}
-        <span class="label">Data wystawienia:</span> <b>{_escape(invoice.get('data_wystawienia'))}</b><br>
-        <span class="label">Data sprzedaży:</span> <b>{_escape(invoice.get('data_sprzedazy'))}</b></td>
       </tr></table>
-      <br>
-      <table width="100%" border="1" cellspacing="0" cellpadding="8">
-        <tr bgcolor="#eeeeee"><th width="50%" align="left">Sprzedawca</th><th width="50%" align="left">Nabywca</th></tr>
-        <tr><td><span class="party-name">{_escape(seller)}</span><br>
+      <table class="box" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-top:5px"><tr>
+        <td width="50%" style="padding:4px 8px"><b>Data wystawienia:</b>&nbsp; {_escape(invoice.get('data_wystawienia'))}</td>
+        <td width="50%" style="padding:4px 8px;border-left:1px solid #8a8a8a"><b>Data sprzedaży:</b>&nbsp; {_escape(invoice.get('data_sprzedazy'))}</td>
+      </tr></table>
+      <table class="box" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-top:6px">
+        <tr><td class="section-head" width="50%">Sprzedawca</td><td class="section-head" width="50%" style="border-left:1px solid #8a8a8a">Nabywca</td></tr>
+        <tr><td class="party"><span class="party-name">{_escape(seller)}</span><br>
         {_escape(seller_address)}<br>NIP: <b>{_escape(seller_nip)}</b><br>
         REGON: {_escape(seller_regon)}<br>Kraj: {_escape(seller_country)}<br>
-        E-mail: {_escape(seller_email)}</td><td><span class="party-name">{_escape(invoice.get('nabywca_pelna') or invoice.get('firma_nazwa'))}</span><br>
+        E-mail: {_escape(seller_email)}</td><td class="party" style="border-left:1px solid #8a8a8a"><span class="party-name">{_escape(invoice.get('nabywca_pelna') or invoice.get('firma_nazwa'))}</span><br>
         {_escape(buyer_address)}<br>NIP: <b>{_escape(invoice.get('nabywca_nip'))}</b><br>
         REGON: {_escape(invoice.get('nabywca_regon'))}<br>Kraj: {_escape(invoice.get('nabywca_kraj'))}<br>
         E-mail: {_escape(invoice.get('nabywca_email'))}</td>
       </tr></table>
-      <br>
-      <table class="items" width="100%" border="1" cellspacing="0" cellpadding="4"><thead><tr>
-      <th width="5%">Lp.</th><th width="27%">Nazwa towaru lub usługi</th><th width="8%">Ilość</th><th width="6%">J.m.</th>
-      <th width="14%">Cena netto</th><th width="8%">VAT&nbsp;%</th><th width="16%">Netto</th><th width="16%">Brutto</th></tr></thead>
-      <tbody>{''.join(rows)}</tbody></table>
-      <br>{summary_html(positions, paper=True, accepted_amounts=bool(invoice.get("_official")))}<br>
-      {f'<div class="extra-desc"><b>Dodatkowy opis:</b> {_escape(invoice.get("opis_dodatkowy"))}</div><br>' if invoice.get("opis_dodatkowy") else ''}
-      <table width="100%" border="0" cellspacing="0" cellpadding="5"><tr>
-        <td width="43%"></td><td width="32%" align="right"><b>Razem netto</b></td>
-        <td width="25%" align="right">{_money(invoice.get('kwota_netto'))} PLN</td></tr>
-        <tr><td></td><td align="right" class="grand">Razem do zapłaty</td>
-        <td align="right" class="grand">{_money(invoice.get('kwota_brutto'))}&nbsp;PLN</td></tr>
+      <table class="box payment" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-top:6px">
+        <tr><td width="50%"><b>Sposób zapłaty:</b>&nbsp; {_escape(payment_method)}</td>
+        <td width="50%" style="border-left:1px solid #8a8a8a"><b>Termin płatności:</b>&nbsp; {_escape(invoice.get('termin_platnosci'))}</td></tr>
+        <tr><td colspan="2"><b>Numer rachunku bankowego:</b>&nbsp; {_escape(account)}</td></tr>
       </table>
-      {f'<div><b>Faktura korygowana:</b> {_escape(invoice.get("korygowana_faktura_numer"))}<br><b>Przyczyna:</b> {_escape(invoice.get("przyczyna_korekty"))}</div>' if invoice.get('rodzaj') == 'korekta' else ''}
-      <br>
-      <table width="100%" border="0" cellspacing="0" cellpadding="6"><tr>
-        <td width="60%"><table border="0" cellspacing="0" cellpadding="3">
-          <tr><td><b>Sposób zapłaty</b></td><td>{_escape(payment_method)}</td></tr>
-          <tr><td><b>Termin zapłaty</b></td><td>{_escape(invoice.get('termin_platnosci'))}</td></tr>
-          <tr><td><b>Numer rachunku</b></td><td style="white-space: nowrap">{_escape(account)}</td></tr>
-        </table></td>
-        {ksef_verification}
+      <table class="items" width="100%" border="1" cellspacing="0" cellpadding="0" style="margin-top:7px"><thead><tr>
+      <th width="4%">Lp.</th><th width="25%">Nazwa towaru lub usługi</th><th width="7%">Ilość</th><th width="6%">J.m.</th>
+      <th width="12%">Cena netto</th><th width="7%">VAT&nbsp;%</th><th width="13%">Wartość netto</th><th width="12%">Kwota VAT</th><th width="14%">Wartość brutto</th></tr></thead>
+      <tbody>{''.join(rows)}</tbody></table>
+      <div style="margin:7px 0 0 40%">{summary_html(positions, paper=True, accepted_amounts=bool(invoice.get("_official")))}</div>
+      <table class="box amount-due" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-top:7px"><tr>
+        <td width="55%">Razem do zapłaty:</td><td width="45%" align="right">{_money(invoice.get('kwota_brutto'))}&nbsp;PLN</td>
       </tr></table>
+      {f'<div class="box extra-desc" style="margin-top:6px"><b>Uwagi:</b><br>{_escape(invoice.get("opis_dodatkowy"))}</div>' if invoice.get("opis_dodatkowy") else ''}
+      {f'<div><b>Faktura korygowana:</b> {_escape(invoice.get("korygowana_faktura_numer"))}<br><b>Przyczyna:</b> {_escape(invoice.get("przyczyna_korekty"))}</div>' if invoice.get('rodzaj') == 'korekta' else ''}
+      {f'<div class="qr-spacer"></div><div class="ksef-bottom" style="margin-top:7px">{ksef_verification}</div>' if ksef_verification else ''}
     </body></html>
     """
 
@@ -274,17 +289,15 @@ def write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Aria
 def _write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Arial"):
     """Qt's reentrant document/PDF classes also support background delivery jobs."""
     writer = QPdfWriter(str(path))
-    writer.setResolution(600)
+    writer.setResolution(300)
     writer.setTitle(title)
     writer.setPageLayout(QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
                                     QMarginsF(12, 12, 12, 12), QPageLayout.Unit.Millimeter))
     document = QTextDocument()
-    # Lay out HTML in stable logical units, independently of the screen DPI.
-    # The metric device is never painted: PDF text remains vector text.
-    metrics = QImage(1, 1, QImage.Format.Format_ARGB32)
-    metrics.setDotsPerMeterX(round(96 / 0.0254))
-    metrics.setDotsPerMeterY(round(96 / 0.0254))
-    document.documentLayout().setPaintDevice(metrics)
+    # Layout against the actual PDF device. This keeps typographic points and
+    # physical A4 dimensions in the same coordinate system and avoids the
+    # previous 96-DPI-to-600-DPI compensation/scaling effect.
+    document.documentLayout().setPaintDevice(writer)
     font = QFont(font_family)
     font.setPointSizeF(INVOICE_FONT_PT)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
@@ -292,18 +305,25 @@ def _write_invoice_pdf(path, rendered_html, *, title="Faktura", font_family="Ari
     document.setUseDesignMetrics(True)
     document.setDocumentMargin(0)
     document.setHtml(rendered_html)
-    paper = QSizeF(writer.width() * metrics.logicalDpiX() / writer.resolution(),
-                   writer.height() * metrics.logicalDpiY() / writer.resolution())
+    paper = QSizeF(writer.width(), writer.height())
     document.setPageSize(paper)
-    if document.pageCount() == 2:
-        # Qt scales the document page onto the printable area. A larger virtual
-        # page keeps the whole short invoice on A4, with fonts at least 10 pt
-        # for the 12 pt body. Longer invoices keep their normal pagination.
-        for scale in (1.05, 1.10, 1.15, 1.20):
-            document.setPageSize(paper * scale)
-            if document.pageCount() == 1:
-                break
-        else:
+    # For a one-page invoice, push the KSeF verification block towards the
+    # bottom printable area instead of leaving a large blank tail below it.
+    # If the invoice is already too tall, leave the spacer at zero so Qt can
+    # naturally move the indivisible verification block to the next page.
+    if 'class="qr-spacer"' in rendered_html and document.pageCount() == 1:
+        available = paper.height()
+        used = document.size().height()
+        # Reserve a small bottom margin and never stretch enough to create a
+        # second page only for whitespace.
+        spacer = max(0.0, available - used - 54.0)
+        if spacer > 4.0:
+            adjusted = rendered_html.replace(
+                'class="qr-spacer"',
+                f'class="qr-spacer" style="height:{spacer:.1f}px"',
+                1,
+            )
+            document.setHtml(adjusted)
             document.setPageSize(paper)
     document.print(writer)
     del writer

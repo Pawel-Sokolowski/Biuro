@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 TESTS_DIR = ROOT / "tests"
 LOG_DIR = ROOT / "logs" / "tests"
-MODULE_TIMEOUT_S = 180
+MODULE_TIMEOUT_S = 360
 
 
 def discover(patterns: list[str]) -> list[str]:

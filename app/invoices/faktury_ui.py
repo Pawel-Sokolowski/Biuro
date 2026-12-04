@@ -1219,7 +1219,12 @@ class FakturyPage(QWidget):
         deliveries = result["accepted"] + result.get("local_deliveries", [])
         emailed = sum((entry.get("delivery") or {}).get("status") == "sent" for entry in deliveries)
         if "local_deliveries" in result:
-            message = f"Wysłano PDF e-mailem: {emailed}."
+            uncertain = sum((entry.get("delivery") or {}).get("status") == "uncertain" for entry in deliveries)
+            failed = len(result.get("errors", []))
+            if emailed:
+                message = f"Wynik wysyłki PDF: wysłano {emailed}, niepewne {uncertain}, błędy {failed}."
+            else:
+                message = f"Nie wysłano żadnego PDF. Wynik niepewny: {uncertain}, błędy: {failed}."
         elif emailed:
             message += f" PDF wysłane e-mailem: {emailed}."
         copy_warnings = sum(bool((entry.get("delivery") or {}).get("warning")) for entry in deliveries)

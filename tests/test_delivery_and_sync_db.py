@@ -11,7 +11,7 @@ import threading
 from unittest.mock import Mock, patch
 from pypdf import PdfReader, PdfWriter
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QDialog, QTableWidget
+from PyQt6.QtWidgets import QDialog, QMessageBox, QTableWidget
 from app.db.dao_conn import get_conn
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_employees import add_email_account_for_employee
@@ -149,7 +149,7 @@ class DeliveryAndSyncDbTests(DbTestCase):
         def accept(dialog):
             table = dialog.findChild(QTableWidget)
             shown = {table.item(row, 0).text(): table.item(row, 3).text() for row in range(table.rowCount())}
-            self.assertEqual(shown['FV/1'], 'PDF z dokumentu KSeF')
+            self.assertIn('PONOWNA WYSYŁKA', shown['FV/1'])
             self.assertEqual(shown['FV/2'], 'PDF z Biura — poza KSeF')
             self.assertEqual(shown['FV/3'], 'PDF z Biura — poza KSeF')
             self.assertIn('poczekaj', shown[get_invoice_by_id(pending)['numer']])
@@ -159,6 +159,8 @@ class DeliveryAndSyncDbTests(DbTestCase):
         self.addCleanup(page.close)
         with (
             patch.object(page, '_selected_ids', return_value=[self.invoice, *local_ids, pending]),
+            patch.object(QMessageBox, 'question',
+                         return_value=QMessageBox.StandardButton.Yes),
             patch.object(QDialog, 'exec', new=accept),
             patch('app.config.get_data_dir', return_value=Path(self._tmp)),
             patch('app.invoices.ksef_submission.client_from_settings', return_value=object()),

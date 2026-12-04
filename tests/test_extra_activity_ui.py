@@ -14,6 +14,7 @@ from app.db import dao_services
 from app.db.dao_tasks import list_tasks, save_task
 from app.tasks.extra_activities_ui import EditExtraActivityDialog, ExtraActivitiesPage, ExtraActivityDialog
 from tests.base import DbTestCase
+from tests.test_review_optimizations import wait_until
 
 
 class ExtraActivityUiTests(DbTestCase):
@@ -23,6 +24,10 @@ class ExtraActivityUiTests(DbTestCase):
 
     def setUp(self):
         super().setUp()
+        warnings = patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Ok)
+        unexpected_warning = warnings.start()
+        self.addCleanup(warnings.stop)
+        self.addCleanup(unexpected_warning.assert_not_called)
         self.company_id = self.make_company("Klient czynności")
         self.other_company_id = self.make_company("Inny klient")
         conn = get_conn()
@@ -204,13 +209,14 @@ class ExtraActivityUiTests(DbTestCase):
         page.tabs.setCurrentWidget(page.tab_dodatkowe)
         page.extra_activities.month.setCurrentText("2026-09")
         page.extra_activities.refresh()
-        page.tabs.setCurrentWidget(page.tab_dodatkowe)
-        self.assertIsNot(page.draft_table, page.extra_activities.table)
-        self.assertEqual(page.extra_activities.table.item(0, 10).text(), "100.00 PLN")
-        self.assertEqual(page.extra_activities.table.item(0, 2).text(), "DOD/09/2026 (robocza)")
+        table = page.extra_activities.table
+        self.assertIsNot(page.draft_table, table)
+        self.assertTrue(wait_until(lambda: table.item(0, 10) is not None))
+        self.assertEqual(table.item(0, 10).text(), "100.00 PLN")
+        self.assertEqual(table.item(0, 2).text(), "DOD/09/2026 (robocza)")
         mark_exported([generated['id']], 1)
         page.extra_activities.refresh()
-        self.assertEqual(page.extra_activities.table.item(0, 2).text(), "DOD/09/2026")
+        self.assertTrue(wait_until(lambda: table.item(0, 2) is not None and table.item(0, 2).text() == "DOD/09/2026"))
 
 
 if __name__ == "__main__":

@@ -208,7 +208,7 @@ class PlatnikInformationTests(TestCase):
         self.assertIsNotNone(authorization.no_send_since)
         self.press.assert_not_called()
 
-    def test_cancels_stable_no_send_request_without_relying_on_error_text(self):
+    def test_cancels_after_agreement_stays_unavailable_without_error_text(self):
         cancel = control('Anuluj')
         request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
             control('Pokaż zawartość'), control('Raport z podpisu'), cancel,
@@ -218,9 +218,9 @@ class PlatnikInformationTests(TestCase):
         clock = [0]
         with patch.object(information, 'monotonic', side_effect=lambda: clock[0]):
             self.assertTrue(authorization.advance(request, [request]))
-            clock[0] = information.NO_SEND_CONFIRMATION_SECONDS - 0.1
+            clock[0] = information.AGREEMENT_SETTLE_SECONDS - 0.1
             self.assertTrue(authorization.advance(request, [request]))
-            clock[0] = information.NO_SEND_CONFIRMATION_SECONDS
+            clock[0] = information.AGREEMENT_SETTLE_SECONDS
             self.assertTrue(authorization.advance(request, [request]))
 
         self.assertTrue(authorization.skipped)
@@ -238,12 +238,38 @@ class PlatnikInformationTests(TestCase):
         with patch.object(information, 'monotonic', side_effect=lambda: clock[0]):
             self.assertTrue(authorization.advance(request, [request]))
             clock[0] = 3
-            request.descendants.return_value = [*markers, control('Wyślij')]
-            self.assertFalse(authorization.advance(request, [request]))
+            send = control('Wyślij')
+            request.descendants.return_value = [*markers, send]
+            self.assertTrue(authorization.advance(request, [request]))
 
         self.assertFalse(authorization.skipped)
         self.assertIsNone(authorization.no_send_since)
-        self.press.assert_not_called()
+        self.assertTrue(authorization.sent)
+        self.press.assert_called_once_with(request, send)
+
+    def test_checks_access_rules_before_signing_and_sends_only_when_enabled(self):
+        cancel = control('Anuluj')
+        report = control('Raport z podpisu')
+        markers = [control('Pokaż zawartość'), report, cancel]
+        agreement = control('', classname='TdxCheckEdit')
+        disabled_sign = control('Podpisz', enabled=False)
+        request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
+            *markers, agreement, disabled_sign,
+        ])
+        authorization = information._DownloadAuthorization()
+        with patch.object(information, 'click_accessible') as click_checkbox:
+            self.assertTrue(authorization.advance(request, [request]))
+            click_checkbox.assert_called_once_with(request, agreement)
+
+            sign = control('Podpisz')
+            request.descendants.return_value = [*markers, agreement, sign]
+            self.assertTrue(authorization.advance(request, [request]))
+            send = control('Wyślij')
+            request.descendants.return_value = [*markers, agreement, send]
+            self.assertTrue(authorization.advance(request, [request]))
+
+        self.assertEqual(self.press.call_args_list, [call(request, sign), call(request, send)])
+        self.assertTrue(authorization.sent)
 
     def test_unrelated_confirmation_never_uses_saved_pin_or_clicks_yes(self):
         download = control('Pobierz aktualizacje')

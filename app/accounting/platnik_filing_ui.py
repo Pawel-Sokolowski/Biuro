@@ -84,6 +84,8 @@ class PlatnikFilingDialog(QDialog):
         self.information_notice.connect(self._show_information_notice)
         layout = QVBoxLayout(self)
         instructions = QLabel(
+            'Wysyłka grupowa wymaga kontekstu płatnika upoważnionego i certyfikatu. Agent zaznacza wszystkie '
+            'zestawy widoczne na liście Płatnika, a następnie je podpisuje i wysyła; aktywny filtr ogranicza listę. '
             'Przy pobieraniu dla wszystkich agent sam przełącza kolejnych płatników w Płatniku. '
             'Aby sprawdzić jeden zestaw, otwórz go w widoku „Zestawy wysłane”.'
         )
@@ -99,7 +101,8 @@ class PlatnikFilingDialog(QDialog):
         self.set_status = self._button(layout, 'Sprawdź otwarty zestaw w ZUS', self._check_open_set)
         self.receipts = self._button(layout, 'Pobierz potwierdzenia wszystkich firm', self._download_receipts)
         self.refresh = self._button(layout, 'Pobierz wyniki do Biuro przez SQL', lambda: self._sync())
-        self.send = self._button(layout, 'Wyślij wybrane zestawy do ZUS', lambda: self._start('send'))
+        self.send = self._button(layout, 'Wyślij wszystkie zestawy widoczne na liście do ZUS',
+                                 lambda: self._start('send'))
         self.resume = self._button(layout, 'Wznów otwarty kreator', self._resume)
         self.pin_settings = self._button(layout, 'PIN certyfikatu…', lambda: open_pin_settings(self))
         self._set_running(False)

@@ -59,22 +59,66 @@ class FilingTests(TestCase):
         self.assertEqual(list(gui_menu_text.caption_points(lines, (filing.GROUP_MENU['receipt'],),
                                                           entire_line=True)), [(15, 16)])
 
-    def test_first_click_opens_group_wizard_and_set_picker_without_sending(self):
+    def test_first_click_opens_group_wizard_and_selects_all_sets(self):
         welcome = window(f'{GROUP_SEND} - krok 1 / 10')
         selection = window(f'{GROUP_SEND} - krok 2 / 10')
-        next_button, picker = Mock(), Mock()
+        next_button = Mock()
         with patch.object(filing, 'filing_config', return_value={'executable': EXE}), \
              patch.object(filing, 'find_wizard', return_value=None), \
              patch.object(filing, 'open_group_wizard') as open_wizard, \
              patch.object(filing, 'wait_for_wizard', side_effect=[(welcome, *filing.identify(welcome)),
                                                                  (selection, *filing.identify(selection))]), \
-             patch.object(filing, 'dialog_button', side_effect=[next_button, None, picker]), \
+             patch.object(filing, '_select_all_group_send_sets', return_value=selection) as select_all, \
+             patch.object(filing, 'dialog_button', return_value=next_button), \
              patch.object(filing, 'press_button') as press:
             session, message = filing.start('send')
-        self.assertIsNone(session)
-        self.assertIn('Wybierz zestawy', message)
+        self.assertIsNotNone(session)
+        self.assertIsNone(message)
         open_wizard.assert_called_once_with({'executable': EXE}, 'send')
-        self.assertEqual(press.call_args_list, [call(welcome, next_button), call(selection, picker)])
+        select_all.assert_called_once_with(selection, EXE)
+        self.assertEqual(press.call_args_list, [call(welcome, next_button)])
+
+    def test_group_send_selects_all_with_verified_picker_buttons(self):
+        selection = window(f'{GROUP_SEND} - krok 2 / 10')
+        picker = window(classname=filing.SET_PICKER_CLASS, handle=2)
+        choose, select_all, ok, next_button = (Mock(), Mock(), Mock(), Mock())
+        with patch.object(filing, 'process_image', return_value=EXE), \
+             patch.object(filing, '_set_picker', return_value=None), \
+             patch.object(filing, '_wait_for_set_picker', return_value=picker) as wait_picker, \
+             patch.object(filing, '_wait_for_picker_ok', return_value=(picker, ok)) as wait_ok, \
+             patch.object(filing, '_wait_for_picker_closed') as wait_closed, \
+             patch.object(filing, 'wait_for_wizard',
+                          return_value=(selection, *filing.identify(selection))), \
+             patch.object(filing, 'dialog_button', side_effect=[choose, select_all, next_button]) as find, \
+             patch.object(filing, 'press_button') as press:
+            selected = filing._select_all_group_send_sets(selection, EXE)
+
+        self.assertIs(selected, selection)
+        wait_picker.assert_called_once_with(PID, EXE)
+        wait_ok.assert_called_once_with(picker, EXE)
+        wait_closed.assert_called_once_with(picker, EXE)
+        self.assertEqual(find.call_args_list, [
+            call(selection, 'Wybierz zestawy', 'Wybierz zestawy...'),
+            call(picker, 'Zaznacz wszystkie'),
+            call(selection, *filing.NEXT),
+        ])
+        self.assertEqual(press.call_args_list, [
+            call(selection, choose), call(picker, select_all), call(picker, ok),
+        ])
+
+    def test_group_send_stops_if_select_all_does_not_enable_ok(self):
+        selection = window(f'{GROUP_SEND} - krok 2 / 10')
+        picker = window(classname=filing.SET_PICKER_CLASS, handle=2)
+        choose, select_all = Mock(), Mock()
+        with patch.object(filing, 'process_image', return_value=EXE), \
+             patch.object(filing, '_set_picker', return_value=None), \
+             patch.object(filing, '_wait_for_set_picker', return_value=picker), \
+             patch.object(filing, '_wait_for_picker_ok', side_effect=ReadError('ScreenUnavailable')), \
+             patch.object(filing, 'dialog_button', side_effect=[choose, select_all]), \
+             patch.object(filing, 'press_button') as press, \
+             self.assertRaises(ReadError):
+            filing._select_all_group_send_sets(selection, EXE)
+        self.assertEqual(press.call_args_list, [call(selection, choose), call(picker, select_all)])
 
     def test_second_click_resumes_the_operator_selected_group(self):
         selection = window(f'{GROUP_RECEIPT} - krok 2 / 6')

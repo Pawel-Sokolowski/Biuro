@@ -54,15 +54,16 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
    Przy wymianie certyfikatu zapisz PIN nowego certyfikatu lub usuń wpis.
 2. Na komputerze z Płatnikiem wybierz w Biuro **Kadry → Sprawdzanie →
    Informacje i status w Płatniku…**.
-3. W Biuro kliknij **Wyślij wybrane zestawy do ZUS**, aby otworzyć kreator i
-   przejść do wyboru. Gdy Biuro poprosi o ręczne otwarcie menu, wybierz
+3. W Biuro kliknij **Wyślij wszystkie zestawy widoczne na liście do ZUS**,
+   aby otworzyć kreator. Gdy Biuro poprosi o ręczne otwarcie menu, wybierz
    w Płatniku **Narzędzia → Wyślij za wielu płatników** i kliknij ponownie
-   w Biuro. Wskaż dokumenty w Płatniku i zatwierdź listę. Kiedy przycisk
-   **Dalej** stanie się aktywny, kliknij ponownie **Wyślij wybrane zestawy do ZUS**.
-   Agent kontynuuje sprawdzanie, podpisanie i przekazanie wskazanych zestawów
-   przez kreator Płatnika. Jeśli Płatnik wyświetli komunikat wymagający decyzji,
-   obsłuż go w Płatniku i kliknij **Wznów otwarty kreator**. Ponowne żądanie
-   PIN-u na tym samym etapie wymaga sprawdzenia przez operatora.
+   w Biuro. Agent otwiera **Lista zestawów**, wybiera **Zaznacz wszystkie**
+   i zatwierdza **OK**, więc zakres obejmuje wszystkie zestawy widoczne na
+   liście (aktywny filtr Płatnika może go ograniczyć). Następnie agent
+   kontynuuje sprawdzanie, podpisanie i przekazanie zestawów przez kreator.
+   Jeśli Płatnik wyświetli komunikat wymagający decyzji, obsłuż go w Płatniku
+   i kliknij **Wznów otwarty kreator**. Ponowne żądanie PIN-u na tym samym
+   etapie wymaga sprawdzenia przez operatora.
 4. Pozostaw zalogowanego Płatnika na komputerze kadr. Kliknij w Biuro
    **Pobierz potwierdzenia wszystkich firm**. Biuro odczytuje przez SQL listę
    wysłanych zestawów z identyfikatorem przesyłki i bez daty potwierdzenia.

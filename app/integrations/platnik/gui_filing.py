@@ -210,9 +210,9 @@ def _wait_for_picker_closed(picker, executable):
     raise ReadError('ScreenUnavailable', detail='Płatnik nie zamknął listy zestawów po zatwierdzeniu.')
 
 
-def _select_all_group_send_sets(window, executable):
+def _select_all_group_sets(window, executable):
     identified = identify(window)
-    if not identified or identified[0].mode != 'send' or identified[1] != 2:
+    if not identified or identified[0].first != 2 or identified[1] != 2:
         raise ReadError('ProfileMismatch')
     pid = window.process_id()
     if process_image(pid) != executable:
@@ -240,7 +240,7 @@ def _select_all_group_send_sets(window, executable):
 
     candidate = wait_for_wizard(executable, minimum_step=2)
     if (candidate is None or candidate[0].handle != window.handle
-            or candidate[1].mode != 'send' or candidate[2] != 2):
+            or candidate[1] != identified[0] or candidate[2] != 2):
         raise ReadError('ProfileMismatch', detail='Płatnik nie potwierdził wyboru zestawów w tym kreatorze.')
     window = candidate[0]
     if not window.is_enabled() or dialog_button(window, *NEXT) is None:
@@ -376,17 +376,11 @@ def start(mode):
         opened = True
     if step != wizard.first:
         raise ValueError('W Płatniku wybierz zestawy w odpowiednim kreatorze. Zatrzymaj się, gdy przycisk „Dalej” jest aktywny.')
-    if wizard.mode == 'send' and wizard.first == 2:
-        window = _select_all_group_send_sets(window, executable)
+    if wizard.first == 2:
+        window = _select_all_group_sets(window, executable)
         ready = window.is_enabled() and dialog_button(window, *NEXT)
     else:
         ready = window.is_enabled() and dialog_button(window, *NEXT)
-    if wizard.first == 2 and wizard.mode != 'send' and (opened or not ready):
-        if window.is_enabled() and not ready:
-            picker = dialog_button(window, 'Wybierz zestawy', 'a_wybierz_zestaw')
-            if picker is not None:
-                press_button(window, picker)
-        return None, 'Wybierz zestawy w Płatniku, zatwierdź listę przyciskiem „OK” i kliknij ponownie ten sam przycisk w Biuro.'
     if not ready:
         raise ValueError('Sprawdź komunikaty Płatnika. Wróć do Biuro, gdy „Dalej” w kreatorze będzie aktywny.')
     return FilingSession(executable, window.process_id(), window.handle, wizard, step), None

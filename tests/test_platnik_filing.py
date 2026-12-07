@@ -68,7 +68,7 @@ class FilingTests(TestCase):
              patch.object(filing, 'open_group_wizard') as open_wizard, \
              patch.object(filing, 'wait_for_wizard', side_effect=[(welcome, *filing.identify(welcome)),
                                                                  (selection, *filing.identify(selection))]), \
-             patch.object(filing, '_select_all_group_send_sets', return_value=selection) as select_all, \
+             patch.object(filing, '_select_all_group_sets', return_value=selection) as select_all, \
              patch.object(filing, 'dialog_button', return_value=next_button), \
              patch.object(filing, 'press_button') as press:
             session, message = filing.start('send')
@@ -91,7 +91,7 @@ class FilingTests(TestCase):
                           return_value=(selection, *filing.identify(selection))), \
              patch.object(filing, 'dialog_button', side_effect=[choose, select_all, next_button]) as find, \
              patch.object(filing, 'press_button') as press:
-            selected = filing._select_all_group_send_sets(selection, EXE)
+            selected = filing._select_all_group_sets(selection, EXE)
 
         self.assertIs(selected, selection)
         wait_picker.assert_called_once_with(PID, EXE)
@@ -117,7 +117,7 @@ class FilingTests(TestCase):
              patch.object(filing, 'dialog_button', side_effect=[choose, select_all]), \
              patch.object(filing, 'press_button') as press, \
              self.assertRaises(ReadError):
-            filing._select_all_group_send_sets(selection, EXE)
+            filing._select_all_group_sets(selection, EXE)
         self.assertEqual(press.call_args_list, [call(selection, choose), call(picker, select_all)])
 
     def test_second_click_resumes_the_operator_selected_group(self):
@@ -125,9 +125,11 @@ class FilingTests(TestCase):
         with patch.object(filing, 'filing_config', return_value={'executable': EXE}), \
              patch.object(filing, 'find_wizard', return_value=(selection, *filing.identify(selection))), \
              patch.object(filing, 'dialog_button', return_value=Mock()), \
+             patch.object(filing, '_select_all_group_sets', return_value=selection) as select_all, \
              patch.object(filing, 'open_group_wizard') as open_wizard:
             session, message = filing.start('receipt')
         open_wizard.assert_not_called()
+        select_all.assert_called_once_with(selection, EXE)
         self.assertIsNone(message)
         self.assertEqual((session.handle, session.step, session.wizard.mode), (1, 2, 'receipt'))
 

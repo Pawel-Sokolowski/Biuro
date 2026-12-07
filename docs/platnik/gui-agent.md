@@ -54,24 +54,29 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
    Przy wymianie certyfikatu zapisz PIN nowego certyfikatu lub usuń wpis.
 2. Na komputerze z Płatnikiem wybierz w Biuro **Kadry → Sprawdzanie →
    Informacje i status w Płatniku…**.
-3. W Biuro kliknij **Wyślij wszystkie zestawy widoczne na liście do ZUS**,
-   aby otworzyć kreator. Gdy Biuro poprosi o ręczne otwarcie menu, wybierz
-   w Płatniku **Narzędzia → Wyślij za wielu płatników** i kliknij ponownie
-   w Biuro. Agent otwiera **Lista zestawów**, wybiera **Zaznacz wszystkie**
-   i zatwierdza **OK**, więc zakres obejmuje wszystkie zestawy widoczne na
+3. Włącz w Płatniku opcję **Automatyczna wysyłka** — jest wymagana przez
+   grupowy kreator potwierdzania. W Biuro kliknij
+   **Wyślij wszystkie widoczne zestawy i sprawdź potwierdzenia**. Gdy Biuro
+   poprosi o ręczne otwarcie menu, wybierz w Płatniku
+   **Narzędzia → Wyślij za wielu płatników** i kliknij ponownie w Biuro.
+   Agent otwiera **Lista zestawów**, wybiera **Zaznacz wszystkie** i
+   zatwierdza **OK**, więc zakres obejmuje wszystkie zestawy widoczne na
    liście (aktywny filtr Płatnika może go ograniczyć). Następnie agent
    kontynuuje sprawdzanie, podpisanie i przekazanie zestawów przez kreator.
-   Jeśli Płatnik wyświetli komunikat wymagający decyzji, obsłuż go w Płatniku
-   i kliknij **Wznów otwarty kreator**. Ponowne żądanie PIN-u na tym samym
-   etapie wymaga sprawdzenia przez operatora.
-4. Pozostaw zalogowanego Płatnika na komputerze kadr. Kliknij w Biuro
-   **Pobierz potwierdzenia wszystkich firm**. Biuro odczytuje przez SQL listę
-   wysłanych zestawów z identyfikatorem przesyłki i bez daty potwierdzenia.
-   Agent steruje kursorem, wybiera kolejnych płatników w rejestrze, sprawdza
-   ich NIP i otwiera zestawy w widoku **Zestawy wysłane**. Kreator Płatnika
-   pobiera i rejestruje potwierdzenie dla każdego zestawu. Na końcu Biuro odświeża
-   statusy i UPO przez SQL. Jeśli ZUS udostępni potwierdzenie później, można ponowić
-   pobieranie.
+   Po zakończeniu wysyłki automatycznie uruchamia grupowy kreator pobierania
+   i rejestracji dostępnych potwierdzeń, zaznacza widoczne zestawy i na końcu
+   odświeża statusy wszystkich płatników w Biuro przez SQL. Jeśli Płatnik
+   wyświetli komunikat wymagający decyzji, obsłuż go i kliknij
+   **Wznów otwarty kreator**. Ponowne żądanie PIN-u na tym samym etapie
+   wymaga sprawdzenia przez operatora. Zakończenie kreatora nie oznacza,
+   że ZUS udostępnił już potwierdzenie każdego zestawu — Biuro pokazuje
+   aktualny status odczytany przez SQL.
+4. Jeśli potwierdzenia nie były dostępne podczas wysyłki, można później
+   kliknąć **Pobierz potwierdzenia wszystkich firm**. Biuro odczytuje przez
+   SQL listę wysłanych zestawów z identyfikatorem przesyłki i bez daty
+   potwierdzenia. Agent przełącza kolejnych płatników, sprawdza ich NIP
+   i pobiera oraz rejestruje potwierdzenia dla zestawów. Po zakończeniu
+   Biuro odświeża statusy i UPO przez SQL.
 
 Wysyłka dotyczy zestawów zaznaczonych w Płatniku. Zaznaczenie firm w Biuro
 określa zakres odczytu uruchomionego przyciskiem **Pobierz wyniki do Biuro

@@ -86,6 +86,8 @@ class PlatnikFilingDialog(QDialog):
         instructions = QLabel(
             'Wysyłka grupowa wymaga kontekstu płatnika upoważnionego i certyfikatu. Agent zaznacza wszystkie '
             'zestawy widoczne na liście Płatnika, a następnie je podpisuje i wysyła; aktywny filtr ogranicza listę. '
+            'Po wysyłce automatycznie uruchamia grupowe pobieranie dostępnych potwierdzeń i odświeża statusy; '
+            'w Płatniku musi być włączona opcja Automatyczna wysyłka. '
             'Przy pobieraniu dla wszystkich agent sam przełącza kolejnych płatników w Płatniku. '
             'Aby sprawdzić jeden zestaw, otwórz go w widoku „Zestawy wysłane”.'
         )
@@ -101,7 +103,7 @@ class PlatnikFilingDialog(QDialog):
         self.set_status = self._button(layout, 'Sprawdź otwarty zestaw w ZUS', self._check_open_set)
         self.receipts = self._button(layout, 'Pobierz potwierdzenia wszystkich firm', self._download_receipts)
         self.refresh = self._button(layout, 'Pobierz wyniki do Biuro przez SQL', lambda: self._sync())
-        self.send = self._button(layout, 'Wyślij wszystkie zestawy widoczne na liście do ZUS',
+        self.send = self._button(layout, 'Wyślij wszystkie widoczne zestawy i sprawdź potwierdzenia',
                                  lambda: self._start('send'))
         self.resume = self._button(layout, 'Wznów otwarty kreator', self._resume)
         self.pin_settings = self._button(layout, 'PIN certyfikatu…', lambda: open_pin_settings(self))
@@ -267,7 +269,8 @@ class PlatnikFilingDialog(QDialog):
         def work():
             with automation():
                 session, message = start(mode)
-                return session, self._advance(session) if session else {'closed': False, 'message': message}
+                return (self._advance_and_follow_up(session) if session else
+                        (None, {'closed': False, 'message': message}))
 
         message = ('Pobieram i rejestruję potwierdzenia w Płatniku. Kursor jest używany przez agenta…'
                    if mode == 'receipt' else 'Trwa obsługa kreatora Płatnika…')
@@ -278,9 +281,45 @@ class PlatnikFilingDialog(QDialog):
         if session is not None:
             def work():
                 with automation():
-                    return session, self._advance(session)
+                    return self._advance_and_follow_up(session)
 
             self._run(work, self._wizard_done, 'Wznawiam kreator Płatnika…')
+
+    def _advance_and_follow_up(self, session):
+        result = self._advance(session)
+        if (session.wizard.mode != 'send' or session.wizard.first != 2
+                or not result['closed'] or not result['finished']):
+            return session, result
+        try:
+            receipt_session, receipt_message = start('receipt')
+        except (ReadError, ValueError) as error:
+            detail = (error.detail or ERRORS[error.code]) if isinstance(error, ReadError) else str(error)
+            return session, {
+                'closed': True,
+                'finished': True,
+                'message': ('Kreator wysyłki zakończył pracę, ale nie udało się uruchomić '
+                            f'grupowego pobierania potwierdzeń: {detail}'),
+            }
+        if receipt_session is None:
+            return session, {
+                'closed': True,
+                'finished': True,
+                'message': ('Kreator wysyłki zakończył pracę, ale nie uruchomiono '
+                            'grupowego pobierania potwierdzeń: '
+                            f'{receipt_message or "Płatnik nie zgłosił przyczyny."}'),
+            }
+        receipt_result = dict(self._advance(receipt_session))
+        if receipt_result['closed'] and receipt_result['finished']:
+            receipt_result['message'] = (
+                'Kreator wysyłki i grupowego pobierania potwierdzeń zakończył pracę. '
+                'Odświeżam statusy wszystkich płatników.'
+            )
+        else:
+            receipt_result['message'] = (
+                'Kreator wysyłki zakończył pracę. '
+                + receipt_result.get('message', 'Wznów grupowe pobieranie potwierdzeń w Płatniku.')
+            )
+        return receipt_session, receipt_result
 
     @staticmethod
     def _advance(session):
@@ -300,7 +339,12 @@ class PlatnikFilingDialog(QDialog):
         elif not result['finished']:
             self.status.setText('Kreator został zamknięty. Sprawdź wynik w Płatniku.')
         elif session.wizard.mode == 'receipt':
-            self._sync()
+            self._sync(all_companies=session.wizard.first == 2, receipt_status=(
+                result.get('message') or
+                'Kreator grupowego pobierania potwierdzeń zakończył pracę; odświeżam statusy płatników.'
+            ))
+        elif result.get('message'):
+            self._sync(all_companies=True, receipt_status=result['message'])
         else:
             self.status.setText('Kreator wysyłki zakończył się. Sprawdź raport w Płatniku.')
 

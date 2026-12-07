@@ -19,6 +19,7 @@ from app.db.dao_invoices import can_access_invoice
 from app.invoices.ksef_client import KsefError
 from app.invoices.fa3_builder import build_fa3_xml
 from app.invoices.ksef_sync import client_from_settings, ENV_KEY, NIP_KEY
+from app.utils.parsing import normalize_identifier as _digits
 
 
 def _child(root, *names) -> str:
@@ -61,10 +62,6 @@ def inspect_fa3_xml(xml: bytes) -> dict[str, str]:
         "issue_date": _child(root, "Fa", "P_1"),
         "kind": _child(root, "Fa", "RodzajFaktury"),
     }
-
-
-def _digits(value) -> str:
-    return "".join(c for c in str(value or "") if c.isdigit())
 
 
 def _money(value) -> Decimal:

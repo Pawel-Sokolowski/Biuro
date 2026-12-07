@@ -104,9 +104,6 @@ class UsersSettings(QWidget):
             btn_toggle
         )
 
-        profile = QPushButton('Dane do PEL / UPL')
-        profile.clicked.connect(self._authority_profile)
-        btn_row.addWidget(profile)
         btn_row.addStretch()
 
         layout.addLayout(
@@ -114,13 +111,6 @@ class UsersSettings(QWidget):
         )
 
         self._refresh()
-
-    def _authority_profile(self):
-        row = self.table.currentRow()
-        if row < 0:
-            return
-        from app.employees.authority_profile_ui import AuthorityProfileDialog
-        AuthorityProfileDialog(int(self.table.item(row, 0).text()), self.actor_id, self).exec()
 
     def _refresh(self):
         rows = self.logic.get_users()
@@ -199,6 +189,14 @@ class UsersSettings(QWidget):
         e_email = QLineEdit(user["email"])
         e_imie = QLineEdit(user["imie"])
         e_nazw = QLineEdit(user["nazwisko"])
+        from app.employees.authority_profiles import FIELDS, load, save
+        personal = load(uid, self.actor_id)
+        e_address = QLineEdit(personal.get('address', ''))
+        e_pesel = QLineEdit(personal.get('pesel', ''))
+        extra_personal = {}
+        for key, label in FIELDS.items():
+            if key not in ('address', 'pesel'):
+                extra_personal[key] = QLineEdit(personal.get(key, ''))
 
         cb_rola = QComboBox()
         roles = self.logic.get_roles()
@@ -212,6 +210,10 @@ class UsersSettings(QWidget):
         form.addRow("E-mail:", e_email)
         form.addRow("Imię:", e_imie)
         form.addRow("Nazwisko:", e_nazw)
+        form.addRow("Adres zamieszkania:", e_address)
+        form.addRow("PESEL:", e_pesel)
+        for key, widget in extra_personal.items():
+            form.addRow(FIELDS[key] + ':', widget)
         form.addRow("Rola:", cb_rola)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -227,6 +229,9 @@ class UsersSettings(QWidget):
                     imie=e_imie.text().strip(),
                     nazwisko=e_nazw.text().strip()
                 )
+                personal_values = {'address': e_address.text(), 'pesel': e_pesel.text()}
+                personal_values.update({key: widget.text() for key, widget in extra_personal.items()})
+                save(uid, personal_values, self.actor_id)
                 self.logic.assign_role(uid, cb_rola.currentData())
 
                 self._refresh()

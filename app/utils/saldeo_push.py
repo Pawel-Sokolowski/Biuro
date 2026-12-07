@@ -14,6 +14,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from app.db.dao_conn import get_conn
+from app.utils.parsing import normalize_text_key as _fold
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +24,6 @@ COMPLETE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 BROWSER_HINTS = ("chrome", "edge", "firefox", "opera", "brave")
-
-
-def _fold(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "").strip()).casefold()
 
 
 def parse_notification(text: str) -> Optional[Tuple[str, str]]:

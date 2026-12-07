@@ -83,12 +83,7 @@ def overlay_commands(data):
 
 
 def write_pdf(data, destination, renderer):
-    overlay = Path(destination).with_suffix('.overlay.pdf')
-    try:
-        renderer('overlay', overlay_commands(data), overlay)
-        merge_overlay(TEMPLATE, overlay, destination)
-    finally:
-        overlay.unlink(missing_ok=True)
+    return write_overlay_pdf(TEMPLATE, data, destination, renderer, overlay_commands)
 
 
 def merge_overlay(template, overlay, destination):
@@ -101,3 +96,12 @@ def merge_overlay(template, overlay, destination):
         writer.write(destination)
     finally:
         writer.close()
+
+
+def write_overlay_pdf(template, data, destination, renderer, commands):
+    overlay = Path(destination).with_suffix('.overlay.pdf')
+    try:
+        renderer('overlay', commands(data), overlay)
+        merge_overlay(template, overlay, destination)
+    finally:
+        overlay.unlink(missing_ok=True)

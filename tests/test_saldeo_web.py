@@ -28,6 +28,23 @@ class WorkerRunTests(TestCase):
         self.assertTrue(any('"stage": "history_page_read"' in value for _key, value in saved))
 
 
+class SaldeoStatusDisplayTests(TestCase):
+    def test_failure_summary_shows_stage_reason_counts_and_error_type(self):
+        from app.admin.settings.saldeo_web_settings import status_summary
+
+        summary = status_summary({
+            'state': 'error', 'stage': 'rows_not_found', 'reason': 'rows_not_found',
+            'error_type': 'RuntimeError', 'pages': 1, 'rows_seen': 0,
+            'checked_at': '2026-12-07T15:00:00+01:00',
+        }, 'Nie udało się sprawdzić Saldeo.')
+
+        self.assertIn('Błąd odczytu — sprawdź przeglądarkę i selektory', summary)
+        self.assertIn('Nie znaleziono wpisów zgodnych z selektorem', summary)
+        self.assertIn('Historia pokazała stronę/paginator, ale nie wpisy', summary)
+        self.assertIn('strony: 1; wpisy: 0', summary)
+        self.assertIn('Błąd: RuntimeError', summary)
+
+
 class ParserTests(TestCase):
     def test_plain_and_wrapped_company_names_and_invalid_month(self):
         self.assertEqual(parse('MERIT. informuje o dostarczeniu dokumentów za 10/2026'), ('MERIT.', '2026-10'))

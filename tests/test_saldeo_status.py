@@ -1,9 +1,13 @@
 import unittest
 
 from app.utils.saldeo_status import parse_subject
+from app.utils.parsing import normalize_text_key
 
 
 class SaldeoSubjectTests(unittest.TestCase):
+    def test_company_match_key_collapses_whitespace_and_casefolds(self):
+        self.assertEqual(normalize_text_key(" Saldeo\tß  Client "), "saldeo ss client")
+
     def test_results_subject(self):
         subject = "ABC Sp. z o.o. Rozliczenie wyników firmy, podatków za miesiąc wrzesień 2026"
         self.assertEqual(parse_subject(subject), ("ABC Sp. z o.o.", "2026-09", "etap"))

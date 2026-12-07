@@ -53,8 +53,14 @@ class CivilOwnersAuthorityTests(DbTestCase):
 
     def test_employee_profiles_are_encrypted_permission_checked_and_autofilled(self):
         employee = self.make_employee('employee@example.test', 'Ewa', 'Testowa')
-        save(employee, {'pesel': '90010112345'}, self.actor)
+        save(employee, {'pesel': '90010112345', 'address': 'Testowa 1/2'}, self.actor)
         self.assertEqual(load(employee, self.actor)['pesel'], '90010112345')
+        self.assertEqual(load(employee, self.actor)['address'], 'Testowa 1/2')
+        save(employee, {'birth_date': '1990-01-01'}, self.actor)
+        profile = load(employee, self.actor)
+        self.assertEqual(profile['pesel'], '90010112345')
+        self.assertEqual(profile['address'], 'Testowa 1/2')
+        self.assertEqual(profile['birth_date'], '1990-01-01')
         with get_conn() as conn:
             value = conn.execute('SELECT wartosc FROM app_settings WHERE klucz=%s', (f'employee_authority_{employee}',)).fetchone()[0]
         self.assertNotIn('90010112345', value)

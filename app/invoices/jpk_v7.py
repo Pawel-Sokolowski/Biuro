@@ -4,6 +4,7 @@ from decimal import Decimal
 from xml.etree import ElementTree as ET
 
 from app.invoices.vat_summary import vat_summary
+from app.utils.parsing import normalize_identifier as _digits
 
 NS = "http://crd.gov.pl/wzor/2025/12/19/14090/"
 SCHEMA = "JPK_V7M3.xsd"
@@ -39,10 +40,6 @@ def selected_export_month(invoice_ids, invoices, period):
     if period not in (month, str(parsed.year)):
         raise JpkError("Miesiąc zaznaczonych faktur nie odpowiada filtrowi. Odśwież listę.")
     return month
-
-
-def _digits(value):
-    return "".join(c for c in str(value or "") if c.isdigit())
 
 
 def _sub(parent, name, text=None, **attrs):

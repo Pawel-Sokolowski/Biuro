@@ -49,6 +49,22 @@ class InvoicePdfQualityTests(TestCase):
         self.assertNotIn('REGON: 123456789', rendered)
         self.assertNotIn('biuro@example.com', rendered)
 
+    def test_exemption_basis_and_zw_rate_are_rendered_for_exempt_lines(self):
+        basis = 'art. 43 ustawy o VAT'
+        invoice = {**INVOICE, 'podstawa_zwolnienia': basis}
+        position = {'nazwa': 'Usługa zwolniona', 'ilosc': 1, 'cena_netto': 100,
+                    'netto': 100, 'vat': 0, 'vat_code': 'zw', 'brutto': 100}
+        rendered = self.render(invoice, [position])
+
+        self.assertIn("<td class='num'>zw</td>", rendered)
+        self.assertIn('Podstawa zwolnienia z VAT:', rendered)
+        self.assertIn(basis, rendered)
+
+    def test_exemption_basis_is_omitted_without_exempt_lines(self):
+        rendered = self.render({**INVOICE, 'podstawa_zwolnienia': 'art. 43 ustawy o VAT'})
+        self.assertNotIn('Podstawa zwolnienia z VAT:', rendered)
+        self.assertNotIn('art. 43 ustawy o VAT', rendered)
+
     def test_pdf_preserves_vector_text_clickable_link_and_single_a4_page(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'invoice.pdf'

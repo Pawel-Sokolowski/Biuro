@@ -96,10 +96,5 @@ def overlay_commands(data):
 
 
 def write_pdf(data, destination, renderer):
-    from app.documents.upl_paper import merge_overlay
-    overlay = Path(destination).with_suffix('.overlay.pdf')
-    try:
-        renderer('overlay', overlay_commands(data), overlay)
-        merge_overlay(TEMPLATE, overlay, destination)
-    finally:
-        overlay.unlink(missing_ok=True)
+    from app.documents.upl_paper import write_overlay_pdf
+    return write_overlay_pdf(TEMPLATE, data, destination, renderer, overlay_commands)

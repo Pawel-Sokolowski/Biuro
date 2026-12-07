@@ -82,6 +82,11 @@ class VatAndFa3Tests(unittest.TestCase):
             root = E.fromstring(xml)
             self.assertEqual(root.xpath('string(//*[local-name()="P_14_1"])'), '23.00')
             self.assertEqual(root.xpath('string(//*[local-name()="P_13_6_1"])'), '100.00')
+            self.assertEqual(
+                [row.xpath('string(./*[local-name()="P_12"])') for row in root.xpath('//*[local-name()="FaWiersz"]')],
+                ['23', '8', '5', '0 KR'],
+            )
+            self.assertEqual(root.xpath('string(//*[local-name()="P_19N"])'), '1')
             self.assertEqual(submission.inspect_fa3_xml(xml)['buyer_name'], INVOICE['nabywca_pelna'])
 
     def test_advance_has_zal_marker_and_schema_valid_mixed_vat_totals(self):
@@ -104,7 +109,11 @@ class VatAndFa3Tests(unittest.TestCase):
         self.assertEqual(submission.inspect_fa3_xml(xml)['kind'], 'KOR')
         xml = build_fa3_xml({**INVOICE,'kwota_brutto':100,'podstawa_zwolnienia':'art. 43 ustawy o VAT'},
                             [{**POSITION,'vat':'zw'}],SELLER)
-        self.assertIn(b'P_19A',xml)
+        root = E.fromstring(xml)
+        self.assertEqual(root.xpath('string(//*[local-name()="P_12"])'), 'zw')
+        self.assertEqual(root.xpath('string(//*[local-name()="P_19A"])'), 'art. 43 ustawy o VAT')
+        self.assertEqual(root.xpath('string(//*[local-name()="P_19"])'), '1')
+        self.assertFalse(root.xpath('//*[local-name()="P_19N"]'))
         with self.assertRaises(KsefError):
             build_fa3_xml({**INVOICE,'kwota_brutto':100},[{**POSITION,'vat':'zw'}],SELLER)
 

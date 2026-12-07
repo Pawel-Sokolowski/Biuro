@@ -404,6 +404,47 @@ class PlatnikInformationTests(TestCase):
         self.assertTrue(outcome.ready_for_next)
         self.assertEqual(self.press.call_args_list, [call(ready, download), call(report, close)])
 
+    def test_deadline_notice_is_acknowledged_during_download_even_if_updater_is_enabled(self):
+        download = control('Pobierz aktualizację')
+        ready = control('', classname='TfAktualizacja', handle=2, children=[download])
+        running = control('', classname='TfAktualizacja', handle=2)
+        notice = control('Informacja', classname='TfKomunikatBox', handle=3)
+        close = control('Zamknij')
+        report = control('', classname='TfAktualizacja', handle=2,
+                         children=[control(information.REPORT), close])
+        engine = Mock()
+        self.windows.side_effect = [
+            [self.main], [self.main, ready], [self.main, running, notice],
+            [self.main, running], [self.main, report], [self.main, report], [self.main],
+        ]
+
+        with patch.object(information, 'acknowledge_correction_deadline_notice', return_value=True) as acknowledge:
+            outcome = information._download_for_current(self.main, EXE, close_result=True, engine=engine)
+
+        self.assertTrue(outcome.ready_for_next)
+        acknowledge.assert_called_once_with(notice, engine)
+        self.assertEqual(self.press.call_args_list, [call(ready, download), call(report, close)])
+
+    def test_deadline_notice_is_acknowledged_if_update_window_temporarily_disappears(self):
+        download = control('Pobierz aktualizację')
+        ready = control('', classname='TfAktualizacja', handle=2, children=[download])
+        notice = control('Informacja', classname='TfKomunikatBox', handle=3)
+        close = control('Zamknij')
+        report = control('', classname='TfAktualizacja', handle=2,
+                         children=[control(information.REPORT), close])
+        engine = Mock()
+        self.windows.side_effect = [
+            [self.main], [self.main, ready], [self.main, notice],
+            [self.main, report], [self.main, report], [self.main],
+        ]
+
+        with patch.object(information, 'acknowledge_correction_deadline_notice', return_value=True) as acknowledge:
+            outcome = information._download_for_current(self.main, EXE, close_result=True, engine=engine)
+
+        self.assertTrue(outcome.ready_for_next)
+        acknowledge.assert_called_once_with(notice, engine)
+        self.assertEqual(self.press.call_args_list, [call(ready, download), call(report, close)])
+
     def test_batch_revalidates_report_before_pressing_close(self):
         download = control('Pobierz aktualizację')
         ready = control(information.UPDATE_TITLE, handle=2, children=[download])
@@ -439,7 +480,7 @@ class PlatnikInformationTests(TestCase):
         self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False)
                                                  for payer in ordered])
         self.assertEqual(read.call_args_list, [
-            call(self.main, EXE, close_result=True, wait_for_operator=True, notice=None, stop=None),
+            call(self.main, EXE, close_result=True, wait_for_operator=True, notice=None, stop=None, engine=engine),
         ] * 2)
 
     def test_batch_excludes_completed_report_even_when_closing_fails(self):

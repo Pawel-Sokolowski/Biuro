@@ -181,7 +181,8 @@ class SingleReceiptTests(TestCase):
         notice.descendants.return_value = [rich_text]
         ok = Mock()
         engine = Mock()
-        ocr_lines = [[('Zbliza sie termin zlozenia dokumentow korygujacych', (0, 0, 10, 10))]]
+        ocr_lines = [[('Zbliza sie koniec terminu na zlozenie dokumentow korygujacych za okres rozliczeniowy 2022-05',
+                       (0, 0, 10, 10))]]
         with patch.object(gui_company_receipts, '_window', return_value=notice), \
              patch.object(gui_company_receipts, 'read_control', return_value=ocr_lines), \
              patch.object(gui_company_receipts, 'dialog_button', return_value=ok) as find_button, \

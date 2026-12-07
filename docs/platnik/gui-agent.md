@@ -32,7 +32,9 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
   Agent potwierdza rozpoznane pytanie o aktualizację danych, podpisuje żądanie
   pobrania zapisanym PIN-em certyfikatu i wysyła podpisane żądanie. Jednoznaczne
   okno Płatnika informujące, że dane są aktualne, jest potwierdzane jako wynik
-  zakończony. Okno z samym **OK**, blokujące żądanie, także jest potwierdzane;
+  zakończony. Rozpoznany komunikat o terminie składania dokumentów korygujących
+  jest potwierdzany przyciskiem **OK** (bez zaznaczania „Nie pokazuj więcej”).
+  Okno z samym **OK**, blokujące żądanie, także jest potwierdzane;
   komunikaty wymagające wyboru pozostają do obsłużenia przez operatora. Po zatrzymaniu
   kolejki lub przekroczeniu czasu oczekiwania dokończ otwartą aktualizację w
   Płatniku, zamknij jej okno i wybierz **Wznów pobieranie informacji** w tym samym

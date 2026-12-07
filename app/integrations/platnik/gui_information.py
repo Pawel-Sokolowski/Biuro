@@ -5,7 +5,9 @@ import re
 import unicodedata
 from time import monotonic, sleep
 
-from app.integrations.platnik.gui_company_receipts import RowNotFound, select_company
+from app.integrations.platnik.gui_company_receipts import (
+    RowNotFound, acknowledge_correction_deadline_notice, select_company,
+)
 from app.integrations.platnik.gui_desktop import accessible_window, main_window, menu_label, post_menu, process_image
 from app.integrations.platnik.gui_evidence import ERRORS, ReadError
 from app.integrations.platnik.gui_filing import (
@@ -175,13 +177,27 @@ class _DownloadAuthorization:
         self.agreement_clicked = False
         self.no_send_since = None
         self.already_current = False
+        self.checked_deadline_notices = set()
         self.message = MANUAL
         self.skipped = False
 
-    def advance(self, prompt, windows):
-        """Handle only the access request opened by the verified update dialog."""
+    def advance(self, prompt, windows, engine=None):
+        """Handle verified update prompts and the known correction-deadline notice."""
         self.message = MANUAL
         classname = prompt.element_info.class_name.casefold()
+        if classname == 'tfkomunikatbox':
+            if prompt.handle in self.checked_deadline_notices:
+                return False
+            self.checked_deadline_notices.add(prompt.handle)
+            try:
+                if engine is None:
+                    with menu_ocr() as engine:
+                        return acknowledge_correction_deadline_notice(prompt, engine)
+                return acknowledge_correction_deadline_notice(prompt, engine)
+            except ReadError as error:
+                logger.debug('platnik_deadline_notice_read_failed error_code=%s', error.code)
+                return False
+
         if not self.confirmed and (yes := _confirm_update(prompt)) is not None:
             self.confirmed = True
             press_button(prompt, yes)
@@ -351,7 +367,7 @@ def _read_result(main, dialog, dialogs, message, *, close_result, skipped=False)
 
 
 def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS, close_result=False,
-                          wait_for_operator=False, notice=None, stop=None):
+                          wait_for_operator=False, notice=None, stop=None, engine=None):
     pid = main.process_id()
 
     def dialogs():
@@ -392,6 +408,15 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
         update = next((dialog for dialog in current if dialog.handle == handle), None)
         other = [dialog for dialog in current if dialog.handle != handle and dialog.is_enabled()]
         if other:
+            if (len(other) == 1 and other[0].element_info.class_name.casefold() == 'tfkomunikatbox'
+                    and stop is not None and stop.is_set()):
+                return _UpdateOutcome('Przerwano oczekiwanie. Płatnik pozostawił otwarty komunikat.')
+            if (len(other) == 1 and other[0].element_info.class_name.casefold() == 'tfkomunikatbox'
+                    and authorization.advance(other[0], current, engine)):
+                waiting_for_operator = False
+                deadline = max(deadline, monotonic() + timeout)
+                sleep(POLL_INTERVAL)
+                continue
             if len(other) != 1 or not (_known_updater(other[0])
                                        or authorization.skipped and _is_update_result(other[0])):
                 if update is None or update.element_info.class_name != update_class or not _is_update_dialog(update):
@@ -399,12 +424,13 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
                 if stop is not None and stop.is_set():
                     return _UpdateOutcome('Przerwano oczekiwanie. Płatnik pozostawił otwarty komunikat.')
                 if len(other) == 1 and _is_current_data_notice(other[0]) \
-                        and authorization.advance(other[0], current):
+                        and authorization.advance(other[0], current, engine):
                     waiting_for_operator = False
                     deadline = max(deadline, monotonic() + timeout)
                     sleep(POLL_INTERVAL)
                     continue
-                if len(other) == 1 and not update.is_enabled() and authorization.advance(other[0], current):
+                if (len(other) == 1 and not update.is_enabled()
+                        and authorization.advance(other[0], current, engine)):
                     waiting_for_operator = False
                     deadline = max(deadline, monotonic() + timeout)
                     sleep(POLL_INTERVAL)
@@ -486,7 +512,7 @@ def download_all_information(payers, *, progress=None, stop=None, notice=None):
                     result['unavailable'].append(payer['symbol'])
                     continue
                 outcome = _download_for_current(main, executable, close_result=True, wait_for_operator=True,
-                                                notice=notice, stop=stop)
+                                                notice=notice, stop=stop, engine=engine)
                 if outcome.skipped:
                     result['skipped'] += 1
                     result['unavailable'].append(payer['symbol'])

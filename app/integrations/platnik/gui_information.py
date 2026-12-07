@@ -12,6 +12,7 @@ from app.integrations.platnik.gui_filing import (
 )
 from app.integrations.platnik.gui_menu_text import click_caption, menu_ocr
 from app.integrations.platnik.gui_pin import read_pin
+from app.utils.polish_sort import polish_sort_key
 
 
 MENU = 'Administracja'
@@ -20,12 +21,15 @@ UPDATE_TITLE = 'Aktualizacja programu i danych płatnika'
 DOWNLOAD = ('Pobierz aktualizację', 'Pobierz aktualizacje')
 REPORT = 'Przebieg aktualizacji'
 UPDATE_QUESTION = 'Dane płatnika nie są aktualne. Czy chcesz zaktualizować dane?'
+MISSING_REQUEST_DATA = 'brak danych wymaganych do weryfikacji'
 REQUEST_CLASS = 'tfrmpobieraniedanychzus'
 PIN_CLASS = 'tfrmdlgnpin'
 MANUAL = ('Płatnik oczekuje na obsłużenie komunikatu. Sprawdź otwarte okno i dokończ '
           'pobieranie w Płatniku, jeśli wymaga potwierdzenia, podpisu lub aktualizacji programu.')
 POLL_INTERVAL = 0.25
 OPERATOR_WAIT_SECONDS = 300
+DOWNLOAD_TIMEOUT_SECONDS = 180
+NO_SEND_CONFIRMATION_SECONDS = 10
 INFRASTRUCTURE_WINDOWS = ('TApplication', 'SysShadow', 'Internet Explorer_Hidden', *POPUP_CLASSES)
 logger = logging.getLogger(__name__)
 
@@ -35,6 +39,7 @@ class _UpdateOutcome:
     message: str
     report_reached: bool = False
     ready_for_next: bool = False
+    skipped: bool = False
 
 
 def _update_button(dialog, *captions, enabled=True):
@@ -105,10 +110,35 @@ def _confirm_update(dialog):
     return None
 
 
+def _dismiss_request_acknowledgement(dialog):
+    if dialog.element_info.class_name != '#32770' or menu_label(dialog.window_text()) != menu_label('Płatnik'):
+        return False
+    if any(_update_button(dialog, caption) is not None for caption in ('Tak', 'Nie', 'Anuluj')):
+        return False
+    ok = _update_button(dialog, 'OK')
+    if ok is None:
+        return False
+    press_button(dialog, ok)
+    return True
+
+
 def _is_data_request(dialog):
     return (dialog.element_info.class_name.casefold() == REQUEST_CLASS
             and all(_update_button(dialog, caption, enabled=False) is not None
                     for caption in ('Pokaż zawartość', 'Raport z podpisu', 'Anuluj')))
+
+
+def _request_has_missing_data(dialog):
+    labels = ' '.join(child.window_text() for child in dialog.descendants() if child.is_visible())
+    return MISSING_REQUEST_DATA in menu_label(labels)
+
+
+def _is_update_result(dialog):
+    if not dialog.is_enabled():
+        return False
+    titled = _is_update_dialog(dialog)
+    return bool((_update_button(dialog, REPORT) if titled else _known_updater(dialog))
+                and _update_button(dialog, 'Zamknij'))
 
 
 class _DownloadAuthorization:
@@ -119,7 +149,9 @@ class _DownloadAuthorization:
         self.sent = False
         self.pin_attempt = None
         self.pin_time = None
+        self.no_send_since = None
         self.message = MANUAL
+        self.skipped = False
 
     def advance(self, prompt, windows):
         """Handle only the access request opened by the verified update dialog."""
@@ -130,6 +162,13 @@ class _DownloadAuthorization:
             press_button(prompt, yes)
             return True
 
+        if classname == '#32770':
+            request = next((window for window in windows
+                            if window.handle != prompt.handle and _is_data_request(window)), None)
+            if request is not None and not request.is_enabled() and _dismiss_request_acknowledgement(prompt):
+                self.no_send_since = None
+                return True
+
         if _is_data_request(prompt):
             if self.request_handle is not None and prompt.handle != self.request_handle:
                 return False
@@ -137,9 +176,28 @@ class _DownloadAuthorization:
             sign = _update_button(prompt, 'Podpisz')
             send = _update_button(prompt, 'Wyślij')
             if sign is not None and send is None and not self.sign_started:
+                self.no_send_since = None
                 self.sign_started = True
                 press_button(prompt, sign)
                 return True
+            cancel = _update_button(prompt, 'Anuluj')
+            disabled_sign = _update_button(prompt, 'Podpisz', enabled=False)
+            no_send = sign is None and send is None and disabled_sign is not None and cancel is not None
+            if no_send:
+                if _request_has_missing_data(prompt):
+                    self.skipped = True
+                    self.message = 'Pominięto płatnika: brak danych wymaganych do wysłania.'
+                    press_button(prompt, cancel)
+                    return True
+                now = monotonic()
+                if self.no_send_since is None:
+                    self.no_send_since = now
+                elif now - self.no_send_since >= NO_SEND_CONFIRMATION_SECONDS and not self.sent:
+                    self.skipped = True
+                    self.message = 'Pominięto płatnika: Płatnik nie udostępnił opcji wysyłki.'
+                    press_button(prompt, cancel)
+                return True
+            self.no_send_since = None
             if (self.sign_started and send is not None and sign is None and not self.sent
                     and _update_button(prompt, 'Raport z podpisu') is not None):
                 self.sent = True
@@ -207,11 +265,11 @@ def _process_dialogs(main_handle, pid, executable):
             and window.element_info.class_name not in INFRASTRUCTURE_WINDOWS]
 
 
-def download_information(*, timeout=90):
-    """Click the documented update action and report its observed state."""
+def download_information(*, timeout=DOWNLOAD_TIMEOUT_SECONDS):
+    """Run the verified update flow through its result window."""
     config = filing_config(open_only=True)
     main = main_window(config).wrapper_object()
-    return _download_for_current(main, config['executable'], timeout=timeout).message
+    return _download_for_current(main, config['executable'], timeout=timeout, close_result=True).message
 
 
 def _require_free_main(main, dialogs):
@@ -219,20 +277,19 @@ def _require_free_main(main, dialogs):
         raise ReadError('ScreenUnavailable', detail='Najpierw zakończ otwarte okno w Płatniku.')
 
 
-def _read_result(main, dialog, dialogs, message, *, close_result):
+def _read_result(main, dialog, dialogs, message, *, close_result, skipped=False):
     if not close_result:
-        return _UpdateOutcome(message, report_reached=True)
+        return _UpdateOutcome(message, report_reached=True, skipped=skipped)
 
     interrupted = _UpdateOutcome('Płatnik wyświetlił raport. Zamknij okno wyniku w Płatniku, aby kontynuować.',
-                                 report_reached=True)
+                                 report_reached=True, skipped=skipped)
     try:
         windows = dialogs()
         live = next((window for window in windows if window.handle == dialog.handle), None)
         if (live is None or not live.is_enabled() or live.element_info.class_name != dialog.element_info.class_name
                 or any(window.handle != dialog.handle and window.is_enabled() for window in windows)):
             return interrupted
-        titled = _is_update_dialog(live)
-        if not (_update_button(live, REPORT) if titled else _known_updater(live)):
+        if not _is_update_result(live):
             return interrupted
         close = _update_button(live, 'Zamknij')
         if close is None or menu_label(close.window_text()) != menu_label('Zamknij'):
@@ -245,14 +302,15 @@ def _read_result(main, dialog, dialogs, message, *, close_result):
                 if any(window.is_enabled() for window in windows):
                     return interrupted
                 if main.is_enabled():
-                    return _UpdateOutcome(message, report_reached=True, ready_for_next=True)
+                    return _UpdateOutcome(message, report_reached=True, ready_for_next=True, skipped=skipped)
             sleep(POLL_INTERVAL)
     except Exception as error:
         logger.debug('platnik_update_report_close_failed error_type=%s', type(error).__name__)
     return interrupted
 
 
-def _download_for_current(main, executable, *, timeout=90, close_result=False, notice=None, stop=None):
+def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS, close_result=False,
+                          wait_for_operator=False, notice=None, stop=None):
     pid = main.process_id()
 
     def dialogs():
@@ -293,7 +351,8 @@ def _download_for_current(main, executable, *, timeout=90, close_result=False, n
         update = next((dialog for dialog in current if dialog.handle == handle), None)
         other = [dialog for dialog in current if dialog.handle != handle and dialog.is_enabled()]
         if other:
-            if len(other) != 1 or not _known_updater(other[0]):
+            if len(other) != 1 or not (_known_updater(other[0])
+                                       or authorization.skipped and _is_update_result(other[0])):
                 if update is None or update.element_info.class_name != update_class or not _is_update_dialog(update):
                     return _UpdateOutcome(MANUAL)
                 if stop is not None and stop.is_set():
@@ -304,7 +363,7 @@ def _download_for_current(main, executable, *, timeout=90, close_result=False, n
                     sleep(POLL_INTERVAL)
                     continue
                 message = authorization.message if len(other) == 1 else MANUAL
-                if not close_result:
+                if not wait_for_operator:
                     return _UpdateOutcome(message)
                 if not waiting_for_operator:
                     waiting_for_operator = True
@@ -317,6 +376,8 @@ def _download_for_current(main, executable, *, timeout=90, close_result=False, n
             handle = update.handle
             update_class = update.element_info.class_name
         if update is None or update.element_info.class_name != update_class:
+            if authorization.skipped and not current and main.is_enabled():
+                return _UpdateOutcome(authorization.message, ready_for_next=True, skipped=True)
             return _UpdateOutcome('Okno aktualizacji w Płatniku zostało zamknięte lub zmienione. '
                                   'Sprawdź wynik w Dzienniku operacji.')
         if update.is_enabled():
@@ -324,15 +385,17 @@ def _download_for_current(main, executable, *, timeout=90, close_result=False, n
         elif waiting_for_operator and stop is not None and stop.is_set():
             return _UpdateOutcome('Przerwano oczekiwanie. Płatnik pozostawił otwarty komunikat.')
         titled = _is_update_dialog(update)
-        if titled and update.is_enabled() and _update_button(update, REPORT) and _update_button(update, 'Zamknij'):
+        if titled and _is_update_result(update):
+            message = (authorization.message if authorization.skipped else
+                       'Płatnik wyświetlił wynik aktualizacji. Szczegóły są pod przyciskiem „Przebieg aktualizacji”.')
             return _read_result(main, update, dialogs,
-                                'Płatnik wyświetlił wynik aktualizacji. Szczegóły są pod przyciskiem „Przebieg aktualizacji”.',
-                                close_result=close_result)
+                                message, close_result=close_result, skipped=authorization.skipped)
         updater = _known_updater(update)
         if updater and update.is_enabled() and _update_button(update, 'Zamknij'):
+            message = (authorization.message if authorization.skipped else
+                       'Płatnik wyświetlił wynik aktualizacji. Sprawdź raport w Płatniku.')
             return _read_result(main, update, dialogs,
-                                'Płatnik wyświetlił wynik aktualizacji. Sprawdź raport w Płatniku.',
-                                close_result=close_result)
+                                message, close_result=close_result, skipped=authorization.skipped)
         if not (titled or updater):
             return _UpdateOutcome(MANUAL)
         sleep(POLL_INTERVAL)
@@ -343,9 +406,10 @@ def _download_for_current(main, executable, *, timeout=90, close_result=False, n
 
 def download_all_information(payers, *, progress=None, stop=None, notice=None):
     """Switch payer context, update and close one verified report at a time."""
-    payers = list(payers)
+    payers = sorted(payers, key=lambda payer: (polish_sort_key(payer['symbol']), payer['nip']))
     total = len(payers)
-    result = {'total': total, 'finished': 0, 'not_found': 0, 'remaining': payers,
+    result = {'total': total, 'finished': 0, 'not_found': 0, 'skipped': 0, 'unavailable': [],
+              'remaining': payers,
               'error': None, 'message': ''}
     if not payers:
         result['message'] = 'Brak płatników do aktualizacji.'
@@ -370,10 +434,17 @@ def download_all_information(payers, *, progress=None, stop=None, notice=None):
                 except RowNotFound:
                     # The verified selector has already closed. No update was launched.
                     result['not_found'] += 1
+                    result['unavailable'].append(payer['symbol'])
                     continue
-                outcome = _download_for_current(main, executable, close_result=True, notice=notice, stop=stop)
+                outcome = _download_for_current(main, executable, close_result=True, wait_for_operator=True,
+                                                notice=notice, stop=stop)
+                if outcome.skipped:
+                    result['skipped'] += 1
+                    result['unavailable'].append(payer['symbol'])
                 if outcome.report_reached:
                     result['finished'] += 1
+                    result['remaining'] = payers[index + 1:]
+                elif outcome.ready_for_next:
                     result['remaining'] = payers[index + 1:]
                 if not outcome.ready_for_next:
                     result['message'] = outcome.message
@@ -388,5 +459,8 @@ def download_all_information(payers, *, progress=None, stop=None, notice=None):
 
     result['remaining'] = []
     result['message'] = (f"Płatnik wyświetlił raport dla {result['finished']} z {total} płatników. "
-                         f"Nie znaleziono w rejestrze: {result['not_found']}. Sprawdź wyniki w Dzienniku operacji.")
+                         f"Nie znaleziono w rejestrze: {result['not_found']}.")
+    if result['skipped']:
+        result['message'] += f" Pominięto bez danych do wysyłki: {result['skipped']}."
+    result['message'] += ' Sprawdź wyniki w Dzienniku operacji.'
     return result

@@ -22,17 +22,23 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
 
 - **Pobierz informacje dla wszystkich płatników** pobiera przez konfigurację
   SQL Płatnika listę płatników powiązanych z firmami dostępnymi dla użytkownika
-  Biura. Agent kolejno wybiera płatników, sprawdza ich NIP, uruchamia aktualizację
-  i po wyświetleniu raportu przechodzi do następnej kartoteki. Status w Biurze
-  podaje postęp i liczbę pozycji pominiętych z powodu danych lub braku w rejestrze.
+  Biura. Agent wybiera płatników alfabetycznie według symbolu Płatnika, sprawdza
+  ich NIP, uruchamia aktualizację i po wyświetleniu raportu przechodzi do następnej
+  kartoteki. Jeśli Płatnik zgłosi brak danych albo przez 10 sekund nie udostępni
+  ani **Podpisz**, ani **Wyślij**, agent wybiera **Anuluj**, zamyka rozpoznane
+  okno wyniku i kontynuuje kolejkę. Krótkie oczekiwanie chroni przed pominięciem
+  żądania, którego przyciski są chwilowo niedostępne podczas podpisywania. Status
+  w Biurze podaje postęp, pominięte pozycje oraz listę płatników, dla których nie
+  udało się pobrać najnowszych danych.
   Agent potwierdza rozpoznane pytanie o aktualizację danych, podpisuje żądanie
-  pobrania zapisanym PIN-em certyfikatu i wysyła podpisane żądanie. Gdy Płatnik
-  wymaga dodatkowych danych lub wyświetli inny komunikat, agent czeka na jego
-  obsłużenie i wznawia pracę po powrocie do aktualizacji. Po zatrzymaniu kolejki lub
-  przekroczeniu czasu oczekiwania dokończ otwartą aktualizację w Płatniku,
-  zamknij jej okno i wybierz **Wznów pobieranie informacji** w tym samym oknie Biura.
+  pobrania zapisanym PIN-em certyfikatu i wysyła podpisane żądanie. Jednoznaczne
+  okno Płatnika z samym **OK**, blokujące żądanie, jest potwierdzane; komunikaty
+  wymagające wyboru pozostają do obsłużenia przez operatora. Po zatrzymaniu
+  kolejki lub przekroczeniu czasu oczekiwania dokończ otwartą aktualizację w
+  Płatniku, zamknij jej okno i wybierz **Wznów pobieranie informacji** w tym samym
+  oknie Biura.
 - **Pobierz informacje dla bieżącego płatnika** uruchamia ten sam przebieg dla
-  wybranej kartoteki i zostawia raport do odczytu w Płatniku.
+  wybranej kartoteki i zamyka rozpoznane okno wyniku po zakończeniu.
 - **Sprawdź otwarty zestaw w ZUS** uruchamia pobranie potwierdzenia tylko dla
   zestawu otwartego w **Zestawy wysłane**. Biuro pokazuje numer zestawu i wynik
   rejestracji potwierdzenia. Żeby wczytać dane do raportu Biura, wybierz

@@ -174,6 +174,32 @@ class FilingTests(TestCase):
 
 
 class SingleReceiptTests(TestCase):
+    def test_company_context_acknowledges_expected_notice_before_accepting_main_window(self):
+        main = window('Płatnik - Test payer', classname=filing.MAIN_WINDOW_CLASS)
+        notice = window('Informacja', classname='TfKomunikatBox')
+        rich_text = Mock()
+        notice.descendants.return_value = [rich_text]
+        ok = Mock()
+        engine = Mock()
+        ocr_lines = [[('Zbliza sie termin zlozenia dokumentow korygujacych', (0, 0, 10, 10))]]
+        with patch.object(gui_company_receipts, '_window', return_value=notice), \
+             patch.object(gui_company_receipts, 'read_control', return_value=ocr_lines), \
+             patch.object(gui_company_receipts, 'dialog_button', return_value=ok) as find_button, \
+             patch.object(gui_company_receipts, 'press_button') as press:
+            self.assertFalse(gui_company_receipts._context_loaded(main, 'Test payer', engine))
+        find_button.assert_called_once_with(notice, 'OK')
+        press.assert_called_once_with(notice, ok)
+
+    def test_company_context_does_not_ignore_unrecognized_information_dialog(self):
+        main = window('Płatnik - Test payer', classname=filing.MAIN_WINDOW_CLASS)
+        notice = window('Informacja', classname='TfKomunikatBox')
+        notice.descendants.return_value = [Mock()]
+        with patch.object(gui_company_receipts, '_window', return_value=notice), \
+             patch.object(gui_company_receipts, 'read_control', return_value=[[('Inny komunikat', (0, 0, 10, 10))]]), \
+             patch.object(gui_company_receipts, 'dialog_button') as find_button:
+            self.assertFalse(gui_company_receipts._context_loaded(main, 'Test payer', Mock()))
+        find_button.assert_not_called()
+
     def test_receipt_wait_accepts_final_step_only_on_expected_window(self):
         wrapper = window('Kreator potwierdzania zestawów — krok 5/5', handle=51)
         app = Mock()

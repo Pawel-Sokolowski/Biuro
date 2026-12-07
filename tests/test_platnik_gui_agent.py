@@ -266,6 +266,37 @@ class AgentDiagnosticTests(TestCase):
             'kind': 'group_send_wizard', 'step': {'current': 1, 'total': 10},
         })
 
+    def test_click_capture_identifies_controls_without_recording_field_values(self):
+        from app.integrations.platnik.gui_diagnostic_capture import describe_click
+
+        window = {
+            'hwnd': 20, 'pid': 91, 'class_name': 'TfKreatorWysylki', 'kind': 'group_send_wizard',
+            'step': {'current': 2, 'total': 10},
+            'pywinauto': {'uia': {'controls': [
+                {'control_type': 'Button', 'class_name': 'TCorelButton', 'control_id': 3,
+                 'auto_id': 'next', 'caption': 'Dalej >',
+                 'rectangle': {'left': 10, 'top': 10, 'right': 50, 'bottom': 30}},
+                {'control_type': 'Edit', 'class_name': 'TEdit', 'caption': '1234567890',
+                 'rectangle': {'left': 10, 'top': 31, 'right': 100, 'bottom': 50}},
+            ]}, 'win32': {'controls': []}},
+            'win32_children': {'controls': []},
+        }
+        event = {
+            'clicked_at': '2026-12-07T10:00:00+01:00', 'button': 'left',
+            'x': 20, 'y': 20, 'pid': 91, 'window_hwnd': 20,
+            'window_class_name': 'TfKreatorWysylki', 'control_hwnd': 21,
+            'control_class_name': 'TCorelButton',
+        }
+
+        button_click = describe_click(event, [window])
+        self.assertEqual(button_click['control']['caption'], 'Dalej >')
+        self.assertEqual(button_click['window']['step'], {'current': 2, 'total': 10})
+
+        event.update(x=20, y=40, control_class_name='TEdit')
+        field_click = describe_click(event, [window])
+        self.assertNotIn('caption', field_click['control'])
+        self.assertNotIn('1234567890', repr(field_click))
+
     def test_test_walkthrough_reports_each_read_only_stage(self):
         from app.integrations.platnik.gui_agent import diagnose
         config = {'executable': Path('/tmp/Platnik.exe'), 'backend': 'uia', 'confirmation_download': None}

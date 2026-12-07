@@ -34,9 +34,10 @@ class PlatnikFilingUiTests(TestCase):
         first = {'nip': '1111111111', 'symbol': 'Fixture A'}
         second = {'nip': '2222222222', 'symbol': 'Fixture B'}
         self.dialog.information_plan = Mock(return_value={'payers': [first, second], 'skipped': {'missing_payer': 1}})
-        paused = {'finished': 1, 'not_found': 0, 'remaining': [second], 'error': None,
+        paused = {'finished': 1, 'not_found': 0, 'unavailable': ['Fixture A'], 'remaining': [second], 'error': None,
                   'message': 'Sprawdź komunikat Płatnika.'}
-        finished = {'finished': 1, 'not_found': 0, 'remaining': [], 'error': None, 'message': None}
+        finished = {'finished': 1, 'not_found': 0, 'unavailable': ['Fixture B'],
+                    'remaining': [], 'error': None, 'message': None}
         with patch('app.integrations.platnik.gui_information.download_all_information',
                    side_effect=[paused, finished]) as download:
             self.activate(self.dialog.all_information)
@@ -47,6 +48,8 @@ class PlatnikFilingUiTests(TestCase):
         self.assertEqual([call.args[0] for call in download.call_args_list], [[first, second], [second]])
         self.assertIn('płatników: 2.', self.dialog.status.text())
         self.assertIn('Pominięto z powodu danych płatnika: 1.', self.dialog.status.text())
+        self.assertIn('Najnowszych danych nie udało się pobrać dla: Fixture A, Fixture B.',
+                      self.dialog.status.text())
 
     def test_information_batch_shows_payer_when_operator_input_is_needed(self):
         payer = {'nip': '1111111111', 'symbol': 'Fixture A'}

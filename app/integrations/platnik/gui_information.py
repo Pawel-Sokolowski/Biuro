@@ -29,7 +29,7 @@ MANUAL = ('Płatnik oczekuje na obsłużenie komunikatu. Sprawdź otwarte okno i
 POLL_INTERVAL = 0.25
 OPERATOR_WAIT_SECONDS = 300
 DOWNLOAD_TIMEOUT_SECONDS = 180
-NO_SEND_CONFIRMATION_SECONDS = 10
+AGREEMENT_SETTLE_SECONDS = 1
 INFRASTRUCTURE_WINDOWS = ('TApplication', 'SysShadow', 'Internet Explorer_Hidden', *POPUP_CLASSES)
 logger = logging.getLogger(__name__)
 
@@ -133,6 +133,15 @@ def _request_has_missing_data(dialog):
     return MISSING_REQUEST_DATA in menu_label(labels)
 
 
+def _request_agreement_checkbox(dialog):
+    controls = [control for control in dialog.descendants()
+                if control.element_info.class_name == 'TdxCheckEdit'
+                and control.is_visible() and control.is_enabled()]
+    if len(controls) > 1:
+        raise ReadError('ProfileMismatch')
+    return controls[0] if controls else None
+
+
 def _is_update_result(dialog):
     if not dialog.is_enabled():
         return False
@@ -149,6 +158,7 @@ class _DownloadAuthorization:
         self.sent = False
         self.pin_attempt = None
         self.pin_time = None
+        self.agreement_clicked = False
         self.no_send_since = None
         self.message = MANUAL
         self.skipped = False
@@ -184,6 +194,12 @@ class _DownloadAuthorization:
             disabled_sign = _update_button(prompt, 'Podpisz', enabled=False)
             no_send = sign is None and send is None and disabled_sign is not None and cancel is not None
             if no_send:
+                agreement = _request_agreement_checkbox(prompt)
+                if agreement is not None and not self.agreement_clicked:
+                    click_accessible(prompt, agreement)
+                    self.agreement_clicked = True
+                    self.no_send_since = monotonic()
+                    return True
                 if _request_has_missing_data(prompt):
                     self.skipped = True
                     self.message = 'Pominięto płatnika: brak danych wymaganych do wysłania.'
@@ -192,13 +208,13 @@ class _DownloadAuthorization:
                 now = monotonic()
                 if self.no_send_since is None:
                     self.no_send_since = now
-                elif now - self.no_send_since >= NO_SEND_CONFIRMATION_SECONDS and not self.sent:
+                elif now - self.no_send_since >= AGREEMENT_SETTLE_SECONDS and not self.sent:
                     self.skipped = True
                     self.message = 'Pominięto płatnika: Płatnik nie udostępnił opcji wysyłki.'
                     press_button(prompt, cancel)
                 return True
             self.no_send_since = None
-            if (self.sign_started and send is not None and sign is None and not self.sent
+            if (send is not None and sign is None and not self.sent
                     and _update_button(prompt, 'Raport z podpisu') is not None):
                 self.sent = True
                 press_button(prompt, send)

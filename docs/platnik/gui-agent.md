@@ -24,12 +24,11 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
   SQL Płatnika listę płatników powiązanych z firmami dostępnymi dla użytkownika
   Biura. Agent wybiera płatników alfabetycznie według symbolu Płatnika, sprawdza
   ich NIP, uruchamia aktualizację i po wyświetleniu raportu przechodzi do następnej
-  kartoteki. Jeśli Płatnik zgłosi brak danych albo przez 10 sekund nie udostępni
-  ani **Podpisz**, ani **Wyślij**, agent wybiera **Anuluj**, zamyka rozpoznane
-  okno wyniku i kontynuuje kolejkę. Krótkie oczekiwanie chroni przed pominięciem
-  żądania, którego przyciski są chwilowo niedostępne podczas podpisywania. Status
-  w Biurze podaje postęp, pominięte pozycje oraz listę płatników, dla których nie
-  udało się pobrać najnowszych danych.
+  kartoteki. Gdy **Podpisz** jest nieaktywne, agent zaznacza pole o zapoznaniu się
+  z regulaminem dostępu. Jeśli po odświeżeniu stanu nadal nie ma aktywnej opcji
+  podpisania ani wysłania, agent wybiera **Anuluj**, zamyka rozpoznane okno wyniku
+  i kontynuuje kolejkę. Status w Biurze podaje postęp, pominięte pozycje oraz listę
+  płatników, dla których nie udało się pobrać najnowszych danych.
   Agent potwierdza rozpoznane pytanie o aktualizację danych, podpisuje żądanie
   pobrania zapisanym PIN-em certyfikatu i wysyła podpisane żądanie. Jednoznaczne
   okno Płatnika z samym **OK**, blokujące żądanie, jest potwierdzane; komunikaty

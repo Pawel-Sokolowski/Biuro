@@ -31,8 +31,9 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
   płatników, dla których nie udało się pobrać najnowszych danych.
   Agent potwierdza rozpoznane pytanie o aktualizację danych, podpisuje żądanie
   pobrania zapisanym PIN-em certyfikatu i wysyła podpisane żądanie. Jednoznaczne
-  okno Płatnika z samym **OK**, blokujące żądanie, jest potwierdzane; komunikaty
-  wymagające wyboru pozostają do obsłużenia przez operatora. Po zatrzymaniu
+  okno Płatnika informujące, że dane są aktualne, jest potwierdzane jako wynik
+  zakończony. Okno z samym **OK**, blokujące żądanie, także jest potwierdzane;
+  komunikaty wymagające wyboru pozostają do obsłużenia przez operatora. Po zatrzymaniu
   kolejki lub przekroczeniu czasu oczekiwania dokończ otwartą aktualizację w
   Płatniku, zamknij jej okno i wybierz **Wznów pobieranie informacji** w tym samym
   oknie Biura.

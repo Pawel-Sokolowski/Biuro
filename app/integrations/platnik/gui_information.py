@@ -1,6 +1,8 @@
 """Update payer information in order on the local Windows desktop."""
 from dataclasses import dataclass
 import logging
+import re
+import unicodedata
 from time import monotonic, sleep
 
 from app.integrations.platnik.gui_company_receipts import RowNotFound, select_company
@@ -29,7 +31,8 @@ MANUAL = ('Płatnik oczekuje na obsłużenie komunikatu. Sprawdź otwarte okno i
 POLL_INTERVAL = 0.25
 OPERATOR_WAIT_SECONDS = 300
 DOWNLOAD_TIMEOUT_SECONDS = 180
-AGREEMENT_SETTLE_SECONDS = 1
+AGREEMENT_SETTLE_SECONDS = 5
+NO_AGREEMENT_CONFIRMATION_SECONDS = 1
 INFRASTRUCTURE_WINDOWS = ('TApplication', 'SysShadow', 'Internet Explorer_Hidden', *POPUP_CLASSES)
 logger = logging.getLogger(__name__)
 
@@ -110,6 +113,17 @@ def _confirm_update(dialog):
     return None
 
 
+def _is_current_data_notice(dialog):
+    if dialog.element_info.class_name != '#32770' or menu_label(dialog.window_text()) != menu_label('Płatnik'):
+        return False
+    labels = [child.window_text() for child in dialog.descendants(class_name='Static')
+              if child.element_info.class_name == 'Static' and child.is_visible()]
+    text = menu_label(' '.join(labels))
+    normalized = ''.join(char for char in unicodedata.normalize('NFKD', text)
+                         if not unicodedata.combining(char)).replace('ł', 'l')
+    return bool(re.search(r'\bdane(?:\s+platnika)?\s+sa\s+(?:juz\s+)?aktualne\b', normalized))
+
+
 def _dismiss_request_acknowledgement(dialog):
     if dialog.element_info.class_name != '#32770' or menu_label(dialog.window_text()) != menu_label('Płatnik'):
         return False
@@ -134,7 +148,7 @@ def _request_has_missing_data(dialog):
 
 
 def _request_agreement_checkbox(dialog):
-    controls = [control for control in dialog.descendants()
+    controls = [control for control in accessible_window(dialog).descendants()
                 if control.element_info.class_name == 'TdxCheckEdit'
                 and control.is_visible() and control.is_enabled()]
     if len(controls) > 1:
@@ -160,6 +174,7 @@ class _DownloadAuthorization:
         self.pin_time = None
         self.agreement_clicked = False
         self.no_send_since = None
+        self.already_current = False
         self.message = MANUAL
         self.skipped = False
 
@@ -171,6 +186,14 @@ class _DownloadAuthorization:
             self.confirmed = True
             press_button(prompt, yes)
             return True
+
+        if _is_current_data_notice(prompt):
+            ok = _update_button(prompt, 'OK')
+            if ok is not None:
+                self.already_current = True
+                self.message = 'Dane płatnika są aktualne.'
+                press_button(prompt, ok)
+                return True
 
         if classname == '#32770':
             request = next((window for window in windows
@@ -200,7 +223,7 @@ class _DownloadAuthorization:
                     self.agreement_clicked = True
                     self.no_send_since = monotonic()
                     return True
-                if _request_has_missing_data(prompt):
+                if agreement is None and _request_has_missing_data(prompt):
                     self.skipped = True
                     self.message = 'Pominięto płatnika: brak danych wymaganych do wysłania.'
                     press_button(prompt, cancel)
@@ -208,7 +231,9 @@ class _DownloadAuthorization:
                 now = monotonic()
                 if self.no_send_since is None:
                     self.no_send_since = now
-                elif now - self.no_send_since >= AGREEMENT_SETTLE_SECONDS and not self.sent:
+                settle_seconds = (AGREEMENT_SETTLE_SECONDS if self.agreement_clicked
+                                  else NO_AGREEMENT_CONFIRMATION_SECONDS)
+                if now - self.no_send_since >= settle_seconds and not self.sent:
                     self.skipped = True
                     self.message = 'Pominięto płatnika: Płatnik nie udostępnił opcji wysyłki.'
                     press_button(prompt, cancel)
@@ -373,6 +398,12 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
                     return _UpdateOutcome(MANUAL)
                 if stop is not None and stop.is_set():
                     return _UpdateOutcome('Przerwano oczekiwanie. Płatnik pozostawił otwarty komunikat.')
+                if len(other) == 1 and _is_current_data_notice(other[0]) \
+                        and authorization.advance(other[0], current):
+                    waiting_for_operator = False
+                    deadline = max(deadline, monotonic() + timeout)
+                    sleep(POLL_INTERVAL)
+                    continue
                 if len(other) == 1 and not update.is_enabled() and authorization.advance(other[0], current):
                     waiting_for_operator = False
                     deadline = max(deadline, monotonic() + timeout)
@@ -394,6 +425,8 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
         if update is None or update.element_info.class_name != update_class:
             if authorization.skipped and not current and main.is_enabled():
                 return _UpdateOutcome(authorization.message, ready_for_next=True, skipped=True)
+            if authorization.already_current and not current and main.is_enabled():
+                return _UpdateOutcome(authorization.message, report_reached=True, ready_for_next=True)
             return _UpdateOutcome('Okno aktualizacji w Płatniku zostało zamknięte lub zmienione. '
                                   'Sprawdź wynik w Dzienniku operacji.')
         if update.is_enabled():
@@ -402,13 +435,13 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
             return _UpdateOutcome('Przerwano oczekiwanie. Płatnik pozostawił otwarty komunikat.')
         titled = _is_update_dialog(update)
         if titled and _is_update_result(update):
-            message = (authorization.message if authorization.skipped else
+            message = (authorization.message if authorization.skipped or authorization.already_current else
                        'Płatnik wyświetlił wynik aktualizacji. Szczegóły są pod przyciskiem „Przebieg aktualizacji”.')
             return _read_result(main, update, dialogs,
                                 message, close_result=close_result, skipped=authorization.skipped)
         updater = _known_updater(update)
         if updater and update.is_enabled() and _update_button(update, 'Zamknij'):
-            message = (authorization.message if authorization.skipped else
+            message = (authorization.message if authorization.skipped or authorization.already_current else
                        'Płatnik wyświetlił wynik aktualizacji. Sprawdź raport w Płatniku.')
             return _read_result(main, update, dialogs,
                                 message, close_result=close_result, skipped=authorization.skipped)

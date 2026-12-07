@@ -56,6 +56,40 @@ class PlatnikInformationTests(TestCase):
         self.menu.assert_called_once_with(self.main, 'Administracja', 'Aktualizuj komponenty programu i dane płatnika')
         self.assertEqual(self.press.call_args_list, [call(ready, download), call(report, close)])
 
+    def test_already_current_notice_is_acknowledged_and_verified_result_closed(self):
+        download = control('Pobierz aktualizację')
+        ready = control('', classname='TfAktualizacja', handle=2, children=[download])
+        ok = control('OK', classname='Button')
+        already_current = control('Płatnik', classname='#32770', handle=3, children=[
+            control('Dane płatnika są już aktualne.', classname='Static'), ok,
+        ])
+        close = control('Zamknij')
+        report = control('', classname='TfAktualizacja', handle=2,
+                         children=[control(information.REPORT), close])
+        self.windows.side_effect = [
+            [self.main], [self.main, ready], [self.main, report, already_current],
+            [self.main, report], [self.main, report], [self.main],
+        ]
+
+        outcome = information._download_for_current(self.main, EXE, close_result=True)
+
+        self.assertEqual(outcome.message, 'Dane płatnika są aktualne.')
+        self.assertTrue(outcome.ready_for_next)
+        self.assertEqual(self.press.call_args_list, [
+            call(ready, download), call(already_current, ok), call(report, close),
+        ])
+
+    def test_current_data_match_does_not_accept_outdated_data_prompt(self):
+        current = control('Płatnik', classname='#32770', children=[
+            control('Dane płatnika są aktualne.', classname='Static'),
+        ])
+        outdated = control('Płatnik', classname='#32770', children=[
+            control(information.UPDATE_QUESTION, classname='Static'),
+        ])
+
+        self.assertTrue(information._is_current_data_notice(current))
+        self.assertFalse(information._is_current_data_notice(outdated))
+
     def test_waits_for_slow_update_to_reach_report(self):
         clock = [0]
         closed = [False]
@@ -208,7 +242,7 @@ class PlatnikInformationTests(TestCase):
         self.assertIsNotNone(authorization.no_send_since)
         self.press.assert_not_called()
 
-    def test_cancels_after_agreement_stays_unavailable_without_error_text(self):
+    def test_cancels_non_sendable_request_when_no_agreement_control_exists(self):
         cancel = control('Anuluj')
         request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
             control('Pokaż zawartość'), control('Raport z podpisu'), cancel,
@@ -218,9 +252,9 @@ class PlatnikInformationTests(TestCase):
         clock = [0]
         with patch.object(information, 'monotonic', side_effect=lambda: clock[0]):
             self.assertTrue(authorization.advance(request, [request]))
-            clock[0] = information.AGREEMENT_SETTLE_SECONDS - 0.1
+            clock[0] = information.NO_AGREEMENT_CONFIRMATION_SECONDS - 0.1
             self.assertTrue(authorization.advance(request, [request]))
-            clock[0] = information.AGREEMENT_SETTLE_SECONDS
+            clock[0] = information.NO_AGREEMENT_CONFIRMATION_SECONDS
             self.assertTrue(authorization.advance(request, [request]))
 
         self.assertTrue(authorization.skipped)
@@ -251,25 +285,49 @@ class PlatnikInformationTests(TestCase):
         cancel = control('Anuluj')
         report = control('Raport z podpisu')
         markers = [control('Pokaż zawartość'), report, cancel]
+        request = control('', classname='TFrmPobieranieDanychZUS', handle=3)
         agreement = control('', classname='TdxCheckEdit')
         disabled_sign = control('Podpisz', enabled=False)
-        request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
+        uia_request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
             *markers, agreement, disabled_sign,
         ])
         authorization = information._DownloadAuthorization()
-        with patch.object(information, 'click_accessible') as click_checkbox:
+        with patch.object(information, 'accessible_window', return_value=uia_request), \
+             patch.object(information, 'click_accessible') as click_checkbox:
             self.assertTrue(authorization.advance(request, [request]))
             click_checkbox.assert_called_once_with(request, agreement)
 
             sign = control('Podpisz')
-            request.descendants.return_value = [*markers, agreement, sign]
+            uia_request.descendants.return_value = [*markers, agreement, sign]
             self.assertTrue(authorization.advance(request, [request]))
             send = control('Wyślij')
-            request.descendants.return_value = [*markers, agreement, send]
+            uia_request.descendants.return_value = [*markers, agreement, send]
             self.assertTrue(authorization.advance(request, [request]))
 
         self.assertEqual(self.press.call_args_list, [call(request, sign), call(request, send)])
         self.assertTrue(authorization.sent)
+
+    def test_waits_for_the_agreement_click_to_enable_signing_before_skipping(self):
+        cancel = control('Anuluj')
+        agreement = control('', classname='TdxCheckEdit')
+        request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
+            control('Pokaż zawartość'), control('Raport z podpisu'), cancel,
+            control('Podpisz', enabled=False), agreement,
+        ])
+        authorization = information._DownloadAuthorization()
+        clock = [0]
+        with patch.object(information, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(information, 'click_accessible') as click_checkbox:
+            self.assertTrue(authorization.advance(request, [request]))
+            click_checkbox.assert_called_once_with(request, agreement)
+            clock[0] = 3
+            self.assertTrue(authorization.advance(request, [request]))
+            self.assertFalse(authorization.skipped)
+            clock[0] = information.AGREEMENT_SETTLE_SECONDS
+            self.assertTrue(authorization.advance(request, [request]))
+
+        self.assertTrue(authorization.skipped)
+        self.press.assert_called_once_with(request, cancel)
 
     def test_unrelated_confirmation_never_uses_saved_pin_or_clicks_yes(self):
         download = control('Pobierz aktualizacje')

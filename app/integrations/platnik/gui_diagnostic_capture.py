@@ -3,8 +3,10 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import re
 import sys
+from threading import Event, Lock, Thread
 from time import sleep
 
 from app.integrations.platnik.gui_desktop import interactive_desktop, process_image, uia_grid_metadata
@@ -12,7 +14,7 @@ from app.integrations.platnik.gui_evidence import ReadError
 
 POLL_SECONDS = 0.5
 MAX_CONTROLS_PER_WINDOW = 500
-CAPTURE_FORMAT = 'biuro-platnik-wizard-capture-v1'
+CAPTURE_FORMAT = 'biuro-platnik-wizard-capture-v2'
 
 
 def default_output_path():
@@ -72,6 +74,156 @@ def safe_button_caption(raw):
     return caption
 
 
+class MouseClickListener:
+    BUTTON_MESSAGES = {
+        0x0201: 'left',
+        0x0204: 'right',
+        0x0207: 'middle',
+        0x020B: 'xbutton',
+    }
+
+    def __init__(self):
+        self._events = Queue()
+        self._errors = Queue()
+        self._process_ids = set()
+        self._process_ids_lock = Lock()
+        self._ready = Event()
+        self._thread = Thread(target=self._listen, name='platnik-mouse-capture', daemon=True)
+        self._thread_id = None
+        self._startup_error = None
+
+    def start(self):
+        self._thread.start()
+        if not self._ready.wait(5):
+            raise TimeoutError('Mouse hook did not start.')
+        self.raise_if_failed()
+
+    def set_process_ids(self, process_ids):
+        with self._process_ids_lock:
+            self._process_ids = set(process_ids)
+
+    def raise_if_failed(self):
+        if self._startup_error is not None:
+            raise RuntimeError('Mouse hook stopped unexpectedly.') from self._startup_error
+
+    def drain(self):
+        events = []
+        while True:
+            try:
+                events.append(self._events.get_nowait())
+            except Empty:
+                return events
+
+    def drain_errors(self):
+        errors = []
+        while True:
+            try:
+                errors.append(self._errors.get_nowait())
+            except Empty:
+                return errors
+
+    def close(self):
+        if not self._thread.is_alive():
+            return
+        if self._thread_id is not None:
+            import win32api
+            import win32con
+
+            win32api.PostThreadMessage(self._thread_id, win32con.WM_QUIT, 0, 0)
+        self._thread.join(timeout=5)
+        if self._thread.is_alive():
+            raise TimeoutError('Mouse hook did not stop.')
+
+    def _listen(self):
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            import win32gui
+            import win32process
+
+            class Point(ctypes.Structure):
+                _fields_ = [('x', wintypes.LONG), ('y', wintypes.LONG)]
+
+            class MouseHookData(ctypes.Structure):
+                _fields_ = [
+                    ('point', Point),
+                    ('mouse_data', wintypes.DWORD),
+                    ('flags', wintypes.DWORD),
+                    ('time', wintypes.DWORD),
+                    ('extra_info', ctypes.c_size_t),
+                ]
+
+            callback_type = ctypes.WINFUNCTYPE(
+                ctypes.c_ssize_t, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t,
+            )
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            user32.SetWindowsHookExW.argtypes = [
+                ctypes.c_int, callback_type, ctypes.c_void_p, wintypes.DWORD,
+            ]
+            user32.SetWindowsHookExW.restype = ctypes.c_void_p
+            user32.CallNextHookEx.argtypes = [
+                ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t,
+            ]
+            user32.CallNextHookEx.restype = ctypes.c_ssize_t
+            user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+            user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+            user32.PeekMessageW.argtypes = [
+                ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT,
+            ]
+            user32.PeekMessageW.restype = wintypes.BOOL
+            kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+            kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+            kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+
+            def on_mouse_event(code, message, data):
+                if code >= 0 and message in self.BUTTON_MESSAGES:
+                    try:
+                        mouse = ctypes.cast(data, ctypes.POINTER(MouseHookData)).contents
+                        control = win32gui.WindowFromPoint((mouse.point.x, mouse.point.y))
+                        root = win32gui.GetAncestor(control, 2) if control else 0
+                        root = root or control
+                        if root:
+                            pid = win32process.GetWindowThreadProcessId(root)[1]
+                            with self._process_ids_lock:
+                                is_target = pid in self._process_ids
+                            if is_target:
+                                button = self.BUTTON_MESSAGES[message]
+                                if button == 'xbutton':
+                                    button += '1' if mouse.mouse_data >> 16 == 1 else '2'
+                                self._events.put({
+                                    'clicked_at': datetime.now().astimezone().isoformat(timespec='milliseconds'),
+                                    'button': button,
+                                    'x': mouse.point.x,
+                                    'y': mouse.point.y,
+                                    'pid': pid,
+                                    'window_hwnd': root,
+                                    'window_class_name': win32gui.GetClassName(root),
+                                    'control_hwnd': control,
+                                    'control_class_name': win32gui.GetClassName(control),
+                                })
+                    except Exception as error:
+                        self._errors.put(type(error).__name__)
+                return user32.CallNextHookEx(None, code, message, data)
+
+            message = wintypes.MSG()
+            user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 0)
+            self._thread_id = kernel32.GetCurrentThreadId()
+            callback = callback_type(on_mouse_event)
+            hook = user32.SetWindowsHookExW(14, callback, kernel32.GetModuleHandleW(None), 0)
+            if not hook:
+                raise ctypes.WinError(ctypes.get_last_error())
+            self._ready.set()
+            try:
+                win32gui.PumpMessages()
+            finally:
+                user32.UnhookWindowsHookEx(hook)
+        except Exception as error:
+            self._startup_error = error
+            self._ready.set()
+
+
 def rectangle(control):
     try:
         rect = control.rectangle()
@@ -95,7 +247,7 @@ def describe_backend(handle, backend):
             'control_id': getattr(info, 'control_id', None),
             'rectangle': rectangle(control),
         }
-        if control_type in ('Button', 'CheckBox', 'RadioButton', 'TabItem'):
+        if control_type in ('Button', 'CheckBox', 'RadioButton', 'TabItem', 'MenuItem'):
             caption = safe_button_caption(control.window_text())
             if caption:
                 item['caption'] = caption
@@ -179,6 +331,57 @@ def capture_windows(config):
     return captured
 
 
+def describe_click(event, windows):
+    window = next((item for item in windows
+                   if item.get('pid') == event['pid'] and item.get('hwnd') == event['window_hwnd']), None)
+    control_candidates = []
+    if window:
+        backends = window.get('pywinauto') or {}
+        sources = (
+            (0, (backends.get('uia') or {}).get('controls', [])),
+            (1, (backends.get('win32') or {}).get('controls', [])),
+            (2, (window.get('win32_children') or {}).get('controls', [])),
+        )
+        for priority, controls in sources:
+            for control in controls:
+                bounds = control.get('rectangle')
+                if not isinstance(bounds, dict):
+                    continue
+                if not (bounds.get('left', 1) <= event['x'] < bounds.get('right', 0)
+                        and bounds.get('top', 1) <= event['y'] < bounds.get('bottom', 0)):
+                    continue
+                area = ((bounds['right'] - bounds['left']) * (bounds['bottom'] - bounds['top']))
+                control_candidates.append((area, priority, control))
+    control = min(control_candidates, default=(None, None, None), key=lambda item: (item[0], item[1]))[2]
+    target = {
+        'hwnd': event['control_hwnd'],
+        'class_name': (control or {}).get('class_name') or event['control_class_name'],
+    }
+    if control:
+        for key in ('control_type', 'control_id', 'auto_id'):
+            if control.get(key) is not None:
+                target[key] = control[key]
+        caption_control = (
+            control.get('control_type') in ('Button', 'CheckBox', 'RadioButton', 'TabItem', 'MenuItem')
+            or control.get('class_name') in ('Button', 'TButton', 'TCorelButton')
+        )
+        if caption_control and (caption := safe_button_caption(control.get('caption'))):
+            target['caption'] = caption
+    return {
+        'clicked_at': event['clicked_at'],
+        'button': event['button'],
+        'position': {'x': event['x'], 'y': event['y']},
+        'window': {
+            'hwnd': event['window_hwnd'],
+            'pid': event['pid'],
+            'class_name': (window or {}).get('class_name') or event['window_class_name'],
+            'kind': (window or {}).get('kind'),
+            'step': (window or {}).get('step'),
+        },
+        'control': target,
+    }
+
+
 def write_bundle(path, bundle):
     temporary = path.with_name(path.name + '.tmp')
     temporary.write_text(json.dumps(bundle, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
@@ -186,7 +389,7 @@ def write_bundle(path, bundle):
 
 
 def capture_wizard_walkthrough(config, output=None, *, report=print, poll_seconds=POLL_SECONDS):
-    """Passively capture distinct Płatnik window layouts until Ctrl+C."""
+    """Capture Płatnik window layouts and mouse clicks until Ctrl+C."""
     if sys.platform != 'win32':
         raise ValueError('Diagnostyka Płatnika wymaga Windows.')
     path = Path(output) if output is not None else default_output_path()
@@ -196,15 +399,39 @@ def capture_wizard_walkthrough(config, output=None, *, report=print, poll_second
     path.parent.mkdir(parents=True, exist_ok=True)
     bundle = {
         'format': CAPTURE_FORMAT,
-        'scope': 'UI structure and button captions only; no screenshots, titles, or field/table values.',
+        'scope': 'UI structure, safe button captions, and clicks in Płatnik windows; no screenshots, titles, or field/table values.',
         'captures': [],
+        'clicks': [],
+        'click_errors': [],
     }
     seen = set()
-    report('Przechwytywanie aktywne. Przejdź ręcznie przez kreator; naciśnij Ctrl+C, aby zapisać plik.')
+    previous_windows = []
+    listener = MouseClickListener()
+    interrupted = False
+
+    def record_clicks(windows):
+        updated = False
+        listener.raise_if_failed()
+        for error_type in listener.drain_errors():
+            if error_type not in bundle['click_errors']:
+                bundle['click_errors'].append(error_type)
+                updated = True
+                report(f'Nie udało się rozpoznać celu kliknięcia ({error_type}).')
+        for event in listener.drain():
+            bundle['clicks'].append(describe_click(event, windows))
+            updated = True
+            report(f'Zarejestrowano kliknięcie Płatnika nr {len(bundle["clicks"])} ({event["button"]}).')
+        if updated:
+            write_bundle(path, bundle)
+
     waiting = True
     try:
+        listener.start()
+        report('Przechwytywanie aktywne. Przejdź ręcznie przez kreator; naciśnij Ctrl+C, aby zapisać plik.')
         while True:
             windows = capture_windows(config)
+            listener.set_process_ids(item['pid'] for item in windows)
+            record_clicks([*previous_windows, *windows])
             if windows:
                 if waiting:
                     report('Znaleziono widoczne okna Płatnika.')
@@ -218,16 +445,24 @@ def capture_wizard_walkthrough(config, output=None, *, report=print, poll_second
                     })
                     write_bundle(path, bundle)
                     report(f'Zapisano stan {len(bundle["captures"])} ({len(windows)} okien Płatnika).')
+                previous_windows = windows
             elif not waiting:
                 report('Brak widocznych okien Płatnika; nadal oczekuję na kolejne kroki.')
                 waiting = True
             sleep(poll_seconds)
     except KeyboardInterrupt:
-        write_bundle(path, bundle)
-        report(f'Plik diagnostyczny: {path} (zapisane stany: {len(bundle["captures"])}).')
+        interrupted = True
     except Exception as error:
-        if bundle['captures']:
-            write_bundle(path, bundle)
+        if bundle['captures'] or bundle['clicks']:
             report(f'Zapisano częściową diagnostykę: {path} ({type(error).__name__}).')
         raise
-    return path, len(bundle['captures'])
+    finally:
+        listener.close()
+        listener.set_process_ids(())
+        record_clicks(previous_windows)
+        if interrupted or bundle['captures'] or bundle['clicks'] or bundle['click_errors']:
+            write_bundle(path, bundle)
+    if interrupted:
+        report(f'Plik diagnostyczny: {path} (stany: {len(bundle["captures"])}, '
+               f'kliknięcia: {len(bundle["clicks"])}).')
+    return path, len(bundle['captures']), len(bundle['clicks'])

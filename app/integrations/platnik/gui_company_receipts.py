@@ -1,6 +1,7 @@
 """Switch Płatnik's payer context and retrieve individual sent-set receipts."""
 from contextlib import suppress
 import re
+import unicodedata
 from time import monotonic, sleep
 
 from app.integrations.platnik.gui_desktop import (
@@ -124,16 +125,19 @@ def _selected_nip(picker, expected, engine):
 
 
 def _context_loaded(main, symbol, engine):
-    if main.is_enabled():
-        title = re.fullmatch(r'płatnik\s+[-–—]\s+(.+)', label(main.window_text()))
-        return bool(title and title[1] == label(symbol))
     notice = _window(main.process_id(), 'TfKomunikatBox')
     if notice and notice.is_enabled():
         text = label(' '.join(word for box in notice.descendants(class_name='TRichEdit')
                               for line in read_control(box, engine) for word, _ in line))
-        if 'termin' in text and 'dokumentów korygujących' in text:
+        normalized = ''.join(char for char in unicodedata.normalize('NFKD', text)
+                             if not unicodedata.combining(char)).replace('ł', 'l')
+        if 'termin' in normalized and 'dokumentow korygujacych' in normalized:
             if button := dialog_button(notice, 'OK'):
                 press_button(notice, button)
+        return False
+    if main.is_enabled():
+        title = re.fullmatch(r'płatnik\s+[-–—]\s+(.+)', label(main.window_text()))
+        return bool(title and title[1] == label(symbol))
     return False
 
 

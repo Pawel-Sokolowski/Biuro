@@ -371,8 +371,8 @@ def main(argv=None):
         if args.mode == 'describe':
             print(json.dumps(describe(main_window(config)), ensure_ascii=True, indent=2))
         elif args.mode == 'capture-walkthrough':
-            output, count = capture_wizard_walkthrough(config, args.output, report=_console_message)
-            _console_message(f'Zapisano {count} stanów kreatora do: {output}')
+            output, count, clicks = capture_wizard_walkthrough(config, args.output, report=_console_message)
+            _console_message(f'Zapisano {count} stanów kreatora i {clicks} kliknięć do: {output}')
         elif args.mode == 'probe':
             import pywinauto  # noqa: F401  Loaded on the agent VM to check the Windows runtime.
             check_queue_access(config)

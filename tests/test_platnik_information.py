@@ -42,15 +42,50 @@ class PlatnikInformationTests(TestCase):
         self.menu = self.enterContext(patch.object(information, 'post_menu'))
         self.press = self.enterContext(patch.object(information, 'press_button'))
 
-    def test_clicks_only_download_and_leaves_result_visible(self):
+    def test_clicks_download_and_closes_only_the_verified_result(self):
         download = control('&Pobierz aktualizację')
-        ready = control(information.UPDATE_TITLE, handle=2, children=[download, control('Wyślij')])
-        report = control(information.UPDATE_TITLE, handle=2, children=[control('Przebieg aktualizacji'), control('Zamknij')])
-        self.windows.side_effect = [[self.main], [self.main, ready], [self.main, report]]
+        ready = control(information.UPDATE_TITLE, handle=2, children=[download])
+        close = control('Zamknij')
+        report = control(information.UPDATE_TITLE, handle=2,
+                         children=[control(information.REPORT), close])
+        self.windows.side_effect = [
+            [self.main], [self.main, ready], [self.main, report], [self.main, report], [self.main],
+        ]
 
         self.assertIn('wyświetlił wynik aktualizacji', information.download_information())
         self.menu.assert_called_once_with(self.main, 'Administracja', 'Aktualizuj komponenty programu i dane płatnika')
-        self.press.assert_called_once_with(ready, download)
+        self.assertEqual(self.press.call_args_list, [call(ready, download), call(report, close)])
+
+    def test_waits_for_slow_update_to_reach_report(self):
+        clock = [0]
+        closed = [False]
+        download = control('Pobierz aktualizację')
+        ready = control('', classname='TfAktualizacja', handle=2, children=[download])
+        running = control('', classname='TfAktualizacja', handle=2, enabled=False)
+        close = control('Zamknij')
+        report = control('', classname='TfAktualizacja', handle=2,
+                         children=[control(information.REPORT), close])
+        calls = [0]
+
+        def desktop_windows():
+            calls[0] += 1
+            if calls[0] == 1:
+                return [self.main]
+            if calls[0] == 2:
+                return [self.main, ready]
+            if closed[0]:
+                return [self.main]
+            return [self.main, report if clock[0] >= 100 else running]
+
+        self.windows.side_effect = desktop_windows
+        self.press.side_effect = lambda _window, button: closed.__setitem__(0, button is close)
+        with patch.object(information, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(information, 'sleep',
+                             side_effect=lambda _seconds: clock.__setitem__(0, clock[0] + 20)):
+            result = information.download_information()
+
+        self.assertIn('wyświetlił wynik aktualizacji', result)
+        self.assertEqual(self.press.call_args_list, [call(ready, download), call(report, close)])
 
     def test_stops_for_payer_consent_or_pin_without_clicking_other_buttons(self):
         download = control('Pobierz aktualizację')
@@ -77,12 +112,13 @@ class PlatnikInformationTests(TestCase):
         signing = control('', classname='TFrmPobieranieDanychZUS', handle=4, enabled=False, children=markers)
         signed = control('', classname='TFrmPobieranieDanychZUS', handle=4, children=[*markers, send])
         pin = control('', classname='TFrmDlgNPin', handle=5)
+        close = control('Zamknij')
         report = control('', classname='TfAktualizacja', handle=2,
-                         children=[control(information.REPORT), control('Zamknij')])
+                         children=[control(information.REPORT), close])
         self.windows.side_effect = [
             [self.main], [self.main, ready], [self.main, running, consent], [self.main, running, request],
             [self.main, running, signing, pin], [self.main, running, signing, pin],
-            [self.main, running, signed], [self.main, report],
+            [self.main, running, signed], [self.main, report], [self.main, report], [self.main],
         ]
 
         with patch.object(information, 'read_pin', return_value='fixture') as saved, \
@@ -92,8 +128,122 @@ class PlatnikInformationTests(TestCase):
         saved.assert_called_once_with()
         submit.assert_called_once_with(pin, 'fixture')
         self.assertEqual(self.press.call_args_list, [
-            call(ready, download), call(consent, yes), call(request, sign), call(signed, send),
+            call(ready, download), call(consent, yes), call(request, sign), call(signed, send), call(report, close),
         ])
+
+    def test_acknowledges_ok_only_notice_blocking_the_data_request(self):
+        request = control('', classname='TFrmPobieranieDanychZUS', handle=3, enabled=False, children=[
+            control('Pokaż zawartość'), control('Raport z podpisu'), control('Anuluj'), control('Podpisz'),
+        ])
+        ok = control('OK', classname='Button')
+        notice = control('Płatnik', classname='#32770', handle=4, children=[ok])
+        authorization = information._DownloadAuthorization()
+
+        self.assertTrue(authorization.advance(notice, [request, notice]))
+
+        self.press.assert_called_once_with(notice, ok)
+
+    def test_does_not_acknowledge_choice_dialog_blocking_the_data_request(self):
+        request = control('', classname='TFrmPobieranieDanychZUS', handle=3, enabled=False, children=[
+            control('Pokaż zawartość'), control('Raport z podpisu'), control('Anuluj'), control('Podpisz'),
+        ])
+        notice = control('Płatnik', classname='#32770', handle=4, children=[
+            control('OK', classname='Button'), control('Nie', classname='Button'),
+        ])
+        authorization = information._DownloadAuthorization()
+
+        self.assertFalse(authorization.advance(notice, [request, notice]))
+
+        self.press.assert_not_called()
+
+    def test_batch_cancels_non_sendable_request_closes_result_and_continues(self):
+        payers = [{'symbol': name, 'nip': '1234567890'} for name in ('Zebra', 'Alpha')]
+        download_first = control('Pobierz aktualizację')
+        ready_first = control(information.UPDATE_TITLE, handle=2, children=[download_first])
+        running_first = control(information.UPDATE_TITLE, handle=2, enabled=False)
+        cancel = control('Anuluj')
+        request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
+            control('Pokaż zawartość'), control('Raport z podpisu'), cancel,
+            control('Podpisz', enabled=False),
+            control('W bazie programu Płatnik brak danych wymaganych do weryfikacji.', classname='Static'),
+        ])
+        close_first = control('Zamknij')
+        report_first = control(information.UPDATE_TITLE, handle=2,
+                               children=[control(information.REPORT), close_first])
+        download_second = control('Pobierz aktualizację')
+        ready_second = control(information.UPDATE_TITLE, handle=4, children=[download_second])
+        close_second = control('Zamknij')
+        report_second = control(information.UPDATE_TITLE, handle=4,
+                                children=[control(information.REPORT), close_second])
+        self.windows.side_effect = [
+            [self.main], [self.main], [self.main, ready_first], [self.main, running_first, request],
+            [self.main, report_first], [self.main, report_first], [self.main],
+            [self.main], [self.main], [self.main, ready_second], [self.main, report_second],
+            [self.main, report_second], [self.main],
+        ]
+        progress = Mock()
+        with patch.object(information, 'menu_ocr', return_value=nullcontext(Mock())), \
+                patch.object(information, 'select_company'):
+            result = information.download_all_information(payers, progress=progress)
+
+        self.assertEqual((result['finished'], result['skipped'], result['unavailable'],
+                          result['remaining'], result['error']),
+                         (2, 1, ['Alpha'], [], None))
+        self.assertIn('Pominięto bez danych do wysyłki: 1', result['message'])
+        self.assertEqual(progress.call_args_list, [call(1, 2, 'Alpha'), call(2, 2, 'Zebra')])
+        self.assertEqual(self.press.call_args_list, [
+            call(ready_first, download_first), call(request, cancel), call(report_first, close_first),
+            call(ready_second, download_second), call(report_second, close_second),
+        ])
+
+    def test_observes_no_send_state_before_deciding_to_cancel(self):
+        request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
+            control('Pokaż zawartość'), control('Raport z podpisu'), control('Anuluj'),
+            control('Podpisz', enabled=False),
+        ])
+        authorization = information._DownloadAuthorization()
+
+        self.assertTrue(authorization.advance(request, [request]))
+        self.assertFalse(authorization.skipped)
+        self.assertIsNotNone(authorization.no_send_since)
+        self.press.assert_not_called()
+
+    def test_cancels_stable_no_send_request_without_relying_on_error_text(self):
+        cancel = control('Anuluj')
+        request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
+            control('Pokaż zawartość'), control('Raport z podpisu'), cancel,
+            control('Podpisz', enabled=False),
+        ])
+        authorization = information._DownloadAuthorization()
+        clock = [0]
+        with patch.object(information, 'monotonic', side_effect=lambda: clock[0]):
+            self.assertTrue(authorization.advance(request, [request]))
+            clock[0] = information.NO_SEND_CONFIRMATION_SECONDS - 0.1
+            self.assertTrue(authorization.advance(request, [request]))
+            clock[0] = information.NO_SEND_CONFIRMATION_SECONDS
+            self.assertTrue(authorization.advance(request, [request]))
+
+        self.assertTrue(authorization.skipped)
+        self.assertIn('nie udostępnił opcji wysyłki', authorization.message)
+        self.press.assert_called_once_with(request, cancel)
+
+    def test_transient_no_send_state_resets_when_send_button_appears(self):
+        cancel = control('Anuluj')
+        markers = [control('Pokaż zawartość'), control('Raport z podpisu'), cancel]
+        request = control('', classname='TFrmPobieranieDanychZUS', handle=3, children=[
+            *markers, control('Podpisz', enabled=False),
+        ])
+        authorization = information._DownloadAuthorization()
+        clock = [0]
+        with patch.object(information, 'monotonic', side_effect=lambda: clock[0]):
+            self.assertTrue(authorization.advance(request, [request]))
+            clock[0] = 3
+            request.descendants.return_value = [*markers, control('Wyślij')]
+            self.assertFalse(authorization.advance(request, [request]))
+
+        self.assertFalse(authorization.skipped)
+        self.assertIsNone(authorization.no_send_since)
+        self.press.assert_not_called()
 
     def test_unrelated_confirmation_never_uses_saved_pin_or_clicks_yes(self):
         download = control('Pobierz aktualizacje')
@@ -115,15 +265,22 @@ class PlatnikInformationTests(TestCase):
         titlebar_close = control('Zamknij', classname='')
         running = control('Inny tytuł aktualizacji', classname=WINFORMS, handle=2,
                           children=[report, abort, titlebar_close])
+        close = control('Zamknij', classname=WINFORMS_BUTTON)
         finished = control('Inny tytuł aktualizacji', classname=WINFORMS, handle=2,
-                           children=[report, control('Zamknij', classname=WINFORMS_BUTTON), titlebar_close])
+                           children=[report, close, titlebar_close])
         popup = control('', classname='#32768', handle=3)
         shadow = control('', classname='SysShadow', handle=4)
         background = control('', classname='Internet Explorer_Hidden', handle=5)
         self.windows.side_effect = [[self.main, background], [self.main, popup, shadow, running, background],
-                                    [self.main, running, background], [self.main, finished, background]]
+                                    [self.main, running, background], [self.main, finished, background],
+                                    [self.main, finished, background], [self.main, background]]
 
-        self.assertIn('wyświetlił wynik aktualizacji', information.download_information())
+        win32gui = Mock(IsChild=Mock(return_value=True), IsWindowVisible=Mock(return_value=True),
+                        IsWindowEnabled=Mock(return_value=True))
+        with patch.dict('sys.modules', {'win32gui': win32gui}), \
+                patch.object(information, 'click_accessible', return_value=True) as click:
+            self.assertIn('wyświetlił wynik aktualizacji', information.download_information())
+        click.assert_called_once_with(finished, close, child=close.handle)
         self.press.assert_not_called()
 
     def test_ignores_matching_download_dialog_in_another_process(self):
@@ -180,6 +337,7 @@ class PlatnikInformationTests(TestCase):
 
     def test_batch_skips_missing_row_and_preserves_interrupted_payer(self):
         payers = [{'symbol': name, 'nip': '1234567890'} for name in ('Pierwszy', 'Drugi', 'Trzeci')]
+        ordered = [payers[1], payers[0], payers[2]]
         engine = Mock()
         progress = Mock()
         self.windows.return_value = [self.main]
@@ -190,11 +348,15 @@ class PlatnikInformationTests(TestCase):
              ]) as read:
             result = information.download_all_information(payers, progress=progress)
 
-        self.assertEqual(result, {'total': 3, 'finished': 1, 'not_found': 1, 'remaining': payers[2:],
+        self.assertEqual(result, {'total': 3, 'finished': 1, 'not_found': 1, 'skipped': 0,
+                                  'unavailable': ['Drugi'], 'remaining': ordered[2:],
                                   'error': None, 'message': information.MANUAL})
-        self.assertEqual(progress.call_args_list, [call(1, 3, 'Pierwszy'), call(2, 3, 'Drugi'), call(3, 3, 'Trzeci')])
-        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False) for payer in payers])
-        self.assertEqual(read.call_args_list, [call(self.main, EXE, close_result=True, notice=None, stop=None)] * 2)
+        self.assertEqual(progress.call_args_list, [call(1, 3, 'Drugi'), call(2, 3, 'Pierwszy'), call(3, 3, 'Trzeci')])
+        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False)
+                                                 for payer in ordered])
+        self.assertEqual(read.call_args_list, [
+            call(self.main, EXE, close_result=True, wait_for_operator=True, notice=None, stop=None),
+        ] * 2)
 
     def test_batch_excludes_completed_report_even_when_closing_fails(self):
         payers = [{'symbol': name, 'nip': '1234567890'} for name in ('Pierwszy', 'Drugi')]
@@ -205,7 +367,8 @@ class PlatnikInformationTests(TestCase):
                           return_value=information._UpdateOutcome('Zamknij raport.', report_reached=True)):
             result = information.download_all_information(payers)
 
-        self.assertEqual((result['finished'], result['remaining'], result['message']), (1, payers[1:], 'Zamknij raport.'))
+        self.assertEqual((result['finished'], result['remaining'], result['message']),
+                         (1, [payers[0]], 'Zamknij raport.'))
         select.assert_called_once()
 
     def test_stop_waits_until_current_payer_report_is_closed(self):
@@ -222,7 +385,7 @@ class PlatnikInformationTests(TestCase):
              patch.object(information, '_download_for_current', side_effect=finish):
             result = information.download_all_information(payers, stop=stop)
 
-        self.assertEqual((result['finished'], result['remaining'], result['error']), (1, payers[1:], None))
+        self.assertEqual((result['finished'], result['remaining'], result['error']), (1, [payers[0]], None))
         self.assertIn('Przerwano', result['message'])
         select.assert_called_once()
 
@@ -234,7 +397,7 @@ class PlatnikInformationTests(TestCase):
              patch.object(information, '_download_for_current', return_value=information._UpdateOutcome('raport', True, True)):
             result = information.download_all_information(payers)
 
-        self.assertEqual((result['finished'], result['remaining']), (1, payers[1:]))
+        self.assertEqual((result['finished'], result['remaining']), (1, [payers[0]]))
         self.assertIn('Sprawdź bieżące okno', result['error'])
 
     def test_batch_waits_for_manual_prompts_then_finishes_same_update(self):
@@ -250,7 +413,8 @@ class PlatnikInformationTests(TestCase):
                                     [self.main, running], [self.main, running, pin],
                                     [self.main, report], [self.main, report], [self.main]]
 
-        outcome = information._download_for_current(self.main, EXE, close_result=True, notice=notice)
+        outcome = information._download_for_current(self.main, EXE, close_result=True, wait_for_operator=True,
+                                                    notice=notice)
 
         self.assertTrue(outcome.ready_for_next)
         notice.assert_called_once()
@@ -265,7 +429,7 @@ class PlatnikInformationTests(TestCase):
         self.windows.side_effect = [[self.main], [self.main, ready],
                                     [self.main, running, signature], [self.main, running, signature]]
 
-        outcome = information._download_for_current(self.main, EXE, close_result=True, stop=stop,
+        outcome = information._download_for_current(self.main, EXE, close_result=True, wait_for_operator=True, stop=stop,
                                                     notice=lambda _message: stop.set())
 
         self.assertFalse(outcome.report_reached)

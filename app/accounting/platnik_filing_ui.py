@@ -79,6 +79,7 @@ class PlatnikFilingDialog(QDialog):
         self._information_stop = None
         self._information_current = ''
         self._information_finished = self._information_not_found = self._information_skipped = 0
+        self._information_unavailable = []
         self.information_progress.connect(self._show_information_progress)
         self.information_notice.connect(self._show_information_notice)
         layout = QVBoxLayout(self)
@@ -137,6 +138,7 @@ class PlatnikFilingDialog(QDialog):
         remaining = self._information_remaining
         if remaining is None:
             self._information_finished = self._information_not_found = self._information_skipped = 0
+            self._information_unavailable = []
         self._information_current = ''
         self._information_stop = stop = Event()
 
@@ -154,12 +156,18 @@ class PlatnikFilingDialog(QDialog):
             self._information_finished += result['finished']
             self._information_not_found += result['not_found']
             self._information_skipped += skipped
+            for symbol in result.get('unavailable', []):
+                if symbol not in self._information_unavailable:
+                    self._information_unavailable.append(symbol)
             self._information_remaining = result['remaining'] or None
             details = [f'Raport aktualizacji wyświetlono dla płatników: {self._information_finished}.']
             if self._information_not_found:
                 details.append(f'Nie znaleziono w rejestrze Płatnika: {self._information_not_found}.')
             if self._information_skipped:
                 details.append(f'Pominięto z powodu danych płatnika: {self._information_skipped}.')
+            if self._information_unavailable:
+                details.append('Najnowszych danych nie udało się pobrać dla: ' +
+                               ', '.join(self._information_unavailable) + '.')
             if self._information_remaining:
                 details.append(f'Pozostało: {len(self._information_remaining)}.')
             details.extend(message for message in (result['error'], result['message']) if message)

@@ -38,6 +38,8 @@ TABLES = [
     "company_notes",
     "company_contacts",
     "company_vehicles",
+    "company_premises",
+    "company_depreciation",
     "pelnomocnictwa",
     "udzialowcy",
     "pracownik_firma",

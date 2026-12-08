@@ -89,13 +89,13 @@ class CompanyUI(QWidget):
         self.setWindowTitle("Firmy")
         self.resize(1100, 700)
 
-        from app.companies.vehicle_records_ui import VehicleRecordsPage
+        from app.companies.accounting_records_ui import AccountingRecordsPage
 
         tabs = QTabWidget(self)
         QVBoxLayout(self).addWidget(tabs)
         companies = QWidget()
         tabs.addTab(companies, 'Firmy')
-        tabs.addTab(VehicleRecordsPage(pracownik_id), 'Kartoteki')
+        tabs.addTab(AccountingRecordsPage(pracownik_id), 'Kartoteki')
         layout = QVBoxLayout(companies)
 
         # -------------------------

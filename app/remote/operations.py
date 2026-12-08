@@ -1,5 +1,11 @@
 """Explicit service API catalogue. Unlisted operations are rejected before import/invocation."""
 OPERATIONS = {
+ 'app.companies.accounting_records.list_records': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id', 'kind'],
+     'capability': 'tab:Klienci', 'function': 'list_records', 'module': 'app.companies.accounting_records'},
+ 'app.companies.accounting_records.save_record': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id', 'kind', 'values', 'record_id'],
+     'capability': 'tab:Klienci', 'function': 'save_record', 'module': 'app.companies.accounting_records'},
+ 'app.companies.accounting_records.delete_record': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id', 'kind', 'record_id'],
+     'capability': 'tab:Klienci', 'function': 'delete_record', 'module': 'app.companies.accounting_records'},
  'app.companies.vehicle_records.list_vehicles': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id'],
      'capability': 'tab:Klienci', 'function': 'list_vehicles', 'module': 'app.companies.vehicle_records'},
  'app.companies.vehicle_records.save_vehicle': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id', 'values', 'record_id'],

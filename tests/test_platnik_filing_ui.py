@@ -1,6 +1,7 @@
 from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from PyQt6.QtWidgets import QApplication
 
@@ -75,3 +76,62 @@ class PlatnikFilingUiTests(TestCase):
         download.assert_called_once_with()
         self.assertIn('nr 42', self.dialog.status.text())
         self.assertIn('nie zarejestrował potwierdzenia', self.dialog.status.text())
+
+    def test_group_send_runs_group_receipts_and_refreshes_all_company_statuses(self):
+        send_session = SimpleNamespace(wizard=SimpleNamespace(first=2, mode='send'))
+        receipt_session = SimpleNamespace(wizard=SimpleNamespace(first=2, mode='receipt'))
+        with patch.object(self.dialog.runner, 'submit',
+                          side_effect=lambda work, done, failed: done(work())), \
+             patch('app.accounting.platnik_filing_ui.automation', return_value=nullcontext()), \
+             patch('app.accounting.platnik_filing_ui.start',
+                   side_effect=[(send_session, None), (receipt_session, None)]) as start, \
+             patch.object(self.dialog, '_advance', side_effect=[
+                 {'closed': True, 'finished': True},
+                 {'closed': True, 'finished': True},
+             ]) as advance, \
+             patch.object(self.dialog, '_sync') as sync:
+            self.dialog.send.click()
+
+        self.assertEqual(start.call_args_list, [call('send'), call('receipt')])
+        self.assertEqual(advance.call_args_list, [call(send_session), call(receipt_session)])
+        sync.assert_called_once()
+        self.assertTrue(sync.call_args.kwargs['all_companies'])
+        self.assertIn('Odświeżam statusy wszystkich płatników.', sync.call_args.kwargs['receipt_status'])
+
+    def test_group_send_refreshes_statuses_if_group_receipt_cannot_start(self):
+        send_session = SimpleNamespace(wizard=SimpleNamespace(first=2, mode='send'))
+        with patch.object(self.dialog.runner, 'submit',
+                          side_effect=lambda work, done, failed: done(work())), \
+             patch('app.accounting.platnik_filing_ui.automation', return_value=nullcontext()), \
+             patch('app.accounting.platnik_filing_ui.start',
+                   side_effect=[(send_session, None), ValueError('automatic sending is disabled')]), \
+             patch.object(self.dialog, '_advance',
+                          return_value={'closed': True, 'finished': True}), \
+             patch.object(self.dialog, '_sync') as sync:
+            self.dialog.send.click()
+
+        sync.assert_called_once()
+        self.assertTrue(sync.call_args.kwargs['all_companies'])
+        self.assertIn('automatic sending is disabled', sync.call_args.kwargs['receipt_status'])
+
+    def test_resuming_group_send_starts_group_receipt_after_send_completes(self):
+        send_session = SimpleNamespace(wizard=SimpleNamespace(first=2, mode='send'))
+        receipt_session = SimpleNamespace(wizard=SimpleNamespace(first=2, mode='receipt'))
+        with patch.object(self.dialog.runner, 'submit',
+                          side_effect=lambda work, done, failed: done(work())), \
+             patch('app.accounting.platnik_filing_ui.automation', return_value=nullcontext()), \
+             patch('app.accounting.platnik_filing_ui.start',
+                   side_effect=[(send_session, None), (receipt_session, None)]) as start, \
+             patch.object(self.dialog, '_advance', side_effect=[
+                 {'closed': False, 'message': 'Sprawdź komunikat Płatnika.'},
+                 {'closed': True, 'finished': True},
+                 {'closed': True, 'finished': True},
+             ]), \
+             patch.object(self.dialog, '_sync') as sync:
+            self.dialog.send.click()
+            self.assertIs(self.dialog.session, send_session)
+            self.dialog.resume.click()
+
+        self.assertEqual(start.call_args_list, [call('send'), call('receipt')])
+        sync.assert_called_once()
+        self.assertTrue(sync.call_args.kwargs['all_companies'])

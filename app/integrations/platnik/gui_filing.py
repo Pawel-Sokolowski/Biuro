@@ -20,6 +20,8 @@ WIZARD_TITLE = re.compile(
 NEXT = ('Dalej >', 'Dalej')
 MAIN_WINDOW_CLASS = '05381030-963D-4779-BECA-0D7D49268EDB'
 GROUP_MENU = {'send': 'Wyślij za wielu płatników', 'receipt': 'Pobierz za wielu płatników'}
+SET_PICKER_CLASS = 'TfListaZestawowZamowien'
+SET_PICKER_TIMEOUT_SECONDS = 10
 POPUP_CLASSES = ('TdxBarSubMenuControl', '#32768')
 
 
@@ -150,6 +152,102 @@ def wait_for_wizard(executable, *, minimum_step):
     return None
 
 
+def _set_picker(pid):
+    matches = [window for window in desktop_windows()
+               if window.process_id() == pid
+               and window.element_info.class_name.casefold() == SET_PICKER_CLASS.casefold()]
+    if len(matches) > 1:
+        raise ReadError('ProfileMismatch')
+    return matches[0] if matches else None
+
+
+def _wait_for_set_picker(pid, executable, *, handle=None, timeout=15):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        if process_image(pid) != executable:
+            raise ReadError('ProfileMismatch')
+        picker = _set_picker(pid)
+        if picker is not None:
+            if handle is not None and picker.handle != handle:
+                raise ReadError('ProfileMismatch')
+            if picker.is_enabled():
+                return picker
+        elif handle is not None:
+            raise ReadError('ScreenUnavailable', detail='Lista zestawów zamknęła się przed zatwierdzeniem.')
+        sleep(0.15)
+    raise ReadError('ScreenUnavailable', detail='Płatnik nie otworzył listy zestawów do wysłania.')
+
+
+def _wait_for_picker_ok(picker, executable):
+    pid = picker.process_id()
+    deadline = monotonic() + SET_PICKER_TIMEOUT_SECONDS
+    while monotonic() < deadline:
+        if process_image(pid) != executable:
+            raise ReadError('ProfileMismatch')
+        live = _set_picker(pid)
+        if live is None or live.handle != picker.handle:
+            raise ReadError('ScreenUnavailable', detail='Lista zestawów zamknęła się przed zatwierdzeniem.')
+        if live.is_enabled() and (ok := dialog_button(live, 'OK')):
+            return live, ok
+        sleep(0.15)
+    raise ReadError('ScreenUnavailable', detail=(
+        'Płatnik nie aktywował „OK” po zaznaczeniu zestawów. Sprawdź listę; wysyłki nie rozpoczęto.'
+    ))
+
+
+def _wait_for_picker_closed(picker, executable):
+    pid = picker.process_id()
+    deadline = monotonic() + SET_PICKER_TIMEOUT_SECONDS
+    while monotonic() < deadline:
+        if process_image(pid) != executable:
+            raise ReadError('ProfileMismatch')
+        live = _set_picker(pid)
+        if live is None:
+            return
+        if live.handle != picker.handle:
+            raise ReadError('ProfileMismatch')
+        sleep(0.15)
+    raise ReadError('ScreenUnavailable', detail='Płatnik nie zamknął listy zestawów po zatwierdzeniu.')
+
+
+def _select_all_group_sets(window, executable):
+    identified = identify(window)
+    if not identified or identified[0].first != 2 or identified[1] != 2:
+        raise ReadError('ProfileMismatch')
+    pid = window.process_id()
+    if process_image(pid) != executable:
+        raise ReadError('ProfileMismatch')
+
+    picker = _set_picker(pid)
+    if picker is None:
+        choose = dialog_button(window, 'Wybierz zestawy', 'Wybierz zestawy...')
+        if choose is None:
+            raise ReadError('ScreenUnavailable', detail='Nie odnaleziono przycisku wyboru zestawów w kreatorze.')
+        press_button(window, choose)
+        picker = _wait_for_set_picker(pid, executable)
+    else:
+        picker = _wait_for_set_picker(pid, executable, handle=picker.handle)
+
+    select_all = dialog_button(picker, 'Zaznacz wszystkie')
+    if select_all is None:
+        raise ReadError('ScreenUnavailable', detail=(
+            'Nie odnaleziono polecenia „Zaznacz wszystkie” na liście zestawów; wysyłki nie rozpoczęto.'
+        ))
+    press_button(picker, select_all)
+    picker, ok = _wait_for_picker_ok(picker, executable)
+    press_button(picker, ok)
+    _wait_for_picker_closed(picker, executable)
+
+    candidate = wait_for_wizard(executable, minimum_step=2)
+    if (candidate is None or candidate[0].handle != window.handle
+            or candidate[1] != identified[0] or candidate[2] != 2):
+        raise ReadError('ProfileMismatch', detail='Płatnik nie potwierdził wyboru zestawów w tym kreatorze.')
+    window = candidate[0]
+    if not window.is_enabled() or dialog_button(window, *NEXT) is None:
+        raise ReadError('ScreenUnavailable', detail='Płatnik nie aktywował kroku dalszej weryfikacji zestawów.')
+    return window
+
+
 def click_accessible(window, control, *, child=None, button='left'):
     """Click the current screen position of a verified control in the Płatnik process."""
     import win32gui
@@ -278,13 +376,11 @@ def start(mode):
         opened = True
     if step != wizard.first:
         raise ValueError('W Płatniku wybierz zestawy w odpowiednim kreatorze. Zatrzymaj się, gdy przycisk „Dalej” jest aktywny.')
-    ready = window.is_enabled() and dialog_button(window, *NEXT)
-    if wizard.first == 2 and (opened or not ready):
-        if window.is_enabled() and not ready:
-            picker = dialog_button(window, 'Wybierz zestawy', 'a_wybierz_zestaw')
-            if picker is not None:
-                press_button(window, picker)
-        return None, 'Wybierz zestawy w Płatniku, zatwierdź listę przyciskiem „OK” i kliknij ponownie ten sam przycisk w Biuro.'
+    if wizard.first == 2:
+        window = _select_all_group_sets(window, executable)
+        ready = window.is_enabled() and dialog_button(window, *NEXT)
+    else:
+        ready = window.is_enabled() and dialog_button(window, *NEXT)
     if not ready:
         raise ValueError('Sprawdź komunikaty Płatnika. Wróć do Biuro, gdy „Dalej” w kreatorze będzie aktywny.')
     return FilingSession(executable, window.process_id(), window.handle, wizard, step), None

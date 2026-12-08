@@ -14,6 +14,10 @@ potwierdza biuro. Nieznane odpowiedzi kierują osobę do weryfikacji.
 
 W formularzu **Warunki wakacji ZUS** przycisk **Pobierz przychody z Enovy**
 odczytuje zeznania PIT-28, PIT-36 i PIT-36L za dwa lata właściwe dla roku wniosku.
+Wystarczy zapisany dokument XML w Enovie. Kwoty z deklaracji wysłanej innym
+programem są widoczne bez UPO Enovy, z oznaczeniem źródła i do ręcznej
+weryfikacji warunku. Jeśli Enova przechowuje wyłącznie księgi i nie ma w niej
+zapisanego XML zeznania, zestawienie zgłosi brak tej deklaracji.
 Odczyt kwot jest dostępny dla użytkownika z uprawnieniem do danych finansowych.
 Zeznanie jest dopasowywane do indywidualnego NIP-u podatnika lub małżonka.
 Biuro pokazuje przychód z działalności z rozpoznanych pól i limit przeliczony

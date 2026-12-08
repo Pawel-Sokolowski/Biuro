@@ -213,6 +213,7 @@ class ShippedEnovaSqlTests(unittest.TestCase):
             (2, 'PIT-28', 3, None),
             (3, 'PIT-36L', 4, receipt('REJECTED-PIT')),
             (4, 'PIT-11', 4, receipt('PAYROLL')),
+            (5, 'PIT-36L', 0, None),
         ):
             self.declaration(identity, state, confirmation, form)
             self.writer.execute("UPDATE dbo.Deklaracje SET OkresTo='2025-12-31', NumerSymbol=? WHERE ID=?",
@@ -220,7 +221,7 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         self.writer.execute("INSERT INTO dbo.ETransmisje VALUES (1,3,2,'2026-03-10',400)")
         rows = self.query('holiday-revenue.sql', start=date(2024, 1, 1), end=date(2026, 1, 1))
         self.assertEqual([(row['source_id'], row['tax_year'], row['accepted']) for row in rows],
-                         [(1, 2025, True), (2, 2025, False)])
+                         [(1, 2025, True), (2, 2025, False), (5, 2025, False)])
         self.assertEqual(datetime.fromisoformat(rows[0]['accepted_at']),
                          datetime.fromisoformat('2026-11-05T12:30:00+01:00'))
         self.assertIsNone(rows[1]['accepted_at'])

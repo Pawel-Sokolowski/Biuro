@@ -46,6 +46,21 @@ class NormalizationTests(TestCase):
         self.assertNotIn('ID_PLATNIKA',QUERY)
 
 
+class HolidaySourceRefreshTests(TestCase):
+    def test_january_uses_previous_november_and_surfaces_partial_import(self):
+        from app.integrations.platnik.holiday_tracking import refresh_evidence
+
+        with patch('app.companies.holiday_eligibility.current_month', return_value='2026-12'), \
+             patch('app.integrations.platnik.holidays.import_year', return_value={'rows': 1}) as rws, \
+             patch('app.integrations.platnik.declarations.import_months', return_value={'mode': 'busy'}) as docs:
+            result = refresh_evidence([9], '2027-01')
+        rws.assert_called_once_with(2027, company_ids=[9])
+        docs.assert_called_once_with(['2026-11'], company_ids=[9])
+        self.assertTrue(result[0]['ok'])
+        self.assertFalse(result[1]['ok'])
+        self.assertIn('Ponów', result[1]['error'])
+
+
 class ImportTests(DbTestCase):
     def setUp(self):
         super().setUp()
@@ -67,7 +82,7 @@ class ImportTests(DbTestCase):
         self.assertEqual(len(rows),1)
         return rows[0]
 
-    def import_mock(self,rows,company_ids=None):
+    def import_mock(self,rows,company_ids=None,scope='<p><n>1112223344</n></p>'):
         connection = Mock()
         cursor = connection.cursor.return_value
         columns = list(rows[0] if rows else source_row())
@@ -80,7 +95,7 @@ class ImportTests(DbTestCase):
         if company_ids is None:
             cursor.execute.assert_called_once_with(QUERY, 2026)
         else:
-            cursor.execute.assert_called_once_with(scoped_query(), '<p><n>1112223344</n></p>', 2026)
+            cursor.execute.assert_called_once_with(scoped_query(), scope, 2026)
         return result
 
     def test_selected_company_refresh_preserves_other_payers(self):
@@ -91,6 +106,15 @@ class ImportTests(DbTestCase):
         rows = read_year(self.admin,2026)['rows']
         self.assertEqual({row['nip']:row['imiona_nazwiska'] for row in rows},
                          {'1112223344':'Updated selected','2223334455':'Old other'})
+
+    def test_selected_civil_partnership_imports_and_displays_rws_for_its_partner(self):
+        from app.db.dao_companies import save_partner
+        civil = self.make_company('Spółka testowa', nip='2223334455', forma_dzialalnosci='spółka cywilna')
+        save_partner(civil, {'imie_pierwsze': 'Jan', 'nazwisko': 'Wspólnik', 'nip': '3334445556'})
+        rows = [source_row(nip='3334445556')]
+        self.import_mock(rows, company_ids=[civil], scope='<p><n>2223334455</n><n>3334445556</n></p>')
+        result = read_year(self.admin, 2026)
+        self.assertEqual([(row['nip'], row['firma_id']) for row in result['rows']], [('3334445556', civil)])
 
     def test_six_column_worksheet_preserves_office_fields_and_distinguishes_rws_state(self):
         from app.accounting.holiday_ui import ContributionHolidays

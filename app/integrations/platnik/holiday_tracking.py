@@ -37,6 +37,53 @@ def decode_notes(raw):
     return json.loads(decrypt_password(json.loads(raw)['fields_enc']))
 
 
+def refresh_evidence(company_ids, month):
+    """Refresh the distinct Płatnik sources used by the selected assessment month."""
+    from app.companies.holiday_eligibility import current_month
+    from app.integrations.platnik.declarations import import_months
+    from app.integrations.platnik.holidays import PlatnikSqlError, import_year
+    from app.integrations.platnik.insurance import company_registry_error
+    from app.integrations.platnik.links import company_declaration_error
+    from app.remote.secrets import safe_error
+
+    period = context(month)
+    year = period['year']
+    now = current_month()
+    months = {f'{year}-{number:02d}' for number in range(1, 13) if f'{year}-{number:02d}' <= now}
+    if period['reference_month'] <= now:
+        months.add(period['reference_month'])
+
+    def rws():
+        return import_year(year, company_ids=company_ids)
+
+    operations = [('Płatnik RWS', rws)]
+    if months:
+        operations.append(('Płatnik DRA/RCA', lambda: import_months(sorted(months), company_ids=company_ids)))
+
+    results = []
+    for source, read in operations:
+        try:
+            result = read()
+            error = {
+                'busy': 'Trwa inny odczyt. Ponów pobranie po jego zakończeniu.',
+                'disabled': 'Odczyt jest wyłączony w ustawieniach Płatnika.',
+                'empty': 'Brak dopasowania firm do płatników ZUS.',
+            }.get(result.get('mode'))
+        except Exception as exc:
+            result = {}
+            error = str(exc) if isinstance(exc, PlatnikSqlError) else safe_error(exc)
+        for company_id in company_ids:
+            failure = error or company_declaration_error(result, company_id)
+            registry_failure = company_registry_error(result, company_id)
+            entry = {'company_id': company_id, 'source': source, 'ok': not (failure or registry_failure), 'year': year}
+            if failure or registry_failure:
+                entry['error'] = f'{source} — {failure or registry_failure}'
+            if registry_failure and not failure:
+                entry['monthly_imported'] = True
+            results.append(entry)
+    return results
+
+
 @office_endpoint('app.integrations.platnik.holiday_tracking.read_tracking_year')
 def read_tracking_year(actor_id, year, month=None):
     validate_year(year)

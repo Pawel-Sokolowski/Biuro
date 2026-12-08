@@ -64,7 +64,13 @@ nie działa, sprawdź `Test-NetConnection PLATNIK-SRV -Port 1433` na komputerze 
 
 ## Widok
 
-**Kadry → Sprawdzanie → Wakacje składkowe — Płatnik (rocznie)** ma własny wybór roku.
+**Kadry → Sprawdzanie → Wakacje składkowe (rocznie)** ma własny wybór roku
+i miesiąca oceny. **Pobierz z Płatnika** odczytuje dla zaznaczonych firm RWS
+za rok ulgi oraz DRA i RCA za dostępne miesiące roku i miesiąc odniesienia,
+również gdy miesiąc odniesienia przypada w poprzednim roku. Dla spółek cywilnych
+zakres RWS obejmuje również indywidualne NIP-y wspólników. Wynik pokazuje błędy
+RWS, deklaracji i rejestru osobno. Warunki wakacji pokazują odczytane tytuły
+ubezpieczenia z miesiąca odniesienia.
 Miesiąc jest kolumną sprawy, nie filtrem widoku. W tym raporcie miesięczny
 selektor i filtry dokumentów są ukryte. Tabela pokazuje firmę oraz zamówione kolumny:
 imiona i nazwiska, kod ubezpieczenia, wysłane powiadomienie, składki opłacane,

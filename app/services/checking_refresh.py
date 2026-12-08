@@ -115,7 +115,7 @@ def _request(
         'platnik',
         'platnik_annual',
         'declaration_year',
-    ):
+    ) and not (kind == 'platnik' and isinstance(period, str)):
         minimum_year = (
             2024
             if kind == 'platnik'
@@ -130,6 +130,9 @@ def _request(
                 'Wybierz rok zestawienia Płatnika.'
             )
 
+    elif kind == 'platnik':
+        from app.companies.holiday_eligibility import context
+        context(period)
     else:
         month_bounds(period)
 
@@ -505,6 +508,9 @@ def _execute(
         return results
 
     if value['kind'] == 'platnik':
+        if isinstance(value['period'], str):
+            from app.integrations.platnik.holiday_tracking import refresh_evidence
+            return refresh_evidence(value['company_ids'], value['period'])
         from app.integrations.platnik.holidays import (
             import_year,
         )

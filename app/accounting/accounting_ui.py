@@ -266,7 +266,7 @@ class AccountingPage(QWidget):
                 self._add_report(department, 'e-ZLA', 'ezla', self.ezla_panel)
                 from app.accounting.holiday_ui import ContributionHolidays
                 self.holiday_panel = ContributionHolidays(actor_id,self)
-                self._add_report(department,'Wakacje składkowe — Płatnik (rocznie)','holidays',self.holiday_panel)
+                self._add_report(department,'Wakacje składkowe (rocznie)','holidays',self.holiday_panel)
                 from app.accounting.annual_zus_ui import AnnualZusPanel
                 self.annual_zus_panel = AnnualZusPanel(actor_id, self)
                 self._add_report(department, 'ZUS IWA — Płatnik (rocznie)', 'annual:IWA', self.annual_zus_panel)
@@ -277,7 +277,7 @@ class AccountingPage(QWidget):
         layout.addWidget(self.tabs)
         from app.accounting.refresh_ui import CheckingRefreshControls
         self.refresh_controls = CheckingRefreshControls(actor_id,self.refresh_companies,self.selected_company_ids,
-            lambda kind:self.holiday_panel.year.value() if kind=='platnik' else
+            lambda kind:self.holiday_refresh_period() if kind=='platnik' else
             self.annual_zus_panel.year.value() if kind=='platnik_annual' else self.month.monthText(),self.refresh_async,self)
         layout.addWidget(self.refresh_controls)
         self.source_note = QLabel()
@@ -422,6 +422,13 @@ class AccountingPage(QWidget):
             self.refresh_controls.buttons['platnik'].setVisible(self.yearly_selected())
             self.refresh_controls.buttons['platnik_annual'].setVisible(self.annual_zus_selected())
             self.refresh_controls.buttons['platnik_declarations'].setVisible(payroll and not annual)
+
+    def holiday_refresh_period(self):
+        from app.remote.state import client
+        connection = client()
+        if connection is None or 'holiday_source_refresh' in connection.server_features:
+            return self.holiday_panel.assessment_month()
+        return self.holiday_panel.year.value()
 
     def refresh_companies(self):
         if self.yearly_selected():

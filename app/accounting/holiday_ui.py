@@ -116,11 +116,14 @@ class ContributionHolidays(QWidget):
         self.eligibility_month.blockSignals(False)
         self.refresh()
 
+    def assessment_month(self):
+        return f'{self.year.value()}-{self.eligibility_month.currentIndex() + 1:02d}'
+
     def refresh(self,*_):
         if self.saving:
             return
         year = self.year.value()
-        month = f'{year}-{self.eligibility_month.currentIndex() + 1:02d}' if self.has_eligibility else None
+        month = self.assessment_month() if self.has_eligibility else None
         if self.loaded_year != year or self.loaded_month != month:
             self.payload = {}
             self.table.setRowCount(0)

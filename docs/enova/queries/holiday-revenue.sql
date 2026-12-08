@@ -1,4 +1,5 @@
--- Accepted and pending personal annual PIT forms used for the ZUS holiday revenue check.
+-- Read saved annual PIT from Enova even when submission was handled outside Enova.
+-- The accepted flag reports Enova evidence only; it does not gate access to the amounts.
 -- Return the stored XML to the server-side reader only. No raw XML is saved.
 WITH Period AS (SELECT CAST(? AS date) AS DateFrom, CAST(? AS date) AS DateTo),
 TaxReturns AS (
@@ -35,7 +36,5 @@ CROSS APPLY (SELECT CASE WHEN
     THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END AS accepted) filing
 WHERE COALESCE(e.StatusEDeklaracji, 0) NOT IN (99, 100)
   AND (t.StatusETransmisji IS NULL OR t.StatusETransmisji < 400 OR t.StatusETransmisji > 499)
-  AND (filing.accepted = 1 OR t.StatusETransmisji IN (200, 301, 302, 303, 304)
-       OR e.StatusEDeklaracji IN (3, 4))
   AND DATALENGTH(d.Body) BETWEEN 1 AND 1000000
 ORDER BY r.OkresTo, r.ID;

@@ -82,6 +82,10 @@ class CheckingRefreshControls(QWidget):
             note.setWordWrap(True)
             layout.addWidget(note)
         layout.addWidget(QLabel('Zaznacz jedną lub kilka firm (Ctrl / Shift). Zaznaczenie z raportu jest przeniesione tutaj.'))
+        if kind=='platnik' and isinstance(self.period(kind), str):
+            note = QLabel('Pobierze RWS za rok ulgi oraz DRA i RCA za dostępne miesiące roku i miesiąc odniesienia.')
+            note.setWordWrap(True)
+            layout.addWidget(note)
         if kind=='ezla':
             note = QLabel('Usługa ZUS udostępnia wygenerowane raporty z ostatnich 30 dni. '
                           'Zwolnienia pojawią się w zestawieniu według dat zawartych w XML; nie jest to odtworzenie dowolnego miesiąca z ZUS.')

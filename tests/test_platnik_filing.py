@@ -290,6 +290,33 @@ class SingleReceiptTests(TestCase):
             self.assertFalse(gui_company_receipts._context_loaded(main, 'Test payer', Mock()))
         find_button.assert_not_called()
 
+    def test_old_period_correction_notice_uses_native_text(self):
+        notice = window('Informacja', classname='TfKomunikatBox')
+        rich_text = Mock()
+        rich_text.window_text.return_value = (
+            'Nie można korygować dokumentów rozliczeniowych za okresy do grudnia 2021 r.'
+        )
+        notice.descendants.return_value = [rich_text]
+        ok = Mock()
+        with patch.object(gui_company_receipts, 'read_control') as ocr, \
+             patch.object(gui_company_receipts, 'dialog_button', return_value=ok), \
+             patch.object(gui_company_receipts, 'press_button') as press:
+            self.assertTrue(gui_company_receipts.acknowledge_correction_deadline_notice(notice, Mock()))
+        ocr.assert_not_called()
+        press.assert_called_once_with(notice, ok)
+
+    def test_company_context_resumes_if_operator_closes_notice_between_reads(self):
+        main = window('Płatnik - Test payer', classname=filing.MAIN_WINDOW_CLASS)
+        notice = window('Informacja', classname='TfKomunikatBox', handle=51)
+        checked = set()
+        engine = Mock()
+        with patch.object(gui_company_receipts, '_window', side_effect=[notice, None, None]), \
+             patch.object(gui_company_receipts, 'acknowledge_correction_deadline_notice',
+                          side_effect=RuntimeError('window closed')) as acknowledge:
+            self.assertFalse(gui_company_receipts._context_loaded(main, 'Test payer', engine, checked_notices=checked))
+            self.assertTrue(gui_company_receipts._context_loaded(main, 'Test payer', engine, checked_notices=checked))
+        acknowledge.assert_called_once_with(notice, engine)
+
     def test_receipt_wait_accepts_final_step_only_on_expected_window(self):
         wrapper = window('Kreator potwierdzania zestawów — krok 5/5', handle=51)
         app = Mock()

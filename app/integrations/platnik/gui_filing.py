@@ -383,7 +383,8 @@ def start(mode):
         ready = window.is_enabled() and dialog_button(window, *NEXT)
     if not ready:
         raise ValueError('Sprawdź komunikaty Płatnika. Wróć do Biuro, gdy „Dalej” w kreatorze będzie aktywny.')
-    return FilingSession(executable, window.process_id(), window.handle, wizard, step), None
+    driver_pin = CertificateDriverPin(config.get('certificate_driver_pin'), window.process_id())
+    return FilingSession(executable, window.process_id(), window.handle, wizard, step, driver_pin=driver_pin), None
 
 
 def press_button(window, button):
@@ -395,7 +396,8 @@ def press_button(window, button):
             or not win32gui.IsWindowVisible(handle) or not win32gui.IsWindowEnabled(handle)):
         raise ReadError('ScreenUnavailable')
     classname = win32gui.GetClassName(handle)
-    if classname not in ('Button', 'TButton', 'TCorelButton'):
+    if (classname not in ('Button', 'TButton', 'TCorelButton')
+            and not classname.casefold().startswith('windowsforms10.button.')):
         raise ReadError('ProfileMismatch')
     click_accessible(window, button, child=handle)
 
@@ -432,6 +434,68 @@ def submit_pin(window, pin):
     press_button(window, button)
 
 
+class CertificateDriverPin:
+    """One PIN entry into a configured external dialog per signing operation."""
+
+    def __init__(self, profile, platnik_pid):
+        self.profile = profile
+        self.platnik_pid = platnik_pid
+        self.existing = {window.handle for window in self._matches(desktop_windows())} if profile else set()
+        self.attempt = None
+
+    def _matches(self, windows):
+        return [
+            window for window in windows
+            if window.process_id() != self.platnik_pid
+            and window.element_info.class_name == self.profile['class_name']
+            and window.window_text() == self.profile['title']
+            and process_image(window.process_id()) == self.profile['executable']
+        ]
+
+    def advance(self, windows):
+        if not self.profile:
+            return None
+        matches = self._matches(windows)
+        if not matches:
+            return None
+        if len(matches) != 1 or matches[0].handle in self.existing:
+            return 'Sprawdź otwarte okna PIN sterownika certyfikatu i wznów pracę.'
+        prompt, = matches
+        if self.attempt:
+            handle, submitted_at = self.attempt
+            if prompt.handle == handle and monotonic() - submitted_at < 3:
+                return ''
+            return 'Sterownik certyfikatu nadal oczekuje na PIN. Sprawdź komunikat i wpisz PIN ręcznie.'
+        if not prompt.is_enabled():
+            return ''
+        controls = prompt.descendants()
+        fields = [
+            field for field in controls
+            if (field.element_info.class_name.casefold() in ('edit', 'tedit', 'tmaskedit')
+                or field.element_info.class_name.casefold().startswith('windowsforms10.edit.'))
+            and field.is_visible() and field.is_enabled() and field.style() & 0x20
+        ]
+        buttons = [
+            control for control in controls
+            if (control.element_info.class_name in ('Button', 'TButton', 'TCorelButton')
+                or control.element_info.class_name.casefold().startswith('windowsforms10.button.'))
+            and control.is_visible() and control.is_enabled()
+            and menu_label(control.window_text()) == menu_label(self.profile['button'])
+        ]
+        if len(fields) != 1 or len(buttons) != 1:
+            return 'Nie rozpoznano pola PIN lub przycisku w oknie sterownika certyfikatu.'
+        if (not interactive_desktop()
+                or process_image(prompt.process_id()) != self.profile['executable']):
+            raise ReadError('ScreenUnavailable')
+        pin = read_pin()
+        if pin is None:
+            return 'Wpisz PIN w oknie sterownika certyfikatu albo zapisz go w Biuro.'
+        self.attempt = (prompt.handle, monotonic())
+        write_pin_field(fields[0], pin)
+        press_button(prompt, buttons[0])
+        return ''
+
+
 @dataclass
 class FilingSession:
     executable: Path
@@ -441,6 +505,7 @@ class FilingSession:
     step: int
     invoked: set = field(default_factory=set)
     pin_steps: set = field(default_factory=set)
+    driver_pin: CertificateDriverPin | None = None
 
     def _action(self, window, key, *captions):
         if key not in self.invoked and (button := dialog_button(window, *captions)):
@@ -496,7 +561,8 @@ class FilingSession:
         while monotonic() < deadline:
             if process_image(self.pid) != self.executable:
                 raise ReadError('AppUnavailable')
-            windows = [window for window in desktop_windows() if window.process_id() == self.pid]
+            visible = desktop_windows()
+            windows = [window for window in visible if window.process_id() == self.pid]
             dialog = next((window for window in windows if window.handle == self.handle), None)
             if dialog is None:
                 return {'closed': True, 'finished': (self.wizard.last, 'Zakończ') in self.invoked}
@@ -504,6 +570,13 @@ class FilingSession:
             if not identified or identified[0] != self.wizard or identified[1] < self.step:
                 raise ReadError('ProfileMismatch')
             self.step = identified[1]
+            if self.driver_pin is not None and self.step in self.wizard.pin_steps:
+                driver_message = self.driver_pin.advance(visible)
+                if driver_message:
+                    return {'closed': False, 'message': driver_message}
+                if driver_message == '':
+                    sleep(0.4)
+                    continue
             if not dialog.is_enabled():
                 if message := self._modal(windows):
                     return {'closed': False, 'message': message}

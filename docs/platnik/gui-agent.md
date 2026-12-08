@@ -176,6 +176,31 @@ $agentPython = "$env:LOCALAPPDATA\Biuro\PlatnikAgent\venv\Scripts\python.exe"
 & $agentPython -m app.integrations.platnik.gui_agent describe --config C:\Biuro\platnik-agent.json
 ```
 
+### Osobne okno PIN sterownika certyfikatu
+
+Jeśli sterownik karty wyświetla własne okno PIN podczas podpisywania, uzupełnij
+pola **Sterownik PIN** w profilu agenta lub dodaj poniższe pole na najwyższym
+poziomie pliku `%LOCALAPPDATA%\Biuro\platnik-agent.json`.
+Podstaw pełną ścieżkę działającego EXE sterownika, dokładny tytuł, klasę okna
+oraz etykietę jego przycisku zatwierdzającego.
+
+```json
+{
+  "certificate_driver_pin": {
+    "executable": "C:\\Ścieżka\\SterownikCertyfikatu.exe",
+    "title": "Dokładny tytuł okna PIN",
+    "class_name": "#32770",
+    "button": "OK"
+  }
+}
+```
+
+Biuro używa PIN-u zapisanego w Menedżerze poświadczeń Windows podczas wysyłki
+zestawów lub podpisywania żądania aktualizacji. Okno musi mieć jedno dostępne,
+maskowane pole PIN i jedno pasujące zatwierdzenie. Przy ponownej prośbie
+o PIN lub nierozpoznanym układzie dokończ operację ręcznie. PIN nie należy
+do pliku JSON. Rejestr diagnostyczny kreatora obejmuje okna procesu Płatnika.
+
 UIA używa `GridPattern` i `TablePattern`; opcjonalne `tabs` to kolejność
 zakładek UIA wybieranych po AutomationId. Backend `win32` obsługuje klasyczną
 tabelę `SysListView32` z nagłówkami. Wersje Płatnika mogą inaczej eksponować

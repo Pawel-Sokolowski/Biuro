@@ -184,6 +184,48 @@ class FilingTests(TestCase):
         read.assert_called_once_with()
         enter.assert_called_once_with(pin_dialog, 'test-only')
 
+    def test_external_pin_uses_only_the_configured_driver_and_submits_once(self):
+        plan = filing.WIZARDS[GROUP_SEND.casefold()]
+        signing = window(f'{GROUP_SEND} - krok 7 / 10', enabled=False)
+        internal = window(classname='TFrmDlgNPin', handle=3)
+        foreign = window('PIN certyfikatu', classname='#32770', handle=2)
+        foreign.process_id.return_value = PID + 1
+        driver_exe = Path('driver.exe')
+        profile = {'executable': driver_exe, 'title': 'PIN certyfikatu', 'class_name': '#32770', 'button': 'OK'}
+        field = window(classname='Edit', handle=4)
+        field.style.return_value = 0x20
+        button = window('OK', classname='Button', handle=5)
+        foreign.descendants.return_value = [field, button]
+        with patch.object(filing, 'desktop_windows', side_effect=[
+            [signing], [signing, internal], [signing, foreign], [signing, foreign], [],
+        ]), patch.object(filing, 'process_image', side_effect=lambda pid: EXE if pid == PID else driver_exe), \
+             patch.object(filing, 'interactive_desktop', return_value=True), patch.object(filing, 'sleep'), \
+             patch.object(filing, 'read_pin', return_value='test-only') as read, \
+             patch.object(filing, 'submit_pin') as submit, patch.object(filing, 'write_pin_field') as write, \
+             patch.object(filing, 'press_button') as press:
+            tracker = filing.CertificateDriverPin(profile, PID)
+            session = filing.FilingSession(EXE, PID, 1, plan, 7, driver_pin=tracker)
+            self.assertTrue(session.advance()['closed'])
+            self.assertEqual(read.call_count, 2)
+            submit.assert_called_once_with(internal, 'test-only')
+            write.assert_called_once_with(field, 'test-only')
+            press.assert_called_once_with(foreign, button)
+
+    def test_external_pin_ignores_lookalikes_and_leaves_existing_prompts_for_operator(self):
+        driver_exe = Path('driver.exe')
+        profile = {'executable': driver_exe, 'title': 'PIN certyfikatu', 'class_name': '#32770', 'button': 'OK'}
+        existing = window('PIN certyfikatu', classname='#32770', handle=2)
+        existing.process_id.return_value = PID + 1
+        unrelated = window('PIN certyfikatu', classname='#32770', handle=3)
+        unrelated.process_id.return_value = PID + 2
+        with patch.object(filing, 'desktop_windows', return_value=[existing]), \
+             patch.object(filing, 'process_image', side_effect=lambda pid: driver_exe if pid == PID + 1 else EXE), \
+             patch.object(filing, 'read_pin') as read:
+            tracker = filing.CertificateDriverPin(profile, PID)
+            self.assertIsNone(tracker.advance([unrelated]))
+            self.assertIn('Sprawdź otwarte okna', tracker.advance([existing]))
+            read.assert_not_called()
+
     def test_cannot_start_at_the_final_send_step(self):
         wizard = window(f'{GROUP_SEND} - krok 8 / 10')
         with patch('app.integrations.platnik.gui_agent.default_profile', return_value=Mock(is_file=lambda: False)), \

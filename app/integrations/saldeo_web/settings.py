@@ -1,4 +1,5 @@
 from app.remote.boundary import endpoint as office_endpoint
+from app.remote.secrets import PRESENT
 import json
 from urllib.parse import urlsplit
 from app.db.dao_app_settings import get_setting, set_setting
@@ -29,7 +30,7 @@ def load():
     saved = json.loads(get_setting(KEY) or '{}')
     value = {**DEFAULTS, **saved}
     for key in ('username_selector','password_selector'):
-        if not value[key]:
+        if not value[key] or value[key] == PRESENT:
             value[key] = DEFAULTS[key]
     if value['login_url'].rstrip('/') == SALDEO_ORIGIN:
         value['login_url'] = DEFAULTS['login_url']

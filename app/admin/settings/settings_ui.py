@@ -69,6 +69,7 @@ class GlobalSettingsPage(QWidget):
         main_layout.addWidget(self.database_info)
 
         perms = self.logic.get_user_permissions(self.pracownik_id)
+        admin = is_administrator(self.pracownik_id)
 
         body = QHBoxLayout()
         main_layout.addLayout(body)
@@ -111,21 +112,21 @@ class GlobalSettingsPage(QWidget):
                 ("KSeF – dostęp i certyfikat", KsefSettings, bool(perms.get("can_view_invoices"))),
             ]),
             ("System", [
-                ("Worker w tle", _scrollable(lambda: WorkerSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("Klucz szyfrowania", _scrollable(lambda: EncryptionSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
+                ("Worker w tle", _scrollable(lambda: WorkerSettings(self.pracownik_id)), admin),
+                ("Klucz szyfrowania", _scrollable(lambda: EncryptionSettings(self.pracownik_id)), admin),
                 ("Import danych", ImportAllSettings, True),
-                ("Enova — połączenie", _scrollable(lambda: EnovaConnectionSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("Saldeo — monitoring i historia", _scrollable(lambda: SaldeoWebSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("Płatnik — połączenie", _scrollable(lambda: PlatnikSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("ZUS — e-ZLA", _scrollable(lambda: EzlaSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("Enova — liczba dokumentów", _scrollable(lambda: EnovaCountSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
+                ("Enova — połączenie", _scrollable(lambda: EnovaConnectionSettings(self.pracownik_id)), admin),
+                ("Saldeo — monitoring i historia", _scrollable(lambda: SaldeoWebSettings(self.pracownik_id)), admin),
+                ("Płatnik — połączenie", _scrollable(lambda: PlatnikSettings(self.pracownik_id)), admin),
+                ("ZUS — e-ZLA", _scrollable(lambda: EzlaSettings(self.pracownik_id)), admin),
+                ("Enova — liczba dokumentów", _scrollable(lambda: EnovaCountSettings(self.pracownik_id)), admin),
                 ("Baza danych i kopie", DatabaseSettings, True),
                 ("Logi i audyt", lambda: self._group(
                     ("Logi", LogsSettings), ("Audyt i importy", AuditSettings),
                 ), True),
             ]),
         ]
-        if not (is_administrator(self.pracownik_id) or perms.get("can_access_admin_settings")):
+        if not (admin or perms.get("can_access_admin_settings")):
             sections = []
         for section, pages in sections:
             visible = [page for page in pages if page[2]]

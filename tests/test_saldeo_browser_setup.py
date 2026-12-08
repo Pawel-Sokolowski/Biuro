@@ -144,6 +144,60 @@ class SavedLoginTests(TestCase):
                    return_value='{"submit_selector":"#custom"}'):
             self.assertEqual(load()['submit_selector'], '#custom')
 
+    def test_stale_public_password_selector_loads_as_default(self):
+        import json
+        from app.integrations.saldeo_web.settings import load
+        from app.remote.secrets import PRESENT
+        with patch('app.integrations.saldeo_web.settings.get_setting',
+                   return_value=json.dumps({'password_selector': PRESENT})):
+            self.assertEqual(load()['password_selector'], DEFAULTS['password_selector'])
+
+    def test_remote_config_keeps_selector_and_server_password_on_save(self):
+        import json
+        from app.integrations.saldeo_web.settings import save
+        from app.remote.configuration import prepare
+        from app.remote.secrets import PRESENT, public
+
+        old = {**DEFAULTS, 'username': 'synthetic-user',
+               'password_enc': 'synthetic-server-ciphertext'}
+        incoming = {**old, 'password_selector': PRESENT, 'password_enc': PRESENT}
+        arguments = {'config': incoming}
+        with patch('app.integrations.saldeo_web.settings.load', return_value=old):
+            prepare('app.integrations.saldeo_web.settings.save', arguments, None, 'test-owner')
+
+        self.assertEqual(arguments['config']['password_selector'], DEFAULTS['password_selector'])
+        with patch('app.security.authorization.is_administrator', return_value=True), \
+             patch('app.integrations.saldeo_web.settings.load', return_value=old), \
+             patch('app.integrations.saldeo_web.settings.set_setting') as set_setting:
+            save(arguments['config'], actor_id=1)
+
+        saved = json.loads(set_setting.call_args.args[1])
+        self.assertEqual(saved['password_selector'], DEFAULTS['password_selector'])
+        self.assertEqual(saved['password_enc'], old['password_enc'])
+        exposed = public(saved)
+        self.assertEqual(exposed['password_enc'], PRESENT)
+        self.assertEqual(exposed['password_selector'], DEFAULTS['password_selector'])
+        self.assertNotIn(old['password_enc'], repr(exposed))
+
+        from types import SimpleNamespace
+        from app.integrations.saldeo_web.browser import attempt_saved_login
+        page, controls = self.page(saved)
+        decrypt = Mock(return_value='synthetic-server-password')
+        with patch.dict('sys.modules', {'app.utils.crypto': SimpleNamespace(decrypt_password=decrypt)}):
+            self.assertTrue(attempt_saved_login(page, saved))
+        decrypt.assert_called_once_with(old['password_enc'])
+        controls[DEFAULTS['password_selector']].fill.assert_called_once_with('synthetic-server-password')
+
+    def test_public_settings_keep_password_selector_but_mask_password_ciphertext(self):
+        from app.remote.secrets import PRESENT, public
+        config = {**DEFAULTS, 'password_enc': 'synthetic-server-ciphertext'}
+
+        exposed = public(config)
+
+        self.assertEqual(exposed['password_selector'], DEFAULTS['password_selector'])
+        self.assertEqual(exposed['password_enc'], PRESENT)
+        self.assertNotIn('synthetic-server-ciphertext', repr(exposed))
+
     def test_legacy_bell_preset_moves_to_the_full_operations_table(self):
         from app.integrations.saldeo_web.settings import LEGACY_ITEM_SELECTOR, OPERATIONS_NEXT, OPERATIONS_ROWS, SESSION_SELECTOR, load
         import json
@@ -198,17 +252,21 @@ class SavedLoginTests(TestCase):
         submit.assert_not_called()
 
     def test_saved_credentials_are_submitted_only_to_the_configured_origin(self):
+        from types import SimpleNamespace
         from app.integrations.saldeo_web.browser import attempt_saved_login
         config = self.config()
         page,controls = self.page(config)
-        with patch('app.utils.crypto.decrypt_password',return_value='synthetic-password') as decrypt:
+        decrypt = Mock(return_value='synthetic-password')
+        with patch.dict('sys.modules', {'app.utils.crypto': SimpleNamespace(decrypt_password=decrypt)}):
             self.assertTrue(attempt_saved_login(page,config))
         controls[config['username_selector']].fill.assert_called_once_with('synthetic-user')
         controls[config['password_selector']].fill.assert_called_once_with('synthetic-password')
         controls[config['submit_selector']].click.assert_called_once()
         self.assertEqual(decrypt.call_count,1)
         page.url = 'https://different.example.com/'
-        with patch('app.utils.crypto.decrypt_password') as decrypt:
+        decrypt.reset_mock()
+        decrypt.return_value = None
+        with patch.dict('sys.modules', {'app.utils.crypto': SimpleNamespace(decrypt_password=decrypt)}):
             self.assertFalse(attempt_saved_login(page,config))
         decrypt.assert_not_called()
 

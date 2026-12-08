@@ -76,16 +76,19 @@ def prepare(operation, arguments, files, owner):
         if old and any(str(arguments[key])!=str(old[column]) for key,column in mapping.items()):
             raise ValueError('Przy zmianie serwera lub loginu wpisz ponownie hasło konta systemowego.')
     if operation=='app.integrations.saldeo_web.settings.save':
-        from app.integrations.saldeo_web.settings import load
+        from app.integrations.saldeo_web.settings import DEFAULTS, load
         old = load()
-        config = arguments.get('config') or {}
+        config = dict(arguments.get('config') or {})
         if config.get('executable_path','')!=old.get('executable_path',''):
             raise ValueError('Ścieżkę przeglądarki zmień lokalnie na serwerze.')
+        if config.get('password_selector') == PRESENT:
+            config['password_selector'] = old.get('password_selector') or DEFAULTS['password_selector']
         from urllib.parse import urlsplit
         import os
         allowed = {'saldeo.brainshare.pl'} | {host.strip().lower() for host in os.getenv('BIO_SALDEO_ALLOWED_HOSTS','').split(',') if host.strip()}
         if any(urlsplit(str(config.get(key,''))).hostname not in allowed for key in ('login_url','history_url')):
             raise ValueError('Adres Saldeo nie należy do zaufanych serwerów skonfigurowanych lokalnie.')
+        arguments['config'] = config
     if operation.startswith('app.kalendarz.caldav_sync.'):
         from app.kalendarz.caldav_sync import get_config
         old = get_config()

@@ -12,6 +12,8 @@ def secret_name(key):
     value = str(key).strip().casefold().replace('-', '_')
     if not value:
         return False
+    if value.endswith('_selector'):
+        return False
     if value in SECRET_KEYS:
         return True
     if value.endswith('_enc') or value.endswith('_encrypted'):

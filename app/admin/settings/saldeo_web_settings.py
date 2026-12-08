@@ -20,10 +20,13 @@ STAGES = {'starting':'Przygotowanie', 'opening_history':'Otwieranie historii Sal
           'rows_not_found':'Nie znaleziono wpisów zgodnych z selektorem',
           'paginator_not_found':'Nie znaleziono kontrolki stronicowania',
           'history_complete':'Historia odczytana', 'interrupted':'Przerwano',
-          'page_limit':'Osiągnięto limit stron'}
+          'page_limit':'Osiągnięto limit stron', 'pagination_loop':'Wykryto zapętlone stronicowanie',
+          'history_restore_failed':'Nie udało się wrócić do historii'}
 REASONS = {'rows_not_found':'Historia pokazała stronę/paginator, ale nie wpisy. Sprawdź selektor wpisu lub pustej historii.',
            'paginator_not_found':'Nie znaleziono skonfigurowanej kontrolki stronicowania; odczyt może być niepełny.',
            'paginator_not_configured':'Nie skonfigurowano stronicowania; odczyt nie jest pełny.',
+           'pagination_loop':'Strona historii została wykryta ponownie; przerwano, aby uniknąć zapętlenia.',
+           'history_restore_failed':'Nie udało się wrócić do właściwej strony historii po sprawdzeniu kompletu.',
            'page_limit':'Zwiększ maksymalną liczbę stron.',
            'item_limit':'Osiągnięto limit 5000 wyników; odczyt nie jest pełny.'}
 
@@ -35,6 +38,10 @@ def status_summary(status, fallback):
         state += ' — ' + stage
     details = []
     for key, label in (('pages','strony'), ('rows_seen','wpisy'), ('scanned','odczytane'),
+                       ('operations','komplety w historii'), ('verified','potwierdzone kompletne'),
+                       ('inferred','wnioskowane lokalnie'),
+                       ('incomplete','niekompletne'),
+                       ('unverified','niepotwierdzone'),
                        ('recognized','komplety'), ('new','nowe'), ('applied','zastosowane')):
         value = status.get(key)
         if type(value) is int:
@@ -48,6 +55,18 @@ def status_summary(status, fallback):
     return summary + (('\n' + '; '.join(details)) if details else '')
 
 
+def event_result_label(row):
+    if row['state'] == 'applied':
+        basis = row.get('completion_basis')
+        if basis == 'verified':
+            return 'Zapisano — potwierdzono w Saldeo'
+        if basis == 'inferred_previous_month':
+            return 'Zapisano lokalnie — wnioskowanie; Saldeo bez zmian'
+        if basis == 'legacy':
+            return 'Zapisano historycznie — bez bieżącej weryfikacji'
+    return LABELS.get(row['state'], row['state'])
+
+
 class SaldeoHistory(QWidget):
     def __init__(self, actor_id, parent=None):
         super().__init__(parent)
@@ -58,8 +77,10 @@ class SaldeoHistory(QWidget):
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(['Odebrano w Biuro', 'Data źródłowa', 'Firma Saldeo', 'Miesiąc', 'Wynik', 'Treść'])
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels([
+            'Odebrano w Biuro', 'Data źródłowa', 'Firma Saldeo', 'Miesiąc Biuro',
+            'Miesiąc zaznaczony w Saldeo', 'Wynik', 'Treść'])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         layout.addWidget(self.table)
@@ -93,11 +114,12 @@ class SaldeoHistory(QWidget):
                             f'\nHistoria Saldeo — ostatnie {len(rows)} zdarzeń. Dopasowanie używa nazwy skróconej firmy Saldeo, takiej samej jak automatyzacja e-maili; wpisy „Do przypisania” są ponawiane po poprawieniu mapowania.')
         self.table.setRowCount(len(rows))
         for r, row in enumerate(rows):
-            values = [row['detected_at'], row['source_time'], row['company_name'], row['miesiac'], LABELS.get(row['state'], row['state']), row['body']]
+            values = [row['detected_at'], row['source_time'], row['company_name'], row['miesiac'],
+                      row.get('source_period'), event_result_label(row), row['body']]
             for c, value in enumerate(values):
                 self.table.setItem(r, c, QTableWidgetItem(str(value or '—')))
         self.table.resizeColumnsToContents()
-        self.table.setColumnWidth(5, 450)
+        self.table.setColumnWidth(6, 450)
 
 
 class SaldeoWebSettings(QWidget):
@@ -110,6 +132,9 @@ class SaldeoWebSettings(QWidget):
         self.runner = TaskRunner(self)
         layout = QVBoxLayout(self)
         note = QLabel('Monitoring odczytuje historię wewnątrz Saldeo, również przeczytane wpisy. '
+                      'Dla operacji „Komplet dokumentów” sprawdza aktualny stan listy dokumentów dla tej firmy i miesiąca; '
+                      'brak jednoznacznego potwierdzenia nie zapisuje kompletu. W przypadku obecnego miesiąca sprawdzany '
+                      'jest także poprzedni; ewentualne wnioskowanie zapisuje się wyłącznie w Biuro i nie zmienia Saldeo. '
                       'Edge lub Chrome musi być zainstalowany na serwerze. Sesja przeglądarki jest lokalna '
                       'dla konta Windows workera. Po potwierdzeniu zalogowania okno przeglądarki zamknie się automatycznie. '
                       'Selektory CSS muszą odpowiadać rzeczywistemu widokowi historii Saldeo; nie są zgadywane. '

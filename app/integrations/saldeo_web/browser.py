@@ -2,24 +2,35 @@
 
 Selectors are configured against the actual Saldeo UI. No guessed endpoint or selectors.
 """
+import hashlib
+import re
 import time
+import unicodedata
 from contextlib import contextmanager
-from urllib.parse import urlsplit
+from datetime import date, datetime, timedelta
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from zoneinfo import ZoneInfo
 from app.db.dao_conn import get_coordination_conn
 from app.config import get_data_dir
 from .executable import resolve as resolve_browser
 
 
-OPERATIONS_EXTRACT = """nodes => nodes.slice(0, 1000).flatMap(row => {
+DOCUMENT_LIST_PATH = '/biuro/dokumenty/lista-dokumentow.hta'
+MONTH_LABELS = ('', 'styczeń', 'luty', 'marzec', 'kwiecień', 'maj', 'czerwiec',
+                'lipiec', 'sierpień', 'wrzesień', 'październik', 'listopad', 'grudzień')
+OPERATIONS_EXTRACT = """nodes => nodes.slice(0, 1000).flatMap((row, index) => {
     const read = selector => (row.querySelector(selector)?.innerText || '').trim();
     const cell = n => read(':scope > bs-mat-cell.col-order-' + n);
     const type = cell(1);
-    const status = read(':scope > bs-mat-cell.col-order-3 .background-operation-list-table__status span');
-    if (type.toLowerCase() !== 'komplet dokumentów' || status.toLowerCase() !== 'zakończone') return [];
+    if (type.toLowerCase() !== 'komplet dokumentów') return [];
     const company = cell(2).replace(/\\s+/g, ' ');
     const period = cell(6);
+    const time = cell(5);
+    const actionCell = row.querySelector(':scope > bs-mat-cell.col-order-7');
+    const actions = actionCell ? [...actionCell.querySelectorAll('button')]
+        .filter(button => button.innerText.trim() === 'Przejdź') : [];
     const title = company + ' - Komplet dokumentów';
-    return company && period ? [{text: title + '\\n' + period, time: cell(5), title, period}] : [];
+    return [{row_index: index, company, period, time, title, action_count: actions.length}];
 })"""
 
 
@@ -32,7 +43,6 @@ def browser_lock():
 
 def profile_path():
     from app.config import get_dsn
-    import hashlib
     # Isolate offices that share one Windows account.
     path = get_data_dir() / 'saldeo-browser' / hashlib.sha256(get_dsn().encode()).hexdigest()[:24]
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -90,14 +100,23 @@ def read_history(config, stop=None, progress=None):
     validate(config)
     items = []
     pages = rows_seen = 0
+    operations = verified = inferred = incomplete = unverified = 0
+    seen_pages = set()
+    seen_operations = set()
+    seen_completions = set()
 
     def result(state, *, reason=None):
         return {'state': state, 'items': items[:5000], 'pages': pages,
-                'rows_seen': rows_seen, 'reason': reason}
+                'rows_seen': rows_seen, 'operations': operations, 'verified': verified,
+                'inferred': inferred, 'incomplete': incomplete, 'unverified': unverified,
+                'reason': reason}
 
     def report(stage):
         if progress:
-            progress(stage, {'pages': pages, 'rows_seen': rows_seen, 'items': len(items)})
+            progress(stage, {'pages': pages, 'rows_seen': rows_seen, 'items': len(items),
+                             'operations': operations, 'verified': verified,
+                             'inferred': inferred, 'incomplete': incomplete,
+                             'unverified': unverified})
 
     with sync_playwright() as pw:
         context = pw.chromium.launch_persistent_context(profile_path(), executable_path=resolve_browser(config), headless=True,
@@ -116,6 +135,11 @@ def read_history(config, stop=None, progress=None):
                 if stop and stop.is_set():
                     report('interrupted')
                     return result('interrupted', reason='stopped')
+                marker = _history_page_marker(page, config)
+                if marker in seen_pages:
+                    report('pagination_loop')
+                    return result('partial', reason='pagination_loop')
+                seen_pages.add(marker)
                 # Require a positive page marker, never treat a failed selector as an empty success.
                 page.locator(config['logged_in_selector']).first.wait_for(state='visible')
                 # The list renders in place: wait for rows, or for the paginator that an
@@ -136,13 +160,47 @@ def read_history(config, stop=None, progress=None):
                 rows_seen += row_count
                 if config['item_selector'] == OPERATIONS_ROWS:
                     batch = rows.evaluate_all(OPERATIONS_EXTRACT)
+                    operations += len(batch)
+                    for operation in batch:
+                        company = str(operation.get('company') or '').strip()
+                        period = str(operation.get('period') or '').strip()
+                        if not company or not period:
+                            unverified += 1
+                            continue
+                        key = (_normalized_context(company), _normalized_context(period))
+                        if key in seen_operations:
+                            continue
+                        seen_operations.add(key)
+                        if operation.get('action_count') != 1:
+                            unverified += 1
+                            continue
+                        completions, verification_reason, restored = _verify_operation(page, config, operation)
+                        if not restored:
+                            report('history_restore_failed')
+                            return result('partial', reason='history_restore_failed')
+                        if not completions:
+                            if verification_reason == 'completion_unchecked':
+                                incomplete += 1
+                            else:
+                                unverified += 1
+                        for completion in completions:
+                            key = (_normalized_context(completion['company']),
+                                   _normalized_context(completion['period']))
+                            if key in seen_completions:
+                                continue
+                            seen_completions.add(key)
+                            items.append(completion)
+                            if completion['completion_basis'] == 'inferred_previous_month':
+                                inferred += 1
+                            else:
+                                verified += 1
                 else:
                     batch = rows.evaluate_all('''nodes => nodes.slice(0,1000).map(e => ({
                     id: e.getAttribute('data-notification-id') || e.getAttribute('data-id') || '',
                     text: e.innerText, time: e.querySelector('time')?.getAttribute('datetime') || '',
                     title: e.querySelector('.content-col .font-14')?.innerText || '',
                     period: e.querySelector('.content-col .font-12-grey')?.innerText || ''}))''')
-                items.extend(batch)
+                    items.extend(batch)
                 report('history_page_read')
                 if len(items) >= 5000:
                     return result('partial', reason='item_limit')
@@ -168,6 +226,249 @@ def read_history(config, stop=None, progress=None):
             context.close()
 
 
+def _normalized_context(value):
+    return ' '.join(unicodedata.normalize('NFKC', str(value or '')).split()).casefold()
+
+
+def _history_page_marker(page, config):
+    paginators = page.locator('input[qa-id="paginatorPage"]')
+    count = paginators.count()
+    if count:
+        values = tuple(paginators.nth(index).input_value() for index in range(count))
+        return ('page', values) if len(set(values)) == 1 else ('page_ambiguous', values)
+    rows = page.locator(config['item_selector']).all_inner_texts()
+    signature = hashlib.sha256('\n'.join(rows).encode()).hexdigest()
+    return ('rows', urlsplit(page.url).path, signature)
+
+
+def _period_parts(period):
+    from app.utils.saldeo_status import MONTHS
+
+    match = re.fullmatch(r'([^\W\d_]+)\s+(\d{4})', str(period or '').strip(), re.UNICODE)
+    if not match:
+        return None
+    month = MONTHS.get(match.group(1).casefold())
+    year = int(match.group(2))
+    return (year, month) if month and 2000 <= year <= 2100 else None
+
+
+def _calendar_month_pair(today):
+    current = f'{MONTH_LABELS[today.month]} {today.year}'
+    previous_date = date(today.year, today.month, 1) - timedelta(days=1)
+    previous = f'{MONTH_LABELS[previous_date.month]} {previous_date.year}'
+    return current, previous
+
+
+def _completion_outputs(operation, current_state, previous_state, today):
+    current_period, previous_period = _calendar_month_pair(today)
+    if _normalized_context(operation['period']) != _normalized_context(current_period):
+        if current_state != 'complete':
+            return []
+        targets = [(operation['period'], 'verified', operation['period'])]
+    else:
+        targets = []
+        if previous_state == 'complete':
+            targets.append((previous_period, 'verified', previous_period))
+        if current_state == 'complete':
+            if previous_state == 'unchecked':
+                targets = [(previous_period, 'inferred_previous_month', current_period)]
+            elif previous_state == 'complete':
+                targets.append((current_period, 'verified', current_period))
+
+    return [{
+        'company': operation['company'],
+        'title': operation['company'] + ' - Komplet dokumentów',
+        'period': period,
+        'source_period': source_period,
+        'time': operation.get('time', ''),
+        'completion_basis': basis,
+        'text': (operation['company'] + ' - Komplet dokumentów\n' + period
+                 + ('\nLokalne wnioskowanie na podstawie zaznaczenia miesiąca '
+                    + current_period + '; Saldeo nie zostało zmienione.'
+                    if basis == 'inferred_previous_month' else '')),
+    } for period, basis, source_period in targets]
+
+
+def _inspect_document_list(page, config, operation):
+    from playwright.sync_api import TimeoutError
+
+    if not same_origin(page, config) or urlsplit(page.url).path != DOCUMENT_LIST_PATH:
+        return 'unverified', 'destination_mismatch'
+
+    company_field = page.locator('input[qa-id="clientId-input-selected"]')
+    period_button = page.locator('button[qa-id="open-period-drop-down"]')
+    document_rows = page.locator('bs-mat-table .mat-row').filter(visible=True)
+    try:
+        company_field.first.wait_for(state='visible')
+        period_button.first.wait_for(state='visible')
+        document_rows.first.wait_for(state='visible')
+    except TimeoutError:
+        return 'unverified', 'destination_timeout'
+    if company_field.count() != 1 or period_button.count() != 1 or document_rows.count() == 0:
+        return 'unverified', 'destination_context_ambiguous'
+    period = period_button.evaluate('''element => {
+        const clone = element.cloneNode(true);
+        clone.querySelectorAll('mat-icon').forEach(icon => icon.remove());
+        return clone.textContent.trim();
+    }''')
+    if (_normalized_context(company_field.input_value()) != _normalized_context(operation['company'])
+            or _normalized_context(period) != _normalized_context(operation['period'])):
+        return 'unverified', 'destination_context_mismatch'
+    period_parts = _period_parts(operation['period'])
+    query = parse_qsl(urlsplit(page.url).query)
+    if (not period_parts
+            or sum(key == 'clientId' for key, _value in query) != 1
+            or sum(key == 'year' for key, _value in query) != 1
+            or sum(key == 'month' for key, _value in query) != 1
+            or not dict(query).get('clientId')):
+        return 'unverified', 'destination_context_mismatch'
+    try:
+        query_period = (int(dict(query)['year']), int(dict(query)['month']))
+    except ValueError:
+        return 'unverified', 'destination_context_mismatch'
+    if query_period != period_parts:
+        return 'unverified', 'destination_context_mismatch'
+
+    markers = page.locator('[qa-id="document-completed-info-id"]')
+    if markers.count() != 1:
+        return ('unchecked', None) if markers.count() == 0 else ('unverified', 'completion_marker_ambiguous')
+    icons = markers.locator('mat-icon')
+    if icons.count() != 1:
+        return 'unverified', 'completion_marker_ambiguous'
+    icon = _normalized_context(icons.inner_text())
+    if icon == 'check_circle_outline':
+        return 'complete', None
+    if icon == 'radio_button_unchecked':
+        return 'unchecked', None
+    return 'unverified', 'completion_not_confirmed'
+
+
+def _period_url(page, period):
+    parts = _period_parts(period)
+    current_url = urlsplit(page.url)
+    query = parse_qsl(current_url.query, keep_blank_values=True)
+    if (current_url.path != DOCUMENT_LIST_PATH or not parts
+            or sum(key == 'clientId' for key, _value in query) != 1
+            or sum(key == 'year' for key, _value in query) != 1
+            or sum(key == 'month' for key, _value in query) != 1
+            or not dict(query).get('clientId')):
+        return None
+    new_query = [(key, value) for key, value in query if key not in ('year', 'month')]
+    new_query.extend((('year', str(parts[0])), ('month', str(parts[1]))))
+    return urlunsplit((current_url.scheme, current_url.netloc, current_url.path,
+                       urlencode(new_query), current_url.fragment))
+
+
+def _inspect_previous_period(page, config, operation, period):
+    from playwright.sync_api import TimeoutError
+
+    original_url = page.url
+    target_url = _period_url(page, period)
+    if not target_url:
+        return 'unverified', False
+    try:
+        page.goto(target_url, wait_until='domcontentloaded', timeout=45000)
+        state, _reason = _inspect_document_list(
+            page, config, {'company': operation['company'], 'period': period})
+    except TimeoutError:
+        state = 'unverified'
+    try:
+        page.goto(original_url, wait_until='domcontentloaded', timeout=45000)
+        restored, _reason = _inspect_document_list(page, config, operation)
+    except TimeoutError:
+        return state, False
+    return state, restored == 'complete' or restored == 'unchecked'
+
+
+def _restore_history_page(page, config, history_url, page_number):
+    from playwright.sync_api import TimeoutError
+
+    history_path = urlsplit(history_url).path
+    try:
+        if not same_origin(page, config) or urlsplit(page.url).path != history_path:
+            page.go_back(wait_until='domcontentloaded', timeout=30000)
+        if not same_origin(page, config) or urlsplit(page.url).path != history_path:
+            page.goto(history_url, wait_until='domcontentloaded', timeout=45000)
+        if not same_origin(page, config):
+            return False
+        page.locator(config['logged_in_selector']).first.wait_for(state='visible')
+        if page_number is not None:
+            paginators = page.locator('input[qa-id="paginatorPage"]')
+            count = paginators.count()
+            if not count:
+                return False
+            values = [paginators.nth(index).input_value() for index in range(count)]
+            if len(set(values)) != 1:
+                return False
+            paginator = paginators.first
+            current = paginator.input_value()
+            if current != page_number:
+                previous = page.locator(config['item_selector']).all_inner_texts()
+                paginator.fill(page_number)
+                paginator.press('Enter')
+                page.wait_for_function(
+                    '''s => {
+                        const input = document.querySelector('input[qa-id="paginatorPage"]');
+                        const inputs = Array.from(document.querySelectorAll('input[qa-id="paginatorPage"]'));
+                        const rows = JSON.stringify(Array.from(document.querySelectorAll(s.selector)).map(e=>e.innerText));
+                        return input && inputs.every(item=>item.value === s.pageNumber) &&
+                            rows !== JSON.stringify(s.previous);
+                    }''',
+                    arg={'selector': config['item_selector'], 'pageNumber': page_number, 'previous': previous})
+        page.locator(config['item_selector']).first.wait_for(state='visible')
+        return True
+    except TimeoutError:
+        return False
+
+
+def _verify_operation(page, config, operation, *, today=None):
+    from playwright.sync_api import TimeoutError
+
+    history_url = page.url
+    today = today or datetime.now(ZoneInfo('Europe/Warsaw')).date()
+    pair_restore_failed = False
+    paginator = page.locator('input[qa-id="paginatorPage"]').first
+    page_number = paginator.input_value() if paginator.count() else None
+    row = page.locator(config['item_selector']).filter(visible=True).nth(operation['row_index'])
+    buttons = row.locator(':scope > bs-mat-cell.col-order-7 button')
+    actions = []
+    for index in range(buttons.count()):
+        button = buttons.nth(index)
+        if ' '.join(button.inner_text().split()) == 'Przejdź':
+            actions.append(button)
+    if len(actions) != 1:
+        return [], 'action_ambiguous', True
+
+    completions = []
+    reason = None
+    try:
+        actions[0].click()
+        page.wait_for_url(lambda url: urlsplit(url).path == DOCUMENT_LIST_PATH, timeout=30000)
+        current_state, reason = _inspect_document_list(page, config, operation)
+        current_period, previous_period = _calendar_month_pair(today)
+        if (_normalized_context(operation['period']) == _normalized_context(current_period)
+                and current_state != 'unverified'):
+            previous_state, previous_restored = _inspect_previous_period(
+                page, config, operation, previous_period)
+            if not previous_restored:
+                reason = 'previous_period_restore_failed'
+                pair_restore_failed = True
+            else:
+                completions = _completion_outputs(
+                    operation, current_state, previous_state, today)
+                if not completions:
+                    reason = ('previous_period_unverified' if previous_state == 'unverified'
+                              else 'completion_unchecked')
+        elif current_state == 'complete':
+            completions = _completion_outputs(operation, current_state, 'unverified', today)
+        elif current_state == 'unchecked':
+            reason = 'completion_unchecked'
+    except TimeoutError:
+        reason = 'destination_timeout'
+    restored = _restore_history_page(page, config, history_url, page_number)
+    return completions, reason, restored and not pair_restore_failed
+
+
 def _next_page(page, config, items):
     """Advance a page; False means complete and None means the control is missing.
 
@@ -181,13 +482,23 @@ def _next_page(page, config, items):
     if control.evaluate('e => e.tagName.toLowerCase()') == 'input':
         maximum = str(control.get_attribute('max') or '').strip()
         current = str(control.input_value() or '1').strip()
+        paginators = page.locator('input[qa-id="paginatorPage"]')
+        count = paginators.count()
+        if count > 1:
+            values = [paginators.nth(index).input_value() for index in range(count)]
+            maxima = [paginators.nth(index).get_attribute('max') for index in range(count)]
+            if len(set(values)) != 1 or len(set(maxima)) != 1:
+                return None
         if maximum.isdigit() and current.isdigit() and int(current) >= int(maximum):
             return False
         previous = page.locator(config['item_selector']).all_inner_texts()
-        control.fill(str(int(current) + 1 if current.isdigit() else 2))
+        next_page = str(int(current) + 1 if current.isdigit() else 2)
+        control.fill(next_page)
         control.press('Enter')
-        page.wait_for_function('''s => JSON.stringify(Array.from(document.querySelectorAll(s.selector)).map(e=>e.innerText)) !== JSON.stringify(s.previous)''',
-                               arg={'selector': config['item_selector'], 'previous': previous})
+        page.wait_for_function('''s => {
+            const rows = JSON.stringify(Array.from(document.querySelectorAll(s.selector)).map(e=>e.innerText));
+            return rows !== JSON.stringify(s.previous);
+        }''', arg={'selector': config['item_selector'], 'previous': previous})
         return True
     if control.is_disabled() or control.get_attribute('aria-disabled') == 'true':
         return False

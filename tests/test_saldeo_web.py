@@ -9,32 +9,93 @@ class WorkerRunTests(TestCase):
     def test_worker_reports_page_row_and_short_name_match_counts(self):
         from app.integrations.saldeo_web.sync import run
         item = {'title': 'DEMOCO - Komplet dokumentów', 'period': 'Październik 2026',
-                'text': 'Zakończone\nDEMOCO - Komplet dokumentów\nPaździernik 2026'}
+                'text': 'DEMOCO - Komplet dokumentów\nPaździernik 2026',
+                'completion_basis': 'verified'}
         lock = MagicMock()
         lock.return_value.__enter__.return_value = True
         saved = []
         with patch('app.integrations.saldeo_web.sync.load', return_value={'enabled': True, 'history_url': 'https://saldeo.test/history'}), \
              patch('app.integrations.saldeo_web.sync.browser_lock', lock), \
-             patch('app.integrations.saldeo_web.sync.apply_pending', side_effect=[1, 2]), \
+             patch('app.integrations.saldeo_web.sync.apply_pending', return_value=2) as apply, \
              patch('app.integrations.saldeo_web.sync.read_history',
                    side_effect=lambda _config, _stop, progress: (
                        progress('history_page_read', {'pages': 3, 'rows_seen': 8, 'items': 1}),
-                       {'state': 'ok', 'items': [item], 'pages': 3, 'rows_seen': 8})[1]), \
+                       {'state': 'ok', 'items': [item], 'pages': 3, 'rows_seen': 8,
+                        'operations': 1, 'verified': 1, 'unverified': 0})[1]), \
              patch('app.integrations.saldeo_web.sync.ingest', return_value=1), \
              patch('app.integrations.saldeo_web.sync.set_setting', side_effect=lambda key, value: saved.append((key, value))):
             result = run()
         self.assertEqual((result['pages'], result['rows_seen'], result['scanned'], result['recognized'],
-                          result['new'], result['applied']), (3, 8, 1, 1, 1, 3))
+                          result['new'], result['applied'], result['verified'], result['unverified']),
+                         (3, 8, 1, 1, 1, 2, 1, 0))
+        self.assertEqual(apply.call_count, 1)
+        self.assertEqual(len(apply.call_args.args[0]), 1)
+        verification = apply.call_args.args[0][next(iter(apply.call_args.args[0]))]
+        self.assertEqual(verification['basis'], 'verified')
         self.assertTrue(any('"stage": "history_page_read"' in value for _key, value in saved))
+
+    def test_unverified_completion_is_not_ingested_or_applied(self):
+        from app.integrations.saldeo_web.sync import run
+        item = {'title': 'DEMOCO - Komplet dokumentów', 'period': 'Listopad 2026',
+                'text': 'DEMOCO - Komplet dokumentów\nListopad 2026'}
+        lock = MagicMock()
+        lock.return_value.__enter__.return_value = True
+        with patch('app.integrations.saldeo_web.sync.load',
+                   return_value={'enabled': True, 'history_url': 'https://saldeo.test/history'}), \
+             patch('app.integrations.saldeo_web.sync.browser_lock', lock), \
+             patch('app.integrations.saldeo_web.sync.read_history',
+                   return_value={'state': 'ok', 'items': [item], 'pages': 1, 'rows_seen': 1,
+                                 'operations': 1, 'verified': 0, 'unverified': 1}), \
+             patch('app.integrations.saldeo_web.sync.ingest', return_value=0) as ingest, \
+             patch('app.integrations.saldeo_web.sync.apply_pending', return_value=0) as apply, \
+             patch('app.integrations.saldeo_web.sync.set_setting'):
+            result = run()
+
+        ingest.assert_called_once_with([], 'https://saldeo.test/history')
+        apply.assert_called_once_with({})
+        self.assertEqual((result['recognized'], result['unverified'], result['applied']), (0, 1, 0))
+
+    def test_inferred_completion_is_applied_and_reported_separately(self):
+        from app.integrations.saldeo_web.sync import run
+        item = {'title': 'DEMOCO - Komplet dokumentów', 'period': 'Grudzień 2026',
+                'text': 'DEMOCO - Komplet dokumentów\nGrudzień 2026\nLokalne wnioskowanie.',
+                'completion_basis': 'inferred_previous_month'}
+        lock = MagicMock()
+        lock.return_value.__enter__.return_value = True
+        with patch('app.integrations.saldeo_web.sync.load',
+                   return_value={'enabled': True, 'history_url': 'https://saldeo.test/history'}), \
+             patch('app.integrations.saldeo_web.sync.browser_lock', lock), \
+             patch('app.integrations.saldeo_web.sync.read_history',
+                   return_value={'state': 'ok', 'items': [item], 'pages': 1, 'rows_seen': 1,
+                                 'operations': 1, 'verified': 0, 'inferred': 1, 'unverified': 0}), \
+             patch('app.integrations.saldeo_web.sync.ingest', return_value=1) as ingest, \
+             patch('app.integrations.saldeo_web.sync.apply_pending', return_value=1) as apply, \
+             patch('app.integrations.saldeo_web.sync.set_setting'):
+            result = run()
+
+        self.assertEqual(ingest.call_args.args[0], [item])
+        verification = next(iter(apply.call_args.args[0].values()))
+        self.assertEqual(verification['basis'], 'inferred_previous_month')
+        self.assertEqual(verification['source_period'], 'Grudzień 2026')
+        self.assertEqual((result['recognized'], result['inferred'], result['verified']), (1, 1, 0))
 
 
 class SaldeoStatusDisplayTests(TestCase):
+    def test_inferred_completion_is_labeled_local_and_not_as_a_saldeo_change(self):
+        from app.admin.settings.saldeo_web_settings import event_result_label
+
+        self.assertIn('lokalnie', event_result_label({
+            'state': 'applied', 'completion_basis': 'inferred_previous_month'}))
+        self.assertIn('Saldeo bez zmian', event_result_label({
+            'state': 'applied', 'completion_basis': 'inferred_previous_month'}))
+
     def test_failure_summary_shows_stage_reason_counts_and_error_type(self):
         from app.admin.settings.saldeo_web_settings import status_summary
 
         summary = status_summary({
             'state': 'error', 'stage': 'rows_not_found', 'reason': 'rows_not_found',
             'error_type': 'RuntimeError', 'pages': 1, 'rows_seen': 0,
+            'operations': 3, 'verified': 1, 'inferred': 1, 'incomplete': 2, 'unverified': 1,
             'checked_at': '2026-12-07T15:00:00+01:00',
         }, 'Nie udało się sprawdzić Saldeo.')
 
@@ -42,6 +103,7 @@ class SaldeoStatusDisplayTests(TestCase):
         self.assertIn('Nie znaleziono wpisów zgodnych z selektorem', summary)
         self.assertIn('Historia pokazała stronę/paginator, ale nie wpisy', summary)
         self.assertIn('strony: 1; wpisy: 0', summary)
+        self.assertIn('komplety w historii: 3; potwierdzone kompletne: 1; wnioskowane lokalnie: 1; niekompletne: 2; niepotwierdzone: 1', summary)
         self.assertIn('Błąd: RuntimeError', summary)
 
 
@@ -50,6 +112,22 @@ class ParserTests(TestCase):
         self.assertEqual(parse('MERIT. informuje o dostarczeniu dokumentów za 10/2026'), ('MERIT.', '2026-10'))
         self.assertEqual(parse('Klient (MERIT.) informuje o dostarczeniu kompletu dokumentów za 10/2026'), ('MERIT.', '2026-10'))
         self.assertIsNone(parse('MERIT. informuje o dostarczeniu dokumentów za 13/2026'))
+
+    def test_only_confirmed_or_explicitly_inferred_completion_items_can_be_applied(self):
+        from app.integrations.saldeo_web.history import verified_event_keys
+        base = {'company': 'DEMOCO', 'title': 'DEMOCO - Komplet dokumentów',
+                'period': 'Listopad 2026', 'text': 'DEMOCO - Komplet dokumentów\nListopad 2026'}
+
+        keys = verified_event_keys([
+            {**base, 'completion_basis': 'verified'},
+            {**base, 'completion_basis': 'inferred_previous_month'},
+            {**base, 'completion_basis': 'legacy'},
+        ], 'https://saldeo.test/history')
+
+        self.assertEqual(len(keys), 1)
+        verification = next(iter(keys.values()))
+        self.assertEqual(verification['basis'], 'verified')
+        self.assertEqual(verification['source_period'], 'Listopad 2026')
 
 
 class HistoryTests(DbTestCase):

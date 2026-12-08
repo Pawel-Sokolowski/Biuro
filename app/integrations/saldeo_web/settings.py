@@ -22,7 +22,7 @@ SESSION_SELECTOR = '[qa-id="bo-counter"]'
 DEFAULTS = dict(enabled=False, login_url=SALDEO_ORIGIN + '/login/login.hta', history_url=OPERATIONS_URL,
                 username='', password_enc='', logged_in_selector=SESSION_SELECTOR, item_selector=OPERATIONS_ROWS,
                 empty_selector='', open_selector='', next_selector=OPERATIONS_NEXT, channel='auto',
-                executable_path='', max_pages=20, pause_seconds=2, **LOGIN_SELECTORS)
+                executable_path='', max_pages=100, pause_seconds=2, **LOGIN_SELECTORS)
 
 
 @office_endpoint('app.integrations.saldeo_web.settings.load')

@@ -18,9 +18,10 @@ def month_label(month):
 
 
 class HolidayConditionsDialog(QDialog):
-    def __init__(self,actor_id,company_id,month,parent=None):
+    def __init__(self,actor_id,company_id,month,parent=None,*,person_id=None):
         super().__init__(parent)
         self.actor_id,self.company_id,self.month = actor_id,company_id,month
+        self.person_id = person_id
         self.reader,self.writer = TaskRunner(self),CommandRunner(self)
         self.people = []
         self.saving = False
@@ -97,7 +98,8 @@ class HolidayConditionsDialog(QDialog):
         self.reader.submit(lambda:read_conditions(actor_id,company_id,month),self.loaded,self.failed)
 
     def loaded(self,payload):
-        self.people = payload['people']
+        self.people = [person for person in payload['people']
+                       if self.person_id is None or person['id'] == self.person_id]
         self.person.blockSignals(True)
         self.person.clear()
         for person in self.people:
@@ -124,7 +126,8 @@ class HolidayConditionsDialog(QDialog):
         self.income_button.setEnabled(bool(self.income_lookup and not self.saving and not self.income_busy
                                            and person and person['payer_nip'] and not person.get('entity_excluded')))
         if not person:
-            self.status.setText('Brak osób. Uzupełnij wspólników spółki cywilnej w kartotece firmy.')
+            self.status.setText('Wspólnik nie należy już do tej spółki.' if self.person_id else
+                                'Brak osób. Uzupełnij wspólników spółki cywilnej w kartotece firmy.')
             self.evidence.hide()
             return
         values = person['values']

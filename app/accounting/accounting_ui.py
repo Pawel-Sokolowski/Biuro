@@ -14,7 +14,9 @@ from app.integrations.enova.accounting import (list_accounting, decoded, documen
 from app.integrations.enova.jpk import STATUSES
 from app.companies.cennik_keys import company_accounting_type
 from app.companies.identities import is_civil
-from app.companies.company_names import company_display_name, resolve_report_company_names, short_company_display_name
+from app.companies.company_names import (
+    company_display_name, company_partner_label, resolve_report_company_names, short_company_display_name,
+)
 from app.integrations.enova.document_counts import normalize_nip
 from app.integrations.enova.document_types import PURCHASE_SYMBOLS, SALES_SYMBOLS
 from app.utils.background import CommandRunner, TaskRunner
@@ -587,10 +589,8 @@ class AccountingPage(QWidget):
         for row in self.rows:
             if selected and (company_accounting_type(row) or 'OTHER') != selected:
                 continue
-            if words:
+            if words and report != 'contributions':
                 haystack = _search_haystack(row)
-                if report == 'contributions' and self.contribution_scope.currentData() == 'owner':
-                    haystack += ' ' + ' '.join(decoded(row.get('platnik_declarations')).get('contributions', {}))
                 if not all(word in haystack for word in words):
                     continue
             rows.append(row)
@@ -635,13 +635,14 @@ class AccountingPage(QWidget):
     def _render_contributions(self, companies):
         scope = self.contribution_scope.currentData()
         table = self.contribution_table
-        headers = ('Firma', 'NIP płatnika', *CONTRIBUTION_COLUMNS.values(), 'Formularz', 'Status wysyłki',
+        headers = ('Firma / wspólnik', 'NIP płatnika', *CONTRIBUTION_COLUMNS.values(), 'Formularz', 'Status wysyłki',
                    'Agent Płatnika')
         if not table.columnCount():
             table.setColumnCount(len(headers))
             table.setHorizontalHeaderLabels(headers)
             table.setColumnHidden(len(headers) - 1, not self.platnik_gui_supported)
         rows = []
+        words = self.search.text().casefold().split()
         for company in companies:
             snapshot = decoded(company.get('platnik_declarations'))
             breakdown = snapshot.get('contributions', {})
@@ -649,14 +650,22 @@ class AccountingPage(QWidget):
                 company_nip = normalize_nip(company.get('nip'))
             except ValueError:
                 company_nip = ''
-            nips = [company_nip]
+            payers = [(company_nip, '')]
             if scope == 'owner' and is_civil(company):
-                nips = [nip for nip in breakdown if nip != company_nip] or ['']
-            for nip in nips:
-                rows.append((company, nip, breakdown.get(nip, {}).get(scope) or {}))
+                payers = [(person['nip'], person['name']) for person in company.get('contribution_partners', [])]
+                known_nips = {nip for nip, _ in payers}
+                payers.extend((nip, 'Wspólnik') for nip in breakdown if nip != company_nip and nip not in known_nips)
+                if not payers:
+                    payers = [('', 'Wspólnik')]
+            company_name = company_display_name(company)
+            search_text = _search_haystack(company)
+            for nip, partner in payers:
+                if all(word in f'{search_text} {partner.casefold()} {nip}' for word in words):
+                    rows.append((company, nip, company_partner_label(company_name, partner),
+                                 breakdown.get(nip, {}).get(scope) or {}))
         table.setRowCount(len(rows))
-        for index, (company, nip, report) in enumerate(rows):
-            name = _item(company_display_name(company))
+        for index, (company, nip, label, report) in enumerate(rows):
+            name = _item(label)
             name.setData(Qt.ItemDataRole.UserRole, company['id'])
             cells = [name, _item(nip or None)]
             for key in CONTRIBUTION_COLUMNS:

@@ -78,7 +78,9 @@ miesiąc, oświadczenie, płatność, kto wysłał, decyzja. Osobna, nieedytowal
 pokazuje status RWS z Płatnika. „Decyzja” pozostaje notatką biura, np. „zawieszony?”
 lub „przyznano zwolnienie”; nie jest automatycznym potwierdzeniem decyzji ZUS.
 
-Jeden wiersz odpowiada firmie w wybranym roku, także gdy nie ma jeszcze RWS.
+Dla spółki cywilnej każdy wspólnik ma osobny wiersz „Firma — Imię Nazwisko”
+z własnym NIP-em płatnika, oceną, wpisami RWS i RCA. Samodzielny płatnik
+pozostaje w osobnym wierszu także przy braku RWS.
 Imiona, bazowe kody ubezpieczenia i miesiące są zbierane z dostępnych wpisów RWS.
 Przy kilku osobach/kodach/miesiącach widoczne są wszystkie unikalne wartości;
 przycisk **Wpisy źródłowe** pokazuje poszczególne rekordy wraz z rokiem, miesiącem,
@@ -92,8 +94,9 @@ tekst na podstawie imienia i nazwiska zalogowanego pracownika. Samo uzupełnieni
 komórki nie wysyła wiadomości. Można wpisać inicjały innej osoby.
 
 Wpisy biura są wyróżnione; szczegóły komórki pokazują autora i czas edycji.
-Pozostają zapisane w PostgreSQL oddzielnie dla firmy i roku, także po odczycie
-nowego lub pustego RWS. Import nigdy ich nie nadpisuje. Pusty tekst jest świadomym
+Pozostają zapisane w PostgreSQL oddzielnie dla firmy, wspólnika i roku,
+także po odczycie nowego lub pustego RWS. Wcześniejsze wspólne wpisy spółki są
+widoczne w podpowiedzi i w oknie edycji komórki. Import nigdy ich nie nadpisuje. Pusty tekst jest świadomym
 wyczyszczeniem komórki; **Przywróć dane źródłowe / usuń wpis biura** oddaje pierwszeństwo
 danym źródłowym. Edycje różnych komórek z kilku komputerów są łączone. Równoczesna
 zmiana tej samej komórki wymaga odświeżenia, zamiast nadpisania cudzej zmiany.

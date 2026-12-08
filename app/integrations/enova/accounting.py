@@ -116,6 +116,11 @@ def decoded(value):
 
 @office_endpoint('app.integrations.enova.accounting.list_accounting')
 def list_accounting(actor_id, month):
+    from app.companies.company_names import partner_display_name
+    from app.companies.identities import is_civil
+    from app.db.dao_companies import get_partners_for_companies
+    from app.utils.nip import normalize_nip
+
     require_access(actor_id)
     prior = history_months(month)
     ids = list(assigned_company_ids(actor_id))
@@ -146,6 +151,7 @@ def list_accounting(actor_id, month):
             FROM company_checking_snapshots
             WHERE source='enova_checking' AND company_id=ANY(%s) AND period BETWEEN %s AND %s
             ORDER BY period,company_id''', (ids, min(prior), max(prior))).fetchall()
+        partners = get_partners_for_companies([row['id'] for row in rows if is_civil(row)], connection=conn)
     by_company = {}
     for record in history:
         by_company.setdefault(record['company_id'], []).append({**decoded(record['payload']), 'month': record['period']})
@@ -155,6 +161,14 @@ def list_accounting(actor_id, month):
         row['checking_period'] = month
         from app.integrations.platnik.declarations import decoded_snapshot
         row['platnik_declarations'] = decoded_snapshot(row.get('platnik_declarations'))
+        if row['id'] in partners:
+            row['contribution_partners'] = []
+            for partner in partners[row['id']]:
+                try:
+                    nip = normalize_nip(partner.get('nip'))
+                except ValueError:
+                    nip = ''
+                row['contribution_partners'].append({'name': partner_display_name(partner), 'nip': nip})
         row['history'] = by_company.get(row['id'], [])
         result.append(row)
     return attach_substitutions(result, month)

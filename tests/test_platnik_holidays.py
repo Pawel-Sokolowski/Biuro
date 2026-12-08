@@ -126,7 +126,7 @@ class ImportTests(DbTestCase):
         view.loaded(read_tracking_year(self.admin, 2026))
         self.assertEqual(
             [view.table.horizontalHeaderItem(col).text() for col in range(view.table.columnCount())],
-            ['Firma', 'Może skorzystać ze zwolnienia', 'Wysłane powiadomienie',
+            ['Firma / wspólnik', 'Może skorzystać ze zwolnienia', 'Wysłane powiadomienie',
              'Złożone', 'Miesiąc zwolnienia', 'Stan'],
         )
         index = next(i for i, row in enumerate(view.displayed_rows) if row['firma_id'] == self.company)

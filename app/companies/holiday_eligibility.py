@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from app.companies.company_names import company_display_name
+from app.companies.company_names import company_display_name, partner_display_name
 from app.db.dao_conn import get_conn
 from app.security.authorization import allowed_tabs, assigned_company_ids, can
 from app.utils.crypto import encrypt_password, decrypt_password
@@ -197,7 +197,7 @@ def _people(company, partners=None):
     if is_civil(company):
         if partners is None:
             partners = get_partners(company['id'])
-        return [{'id':str(p['id']), 'name':' '.join(filter(None, (p.get('imie_pierwsze'),p.get('nazwisko')))) or 'Wspólnik',
+        return [{'id':str(p['id']), 'name':partner_display_name(p),
                  'payer_nip':_nip(p.get('nip')), 'email':p.get('email') or ''} for p in partners]
     kind = str(company.get('forma_dzialalnosci') or '').strip().casefold()
     excluded = (kind.startswith(('spółka','spolka','sp.','sp z','spółdziel','fundac','stowarz'))
@@ -245,7 +245,8 @@ def worksheet_assessments(companies, period, notes, annual_rca):
             nip = person['payer_nip']
             status, reasons = assess_person(person, profiles.get(person['id'], {}), rws_by_nip.get(nip, ()),
                                             period, notes.get(company_id, {}), rca, now_month=now)
-            assessments.append({'name': person['name'], 'status': status, 'reasons': reasons,
+            assessments.append({'person_id': person['id'], 'payer_nip': nip,
+                                'name': person['name'], 'status': status, 'reasons': reasons,
                                 'rca_sent': status == 'used' and _confirmed_rca(_payer_rca(rca, nip))})
         if not assessments:
             assessments.append({'name': company_display_name(company), 'status': 'review', 'rca_sent': False,

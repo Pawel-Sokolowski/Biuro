@@ -46,6 +46,15 @@ def company_display_name(company):
     return ""
 
 
+def partner_display_name(partner):
+    names = (str(partner.get(field) or '').strip() for field in ('imie_pierwsze', 'nazwisko'))
+    return ' '.join(filter(None, names)) or 'Wspólnik'
+
+
+def company_partner_label(company_name, partner_name):
+    return f'{company_name} — {partner_name}' if partner_name else company_name
+
+
 def resolve_report_company_names(companies, actor_id):
     """Fill name fields omitted by older HTTPS report endpoints."""
     from app.remote.state import client

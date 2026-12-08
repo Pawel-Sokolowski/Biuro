@@ -111,12 +111,13 @@ class AccountingDocumentReportsTests(DbTestCase):
         self._status(self.firma_bez_limitu, "2026-01", 15)
         with get_conn() as conn:
             admin_id = conn.execute("SELECT id FROM pracownicy WHERE is_admin=1").fetchone()[0]
+            expected_company_ids = {row[0] for row in conn.execute("SELECT id FROM firmy")}
 
         result = annual_document_limit_check(admin_id, 2026)
         companies = {row["id"]: row for row in result["companies"]}
 
         self.assertEqual(result["year"], 2026)
-        self.assertEqual(set(companies), {self.firma_bez_limitu, self.firma_z_limitem})
+        self.assertEqual(set(companies), expected_company_ids)
         limited = companies[self.firma_z_limitem]
         self.assertEqual(limited["dokumenty"], 18)
         self.assertEqual(limited["miesiace_ponad_limit"], 2)

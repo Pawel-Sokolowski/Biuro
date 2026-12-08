@@ -105,11 +105,10 @@ class AccountingDocumentReportsTests(DbTestCase):
         self.assertEqual(report["2026-08"]["dokumenty"], 0)
 
     def test_annual_limit_check_sums_monthly_overages_for_all_companies(self):
-        firma_bez_limitu = self.make_company("Bez rocznego limitu", limit_dokumentow=0)
         self._status(self.firma_z_limitem, "2026-01", 8)
         self._status(self.firma_z_limitem, "2026-02", 4)
         self._status(self.firma_z_limitem, "2026-03", 6)
-        self._status(firma_bez_limitu, "2026-01", 15)
+        self._status(self.firma_bez_limitu, "2026-01", 15)
         with get_conn() as conn:
             admin_id = conn.execute("SELECT id FROM pracownicy WHERE is_admin=1").fetchone()[0]
 
@@ -122,7 +121,7 @@ class AccountingDocumentReportsTests(DbTestCase):
         self.assertEqual(limited["dokumenty"], 18)
         self.assertEqual(limited["miesiace_ponad_limit"], 2)
         self.assertEqual(limited["dokumenty_ponad_limit"], 4)
-        unmetered = companies[firma_bez_limitu]
+        unmetered = companies[self.firma_bez_limitu]
         self.assertEqual(unmetered["dokumenty"], 15)
         self.assertEqual(unmetered["dokumenty_ponad_limit"], 0)
 

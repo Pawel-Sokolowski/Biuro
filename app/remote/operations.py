@@ -1,5 +1,11 @@
 """Explicit service API catalogue. Unlisted operations are rejected before import/invocation."""
 OPERATIONS = {
+ 'app.companies.vehicle_records.list_vehicles': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id'],
+     'capability': 'tab:Klienci', 'function': 'list_vehicles', 'module': 'app.companies.vehicle_records'},
+ 'app.companies.vehicle_records.save_vehicle': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id', 'values', 'record_id'],
+     'capability': 'tab:Klienci', 'function': 'save_vehicle', 'module': 'app.companies.vehicle_records'},
+ 'app.companies.vehicle_records.delete_vehicle': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id', 'record_id'],
+     'capability': 'tab:Klienci', 'function': 'delete_vehicle', 'module': 'app.companies.vehicle_records'},
  'app.services.bulk_mail_log.start_run': {'arguments': ['plan', 'attachment_names'],
                                          'capability': 'tab:E-mail', 'function': 'start_run',
                                          'module': 'app.services.bulk_mail_log'},

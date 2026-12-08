@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QComboBox,
     QHeaderView,
+    QTabWidget,
     QMessageBox,
 )
 from PyQt6.QtCore import Qt, QTimer
@@ -88,7 +89,14 @@ class CompanyUI(QWidget):
         self.setWindowTitle("Firmy")
         self.resize(1100, 700)
 
-        layout = QVBoxLayout(self)
+        from app.companies.vehicle_records_ui import VehicleRecordsPage
+
+        tabs = QTabWidget(self)
+        QVBoxLayout(self).addWidget(tabs)
+        companies = QWidget()
+        tabs.addTab(companies, 'Firmy')
+        tabs.addTab(VehicleRecordsPage(pracownik_id), 'Kartoteki')
+        layout = QVBoxLayout(companies)
 
         # -------------------------
         # FILTRY

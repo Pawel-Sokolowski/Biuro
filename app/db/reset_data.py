@@ -37,6 +37,7 @@ TABLES = [
     "rozliczenia_saldeo",
     "company_notes",
     "company_contacts",
+    "company_vehicles",
     "pelnomocnictwa",
     "udzialowcy",
     "pracownik_firma",

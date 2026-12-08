@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 from app.db.dao_app_settings import get_setting, set_setting
 from .settings import load
 from .browser import browser_lock, read_history
-from .history import ingest, apply_pending, parse
+from .history import ingest, apply_pending, parse, verified_event_keys
 
 
 def run(stop=None):
@@ -28,17 +28,29 @@ def run(stop=None):
             'state': 'running', 'stage': stage, 'checked_at': started,
         }))
         try:
-            applied = apply_pending()  # Retry durable backlog even if the website is unavailable.
             result = read_history(config, stop, progress=update_progress)
-            recognized = sum(
-                bool(parse((str(item.get('title') or '') + '\n' + str(item.get('period') or '')).strip())
-                     or parse(str(item.get('text') or '')))
-                for item in result['items']
-            )
-            inserted = ingest(result['items'], config['history_url'])
-            applied += apply_pending()
+            items_to_ingest = []
+            recognized = inferred = suppressed_unverified = 0
+            for item in result['items']:
+                is_completion = bool(
+                    parse((str(item.get('title') or '') + '\n' + str(item.get('period') or '')).strip())
+                    or parse(str(item.get('text') or '')))
+                basis = item.get('completion_basis')
+                if is_completion and basis not in ('verified', 'inferred_previous_month'):
+                    suppressed_unverified += 1
+                    continue
+                if is_completion:
+                    recognized += 1
+                    inferred += int(basis == 'inferred_previous_month')
+                items_to_ingest.append(item)
+            inserted = ingest(items_to_ingest, config['history_url'])
+            applied = apply_pending(verified_event_keys(items_to_ingest, config['history_url']))
             status = {'state': result['state'], 'stage': 'complete', 'pages': result.get('pages', 0),
                       'rows_seen': result.get('rows_seen', 0), 'scanned': len(result['items']),
+                      'operations': result.get('operations', 0), 'verified': result.get('verified', 0),
+                      'inferred': max(result.get('inferred', 0), inferred),
+                      'incomplete': result.get('incomplete', 0),
+                      'unverified': max(result.get('unverified', 0), suppressed_unverified),
                       'recognized': recognized, 'new': inserted, 'applied': applied,
                       'reason': result.get('reason'),
                       'checked_at': datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()}

@@ -199,6 +199,12 @@ class AccountingPage(QWidget):
             if department == 'accounting':
                 self.comparison_tables[department] = self._new_table()
                 self._add_report(department, 'Poprzedni miesiąc', 'comparison', self.comparison_tables[department])
+                from app.accounting.annual_document_limit_ui import AnnualDocumentLimitPanel
+                self.annual_document_limit_panel = AnnualDocumentLimitPanel(actor_id, sections)
+                self._add_report(
+                    department, 'Dokumenty ponad limit (suma roczna)',
+                    'annual_document_limits', self.annual_document_limit_panel,
+                )
             declaration_panel = QWidget()
             declaration_layout = QVBoxLayout(declaration_panel)
             selector = QComboBox()
@@ -392,19 +398,24 @@ class AccountingPage(QWidget):
         department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
         return self.report_selectors[department].currentData() == 'annual_tax'
 
+    def annual_document_limits_selected(self):
+        return (self.tabs.currentIndex() == 0 and
+                self.report_selectors['accounting'].currentData() == 'annual_document_limits')
+
     def contributions_selected(self):
         return self.tabs.currentIndex() == 1 and self.report_selectors['payroll'].currentData() == 'contributions'
 
     def update_period_controls(self,*_):
         annual_tax = self.annual_tax_selected()
-        annual = annual_tax or self.yearly_selected() or self.annual_zus_selected()
+        annual_document_limits = self.annual_document_limits_selected()
+        annual = annual_tax or annual_document_limits or self.yearly_selected() or self.annual_zus_selected()
         contributions = self.contributions_selected()
         for widget in (self.month,self.tax_filter,self.source_note):
             widget.setVisible(not annual)
         for widget in (self.attention, self.message):
             widget.setVisible(not annual and not contributions)
         if hasattr(self,'refresh_controls'):
-            self.refresh_controls.setVisible(not annual_tax)
+            self.refresh_controls.setVisible(not annual_tax and not annual_document_limits)
             payroll = self.tabs.currentIndex()==1
             self.refresh_controls.buttons['enova'].setVisible(not annual and not contributions)
             self.refresh_controls.buttons['ezla'].setVisible(payroll and not annual and not contributions)
@@ -417,6 +428,8 @@ class AccountingPage(QWidget):
             return self.holiday_panel.payload.get('companies',[])
         if self.annual_zus_selected():
             return self.annual_zus_panel.companies()
+        if self.annual_document_limits_selected():
+            return self.annual_document_limit_panel.rows
         department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
         if self.annual_tax_selected():
             return self.annual_tax_panels[department].rows
@@ -427,6 +440,7 @@ class AccountingPage(QWidget):
         department = 'payroll' if self.tabs.currentIndex()==1 else 'accounting'
         key = self.report_selectors[department].currentData() or 'documents'
         table = (self.annual_tax_panels[department].table if key == 'annual_tax' else
+                 self.annual_document_limit_panel.table if key == 'annual_document_limits' else
                  self.annual_zus_panel.table if key.startswith('annual:') else
                  self.holiday_panel.table if key=='holidays' else self.ezla_panel.table if key=='ezla'
                  else self.contribution_table if key=='contributions'
@@ -454,6 +468,9 @@ class AccountingPage(QWidget):
     def refresh_async(self, *_):
         if self.yearly_selected():
             self.holiday_panel.refresh()
+            return
+        if self.annual_document_limits_selected():
+            self.annual_document_limit_panel.refresh()
             return
         if self.annual_zus_selected():
             self.annual_zus_panel.refresh()
@@ -546,6 +563,9 @@ class AccountingPage(QWidget):
         self.report_stacks[department].setCurrentIndex(self.report_indices[department][report])
         if report == 'annual_tax':
             self.annual_tax_panels[department].set_search(self.search.text())
+            return
+        if report == 'annual_document_limits':
+            self.annual_document_limit_panel.set_search(self.search.text())
             return
         if self.yearly_selected():
             self.holiday_panel.set_company_filter(self.search.text().strip())

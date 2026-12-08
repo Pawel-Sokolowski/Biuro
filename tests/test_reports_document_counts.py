@@ -1,10 +1,45 @@
 """Regresja: raporty księgowości liczą dokumenty niezależnie od limitu firmy."""
 import unittest
+from unittest.mock import MagicMock, patch
 
 from app.db.dao_conn import get_conn
 from app.db.dao_monthly import save_month_status
-from app.reports.reports_logic import build_report, build_yearly_report
+from app.reports.reports_logic import annual_document_limit_check, build_report, build_yearly_report
 from tests.base import DbTestCase
+
+
+class AnnualDocumentLimitReportTests(unittest.TestCase):
+    @patch("app.reports.reports_logic.get_conn")
+    @patch("app.reports.reports_logic.build_report")
+    @patch("app.reports.reports_logic.assigned_company_ids", return_value={1, 2})
+    @patch("app.reports.reports_logic.allowed_tabs", return_value=["Sprawdzanie"])
+    def test_annual_check_uses_all_authorized_companies_and_monthly_excesses(
+        self, _allowed_tabs, _assigned_ids, build_report_mock, get_conn_mock
+    ):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.execute.return_value.fetchall.return_value = [
+            {"id": 1, "nip": "111", "nazwa": "Firma z limitem", "limit_dokumentow": 5},
+            {"id": 2, "nip": "222", "nazwa": "Firma bez limitu", "limit_dokumentow": 0},
+        ]
+        get_conn_mock.return_value = connection
+        build_report_mock.return_value = {
+            1: {"2026-01": {"dokumenty": 8}, "2026-02": {"dokumenty": 4}},
+            2: {"2026-01": {"dokumenty": 7}},
+        }
+
+        result = annual_document_limit_check(42, 2026)
+        companies = {company["id"]: company for company in result["companies"]}
+
+        self.assertEqual(set(companies), {1, 2})
+        self.assertEqual(companies[1]["dokumenty"], 12)
+        self.assertEqual(companies[1]["miesiace_ponad_limit"], 1)
+        self.assertEqual(companies[1]["dokumenty_ponad_limit"], 3)
+        self.assertEqual(companies[2]["dokumenty"], 7)
+        self.assertEqual(companies[2]["dokumenty_ponad_limit"], 0)
+        build_report_mock.assert_called_once_with(
+            [1, 2], [f"2026-{month:02d}" for month in range(1, 13)], 42
+        )
 
 
 class AccountingDocumentReportsTests(DbTestCase):
@@ -68,6 +103,28 @@ class AccountingDocumentReportsTests(DbTestCase):
         self.assertEqual(len(report), 12)
         self.assertEqual(report["2026-07"]["dokumenty"], 33)
         self.assertEqual(report["2026-08"]["dokumenty"], 0)
+
+    def test_annual_limit_check_sums_monthly_overages_for_all_companies(self):
+        firma_bez_limitu = self.make_company("Bez rocznego limitu", limit_dokumentow=0)
+        self._status(self.firma_z_limitem, "2026-01", 8)
+        self._status(self.firma_z_limitem, "2026-02", 4)
+        self._status(self.firma_z_limitem, "2026-03", 6)
+        self._status(firma_bez_limitu, "2026-01", 15)
+        with get_conn() as conn:
+            admin_id = conn.execute("SELECT id FROM pracownicy WHERE is_admin=1").fetchone()[0]
+
+        result = annual_document_limit_check(admin_id, 2026)
+        companies = {row["id"]: row for row in result["companies"]}
+
+        self.assertEqual(result["year"], 2026)
+        self.assertEqual(set(companies), {self.firma_bez_limitu, self.firma_z_limitem})
+        limited = companies[self.firma_z_limitem]
+        self.assertEqual(limited["dokumenty"], 18)
+        self.assertEqual(limited["miesiace_ponad_limit"], 2)
+        self.assertEqual(limited["dokumenty_ponad_limit"], 4)
+        unmetered = companies[firma_bez_limitu]
+        self.assertEqual(unmetered["dokumenty"], 15)
+        self.assertEqual(unmetered["dokumenty_ponad_limit"], 0)
 
 
 if __name__ == "__main__":

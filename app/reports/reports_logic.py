@@ -9,7 +9,7 @@ from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
 from app.db.dao_monthly import contracts_by_month
 from app.utils.months import month_bounds
-from app.security.authorization import assigned_company_ids, can, is_administrator
+from app.security.authorization import allowed_tabs, assigned_company_ids, can, is_administrator
 from app.reports.import_parse import timer_department
 from app.reports.document_counts_xlsx import imported_document_counts
 
@@ -404,6 +404,59 @@ def build_report(
 def build_yearly_report(firma_id: int, year: int) -> Dict[str, Any]:
     months = [f"{year}-{m:02d}" for m in range(1, 12 + 1)]
     return build_report([firma_id], months)[firma_id]
+
+
+@office_endpoint('app.reports.reports_logic.annual_document_limit_check')
+def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
+    """Annual monthly-limit overages, using the canonical accounting document counts."""
+    if 'Sprawdzanie' not in allowed_tabs(pracownik_id):
+        raise PermissionError('Brak dostępu do sprawdzania.')
+    if type(year) is not int or not 2000 <= year <= 2100:
+        raise ValueError('Nieprawidłowy rok.')
+
+    firma_ids = sorted(assigned_company_ids(pracownik_id))
+    if not firma_ids:
+        return {'year': year, 'companies': []}
+
+    months = [f'{year}-{month:02d}' for month in range(1, 13)]
+    report = build_report(firma_ids, months, pracownik_id)
+    with get_conn() as conn:
+        companies = conn.execute(
+            f"""
+            SELECT f.id, f.nip, {company_label_sql('f')} AS nazwa,
+                   COALESCE(f.limit_dokumentow, 0) AS limit_dokumentow
+            FROM firmy f
+            WHERE f.id = ANY(%s)
+            ORDER BY lower({company_label_sql('f')}), f.id
+            """,
+            (firma_ids,),
+        ).fetchall()
+
+    result = []
+    for company in companies:
+        company_id = company['id']
+        limit = int(company['limit_dokumentow'] or 0)
+        monthly = report.get(company_id, {})
+        over_limit_months = sum(
+            1 for month in months
+            if limit > 0 and int(monthly.get(month, {}).get('dokumenty', 0) or 0) > limit
+        )
+        over_limit_documents = sum(
+            max(0, int(monthly.get(month, {}).get('dokumenty', 0) or 0) - limit)
+            for month in months
+        ) if limit > 0 else 0
+        result.append({
+            'id': company_id,
+            'nazwa': company['nazwa'],
+            'nip': company['nip'],
+            'limit_dokumentow': limit,
+            'dokumenty': sum(
+                int(monthly.get(month, {}).get('dokumenty', 0) or 0) for month in months
+            ),
+            'miesiace_ponad_limit': over_limit_months,
+            'dokumenty_ponad_limit': over_limit_documents,
+        })
+    return {'year': year, 'companies': result}
 
 
 # ============================================================

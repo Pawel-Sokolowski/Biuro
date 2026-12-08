@@ -451,11 +451,13 @@ class FilingSession:
 
     def _modal(self, windows):
         active = [window for window in windows if window.handle != self.handle and window.is_enabled()
-                  and window.element_info.class_name != 'TApplication']
+                  and window.element_info.class_name not in ('TApplication', *POPUP_CLASSES)]
         if not active:
             return None
+        classes = ', '.join(sorted({window.element_info.class_name for window in active}))[:160]
+        blocked = f'Obsłuż komunikat Płatnika i wznów pracę. Okno: {classes}.'
         if len(active) != 1:
-            return 'Sprawdź otwarte komunikaty w Płatniku i wznów pracę.'
+            return blocked
         window, = active
         classname = window.element_info.class_name
         if self.wizard.mode == 'send' and classname == 'TFrmPobieranieDanychZUS' and self.step == 2:
@@ -472,7 +474,7 @@ class FilingSession:
             self.pin_steps.add(self.step)
             submit_pin(window, pin)
             return None
-        return 'Przeczytaj komunikat Płatnika i wznów po jego obsłużeniu.'
+        return blocked
 
     def _inline_pin(self, dialog):
         if self.step != self.wizard.pin_field_step:

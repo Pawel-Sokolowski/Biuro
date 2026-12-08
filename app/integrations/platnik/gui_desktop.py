@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 from subprocess import Popen, list2cmdline
 import sys
+from time import monotonic
 
 from app.integrations.platnik.gui_evidence import MAX_ROWS, ReadError, label
 from app.utils.nip import normalize_nip
@@ -376,6 +377,7 @@ def advance_wizard(app, step, button, *, message=None, timeout=15, press=None, e
 
 def download_confirmation(window, view, set_id, receipt):
     from pywinauto import Application
+    from pywinauto.timings import TimeoutError
     from pywinauto.win32defines import WM_CLOSE
     from app.integrations.platnik.gui_filing import press_button
 
@@ -403,17 +405,20 @@ def download_confirmation(window, view, set_id, receipt):
         post_menu(opened, 'Narzędzia', 'Pobierz i rejestruj potwierdzenie')
         started_wizard = True
         handle = advance_wizard(app, 1, 'Dalej >', press=press_button)
-        _, step = wait_for_confirmation_step(app, '[35]', timeout=90, expected_handle=handle)
+        deadline = monotonic() + 65
+        _, step = wait_for_confirmation_step(app, '[35]', timeout=65, expected_handle=handle)
         if step == 3:
             advance_wizard(app, 3, 'Dalej >', message='podpis złożony na potwierdzeniu został zweryfikowany poprawnie',
                            press=press_button, expected_handle=handle)
         advance_wizard(app, 5, 'Zakończ', message='potwierdzenie zostało zarejestrowane',
-                       timeout=90, press=press_button, expected_handle=handle)
+                       timeout=max(0, deadline - monotonic()), press=press_button, expected_handle=handle)
         wizard.wait_not('exists', timeout=5)
         started_wizard = False
         opened.post_message(WM_CLOSE)
         details.wait_not('exists', timeout=5)
         opened_set = False
+    except TimeoutError:
+        raise ReadError('Timeout') from None
     except ReadError:
         raise
     except Exception:

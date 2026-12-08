@@ -173,11 +173,12 @@ class FilingTests(TestCase):
         session = filing.FilingSession(EXE, PID, 1, plan, 7)
         pin_dialog = window(classname='TFrmDlgNPin', handle=2)
         error_dialog = window(classname='#32770', handle=3)
+        menu_popup = window(classname='#32768', handle=4)
         with patch.object(filing, 'read_pin', return_value='test-only') as read, \
              patch.object(filing, 'submit_pin') as enter:
-            self.assertIsNone(session._modal([pin_dialog]))
+            self.assertIsNone(session._modal([pin_dialog, menu_popup]))
             self.assertIn('ponownie', session._modal([pin_dialog]))
-            self.assertIn('komunikat', session._modal([error_dialog]))
+            self.assertIn('#32770', session._modal([error_dialog]))
             session.step = 8
             self.assertIn('komunikat', session._modal([pin_dialog]))
         read.assert_called_once_with()

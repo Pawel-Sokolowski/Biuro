@@ -16,7 +16,8 @@ from app.integrations.platnik.gui_evidence import ERRORS, OPTIONAL_COLUMNS, REQU
 
 MODULE = 'app.integrations.platnik.gui_agent'
 LOGGER = logging.getLogger(__name__)
-JOB_TIMEOUT = 75
+# The PostgreSQL queue lease is 120 seconds. Leave time to save the outcome.
+JOB_TIMEOUT = 105
 
 
 def load_view(config, backend, required, optional):

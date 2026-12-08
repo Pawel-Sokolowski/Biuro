@@ -11,14 +11,11 @@ from app.companies.biala_lista_api import get_biala_lista_by_nip
 from app.companies.ceidg_api import get_ceidg_firma_by_nip
 from app.companies.gus_api import get_gus_firma_by_nip
 from app.companies.krs_api import get_krs_firma_by_krs
+from app.utils.parsing import normalize_identifier as _digits
 
 
 def _ok(data: Optional[Dict[str, Any]]) -> bool:
     return bool(data) and not data.get("error")
-
-
-def _digits(value: Any) -> str:
-    return "".join(ch for ch in str(value or "") if ch.isdigit())
 
 
 def _kind(forma_dzialalnosci: Optional[str]) -> str:

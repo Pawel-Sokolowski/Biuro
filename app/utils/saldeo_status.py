@@ -13,6 +13,7 @@ from typing import Dict, Optional, Tuple
 
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_conn import get_conn
+from app.utils.parsing import normalize_text_key as _fold
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +33,6 @@ SUBJECT_RE = re.compile(
     r"za\s+miesiąc\s+(?P<month>[^\W\d_]+)\s+(?P<year>\d{4})\s*$",
     re.IGNORECASE,
 )
-
-
-def _fold(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "").strip()).casefold()
 
 
 def parse_subject(subject: str) -> Optional[Tuple[str, str, str]]:

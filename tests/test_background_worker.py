@@ -91,6 +91,36 @@ class WorkerLoopTests(TestCase):
             self.assertEqual(_parse_setting('{"wrong":"shape"}', []), [])
         self.assertEqual('\n'.join(logs.output).count('worker_setting_unreadable'), 2)
 
+    def test_saldeo_job_is_scheduled_and_reported_when_both_switches_are_enabled(self):
+        from app.services.worker_settings import DEFAULTS
+        from app.worker import serve
+
+        settings = {**DEFAULTS, 'enabled': True, 'saldeo': True}
+        settings.update({name: False for name in (
+            'mail', 'reminders', 'invoices', 'enova', 'enova_weekly', 'ezla',
+            'ksef_import', 'platnik', 'checking_refresh',
+        )})
+        writes = []
+        leadership = MagicMock()
+        leadership.return_value.__enter__.return_value.execute.return_value = [1]
+        with patch('app.worker.leadership', leadership), \
+             patch('app.worker.get_setting', return_value=None), \
+             patch('app.worker.load_settings', return_value=settings), \
+             patch('app.worker.set_setting', side_effect=lambda key, value: writes.append((key, value))), \
+             patch('app.worker.run_job', return_value={'pages': 1, 'rows_seen': 2}) as job, \
+             patch('app.worker.WORKER_THREADS', 1), \
+             patch('app.worker.HEARTBEAT_SECONDS', 0), \
+             patch('app.services.checking_refresh.recover_interrupted'), \
+             patch('app.services.worker_setup.worker_env_path', return_value=Path('worker.env')):
+            self.assertEqual(serve(once=True), 0)
+
+        job.assert_called_once()
+        self.assertEqual(job.call_args.args[0], 'saldeo')
+        heartbeat = json.loads([value for key, value in writes
+                                if key == 'background_worker_heartbeat'][-1])
+        self.assertEqual(heartbeat['jobs']['saldeo']['state'], 'ok')
+        self.assertEqual(heartbeat['jobs']['saldeo']['result']['rows_seen'], 2)
+
     def test_timed_out_job_is_not_resubmitted_while_its_thread_is_live(self):
         from app.services.worker_settings import DEFAULTS
         from app.worker import serve

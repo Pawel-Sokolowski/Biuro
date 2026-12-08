@@ -25,7 +25,7 @@ from app.db.dao_companies import get_company
 from app.db.dao_invoices import get_invoice_positions
 from app.db.dao_kontrahenci import get_kontrahent
 from app.invoices.ksef import ksef_url
-from app.invoices.vat_summary import summary_html
+from app.invoices.vat_summary import summary_html, vat_code
 
 logger = logging.getLogger(__name__)
 
@@ -144,12 +144,18 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
             f"<td>{index}</td><td>{_escape(item.get('nazwa') or item.get('opis'))}</td>"
             f"<td class='num'>{_escape(quantity)}</td><td>{_escape(item.get('jednostka') or 'szt.')}</td>"
             f"<td class='num'>{_money(unit_net)}</td>"
-            f"<td class='num'>{_escape(item.get('vat', item.get('stawka_vat', '')))}</td>"
+            f"<td class='num'>{_escape(vat_code(item))}</td>"
             f"<td class='num'>{_money(item.get('netto', item.get('wartosc_netto')))}</td>"
             f"<td class='num'>{_money(Decimal(str(item.get('brutto', item.get('wartosc_brutto')) or 0)) - Decimal(str(item.get('netto', item.get('wartosc_netto')) or 0)))}</td>"
             f"<td class='num'>{_money(item.get('brutto', item.get('wartosc_brutto')))}</td>"
             "</tr>"
         )
+    exemption_basis = str(invoice.get("podstawa_zwolnienia") or "").strip()
+    exemption_html = (
+        f'<div class="box extra-desc" style="margin-top:4px"><b>Podstawa zwolnienia z VAT:</b><br>'
+        f'{_escape(exemption_basis)}</div>'
+        if exemption_basis and any(vat_code(item) == "zw" for item in positions) else ""
+    )
     document_title = {"korekta": "FAKTURA KORYGUJĄCA", "zaliczkowa": "FAKTURA ZALICZKOWA",
                       "proforma": "FAKTURA PROFORMA"}.get(invoice.get("rodzaj"), "FAKTURA VAT")
     document_number = invoice.get("numer") or "Dokument KSeF"
@@ -230,6 +236,7 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
       <th width="12%">Cena netto</th><th width="7%">VAT&nbsp;%</th><th width="13%">Wartość netto</th><th width="12%">Kwota VAT</th><th width="14%">Wartość brutto</th></tr></thead>
       <tbody>{''.join(rows)}</tbody></table>
       <div style="margin:7px 0 0 40%">{summary_html(positions, paper=True, accepted_amounts=bool(invoice.get("_official")))}</div>
+      {exemption_html}
       <table class="box amount-due" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-top:7px"><tr>
         <td width="55%">Razem do zapłaty:</td><td width="45%" align="right">{_money(invoice.get('kwota_brutto'))}&nbsp;PLN</td>
       </tr></table>

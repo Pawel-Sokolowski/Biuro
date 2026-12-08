@@ -19,6 +19,7 @@ from app.db.dao_conn import get_conn
 from app.db.dao_invoices import _reserve_number, list_issued_without_ksef, set_invoice_number, set_ksef_number
 from app.invoices.ksef_client import ENVIRONMENTS, KsefClient, KsefError
 from app.utils.crypto import decrypt_password, encrypt_password
+from app.utils.parsing import normalize_identifier as _digits
 
 logger = logging.getLogger(__name__)
 
@@ -489,10 +490,6 @@ def sync_issued_invoices(
     return {"dopasowane": matched, "utworzone": created, "zaktualizowane": updated,
             "pominiete": skipped, "niedopasowane": unmatched,
             "niedopasowane_szczegoly": unmatched_details, "znalezione": len(metadata)}
-
-
-def _digits(value: Optional[str]) -> str:
-    return "".join(ch for ch in (value or "") if ch.isdigit())
 
 
 def _take_match(

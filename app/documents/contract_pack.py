@@ -255,7 +255,7 @@ try {
     }
 } finally {
     if ($null -ne $word) {
-        try { $word.Quit(0) } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($word) }
+        try { $word.Quit() } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($word) }
     }
 }
 '''
@@ -282,9 +282,16 @@ def convert_to_pdf(paths, output_dir):
             subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'RemoteSigned',
                             '-File', str(script), str(manifest)], check=True, capture_output=True, timeout=240,
                            creationflags=subprocess.CREATE_NO_WINDOW)
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as error:
             if not office:
-                raise RuntimeError('Nie udało się utworzyć PDF w programie Word. Zainstaluj Word lub LibreOffice albo zapisz komplet DOCX.') from None
+                details = getattr(error, 'stderr', None) or getattr(error, 'stdout', None) or str(error)
+                if isinstance(details, bytes):
+                    details = details.decode('utf-8', errors='replace')
+                details = '\n'.join(line.strip() for line in str(details).splitlines() if line.strip())[:1200]
+                message = 'Konwersja dokumentów w Wordzie nie powiodła się. Zapisz komplet DOCX lub sprawdź komunikat błędu.'
+                if details:
+                    message += '\nSzczegóły: ' + details
+                raise RuntimeError(message) from None
             # Word might have exported only a prefix before failing.
             for path in output_dir.glob('*.pdf'):
                 path.unlink()

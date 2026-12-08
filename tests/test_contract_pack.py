@@ -1,5 +1,7 @@
 """Supplied DOCX templates, PDF order and safe output replacement."""
 from pathlib import Path
+import os
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -149,13 +151,24 @@ class ContractTemplateTests(unittest.TestCase):
         self.assertEqual((contact['imie_pierwsze'], contact['stanowisko']), ('Anna', 'Prezes zarządu'))
 
     def test_converter_missing_or_not_producing_output_is_reported(self):
-        with patch.object(pack.os, 'name', 'posix'), patch.object(pack.shutil, 'which', return_value=None):
-            with self.assertRaisesRegex(RuntimeError, 'Word'):
-                pack.convert_to_pdf([], self.root / 'pdf')
-        with patch.object(pack.os, 'name', 'posix'), patch.object(pack.shutil, 'which', return_value='/office'), \
+        if os.name != 'nt':
+            with patch.object(pack.shutil, 'which', return_value=None):
+                with self.assertRaisesRegex(RuntimeError, 'Word'):
+                    pack.convert_to_pdf([], self.root / 'pdf')
+        with patch.object(pack.shutil, 'which', return_value='/office'), \
              patch.object(pack.subprocess, 'run'):
             with self.assertRaisesRegex(RuntimeError, 'poprawny PDF'):
                 pack.convert_to_pdf([self.root / 'first.docx'], self.root / 'pdf')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows Word conversion failure reporting')
+    def test_word_export_reports_power_shell_failure_details(self):
+        error = subprocess.CalledProcessError(1, ['powershell.exe'], stderr=b'COM export failed')
+        with patch.object(pack.shutil, 'which', return_value=None), \
+             patch.object(pack.subprocess, 'run', side_effect=error):
+            with self.assertRaisesRegex(RuntimeError, 'COM export failed'):
+                pack.convert_to_pdf([], self.root / 'pdf')
+        self.assertIn('$word.Quit()', pack.WORD_EXPORT)
+        self.assertNotIn('$word.Quit(0)', pack.WORD_EXPORT)
 
 
 class ContractPackTests(DbTestCase):

@@ -5,15 +5,12 @@ import logging
 from typing import Any, Callable, Dict, List, Optional
 
 from app.companies.company_names import clean_company_name, sole_proprietor_short_name
+from app.utils.parsing import normalize_identifier as _digits
 
 logger = logging.getLogger(__name__)
 
 _FILL_KEYS = ("regon", "krs", "konto_bankowe", "kody_pkd", "data_rozpoczecia_dg")
 _ADDRESS_PREFIXES = ("dz_", "ko_")
-
-
-def _digits(value: Any) -> str:
-    return "".join(ch for ch in str(value or "") if ch.isdigit())
 
 
 def enrich_payload(

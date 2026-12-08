@@ -18,6 +18,9 @@ def normalize_identifier(value, expected_lengths=None):
             return normalized.zfill(longer[0])
     return normalized
 
+def normalize_text_key(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip()).casefold()
+
 def normalize_pkd_codes(value):
     if value is None:
         return ""

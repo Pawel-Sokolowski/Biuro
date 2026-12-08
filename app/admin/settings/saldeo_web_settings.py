@@ -28,6 +28,26 @@ REASONS = {'rows_not_found':'Historia pokazała stronę/paginator, ale nie wpisy
            'item_limit':'Osiągnięto limit 5000 wyników; odczyt nie jest pełny.'}
 
 
+def status_summary(status, fallback):
+    state = LABELS.get(status.get('state'), fallback)
+    stage = STAGES.get(status.get('stage'))
+    if stage:
+        state += ' — ' + stage
+    details = []
+    for key, label in (('pages','strony'), ('rows_seen','wpisy'), ('scanned','odczytane'),
+                       ('recognized','komplety'), ('new','nowe'), ('applied','zastosowane')):
+        value = status.get(key)
+        if type(value) is int:
+            details.append(f'{label}: {value}')
+    reason = REASONS.get(status.get('reason')) or status.get('reason')
+    error = status.get('error_type')
+    details.extend(value for value in (reason, f'Błąd: {error}' if error else '') if value)
+    summary = state
+    if status.get('checked_at'):
+        summary += '; ostatnie sprawdzenie: ' + str(status['checked_at'])
+    return summary + (('\n' + '; '.join(details)) if details else '')
+
+
 class SaldeoHistory(QWidget):
     def __init__(self, actor_id, parent=None):
         super().__init__(parent)
@@ -69,22 +89,7 @@ class SaldeoHistory(QWidget):
 
     def render(self, payload):
         rows, status = payload
-        state = LABELS.get(status.get('state'), 'Jeszcze nie sprawdzono')
-        stage = STAGES.get(status.get('stage'))
-        if stage:
-            state += ' — ' + stage
-        counts = []
-        for key, label in (('pages','strony'), ('rows_seen','wpisy'), ('scanned','odczytane'),
-                           ('recognized','komplety'), ('new','nowe'), ('applied','zastosowane')):
-            value = status.get(key)
-            if type(value) is int:
-                counts.append(f'{label}: {value}')
-        details = '; '.join(counts)
-        reason = REASONS.get(status.get('reason')) or status.get('reason')
-        error = status.get('error_type')
-        suffix = ' '.join(value for value in (details, reason, f'Błąd: {error}' if error else '') if value)
-        self.status.setText(state + '; ostatnie sprawdzenie: ' + str(status.get('checked_at', '—')) +
-                            (('\n' + suffix) if suffix else '') +
+        self.status.setText(status_summary(status, 'Jeszcze nie sprawdzono') +
                             f'\nHistoria Saldeo — ostatnie {len(rows)} zdarzeń. Dopasowanie używa nazwy skróconej firmy Saldeo, takiej samej jak automatyzacja e-maili; wpisy „Do przypisania” są ponawiane po poprawieniu mapowania.')
         self.table.setRowCount(len(rows))
         for r, row in enumerate(rows):
@@ -269,4 +274,6 @@ class SaldeoWebSettings(QWidget):
                 status = {}
         except (TypeError, ValueError):
             status = {}
-        self.status.setText(LABELS.get(status.get('state'), 'Nie udało się sprawdzić Saldeo. Sprawdź logowanie, widok i dostęp do serwera.'))
+        self.status.setText(status_summary(
+            status, 'Nie udało się sprawdzić Saldeo. Sprawdź logowanie, widok i dostęp do serwera.'
+        ))

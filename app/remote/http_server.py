@@ -15,7 +15,7 @@ from app.remote.state import service_scope
 MAX_BODY = 48*1024*1024
 UI_FEATURES = ('mail_sidebar_snapshot', 'calendar_view_snapshot', 'checking_run_now', 'checking_request_status',
                'invoice_selection', 'bulk_mail_history', 'file_release', 'company_form_snapshot',
-               'bulk_mail_document_deadline', 'bulk_mail_individual_delivery',
+               'bulk_mail_document_deadline', 'bulk_mail_individual_delivery', 'document_reminders_bcc',
                'bank_invoice_paging', 'bank_invoice_account_lookup', 'platnik_link_review',
                'holiday_income_evidence', 'holiday_source_refresh',
                'holiday_worksheet_eligibility', 'holiday_partner_rows', 'platnik_gui_checks', 'platnik_gui_daily', 'platnik_receipt_plan',

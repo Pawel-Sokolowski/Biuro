@@ -4,9 +4,9 @@ W **Ustawienia → Poczta i powiadomienia → Automatyczne e-maile** administrat
 może włączyć osobno przypomnienia o dokumentach i płatnościach. Domyślnie obie
 reguły są wyłączone. Najpierw skonfiguruj konto nadawcy w **Konto systemowe i kalendarz**.
 
-- Dokumenty: wybierz dzień następnego miesiąca będący terminem dostarczenia
-  dokumentów za poprzedni miesiąc (np. 10 listopada za październik). Domyślne
-  pierwsze przypomnienie jest dzień po tym terminie, potem co 3 dni. Sprawdzane
+- Dokumenty: termin za poprzedni miesiąc wynika z dnia dostarczania dokumentów
+  w kartotece firmy. Domyślnie jest to 7. dzień następnego miesiąca. Domyślne
+  pierwsze przypomnienie jest dzień po terminie firmy, potem co 3 dni. Sprawdzane
   są wyłącznie aktywne firmy z przypisaną księgową, również bez utworzonego
   wiersza statusu miesięcznego. Firmy obsługiwane wyłącznie kadrowo lub bez
   przypisanej księgowej są pomijane. Obsługa kadr nie jest warunkiem przypomnienia.
@@ -24,10 +24,10 @@ reguły są wyłączone. Najpierw skonfiguruj konto nadawcy w **Konto systemowe 
 - Szablony można dodawać, edytować i wybierać osobno dla obu reguł. Pola:
   `{firma}`, `{miesiac}`, `{termin}`, `{numer}`, `{pozostalo}`. Podgląd używa
   danych przykładowych i niczego nie wysyła. Numer i saldo dotyczą płatności.
-- Dokumenty są wysyłane na jednoznaczny adres z Kontaktów firmy; starszy adres
-  firmy jest używany, gdy brak zapisanych kontaktów. Przy kilku różnych adresach
-  kontaktowych worker pomija automatyczne przypomnienie; odbiorcę można wybrać
-  przy ręcznym przypomnieniu w widoku miesięcznym. Dla płatności pierwszeństwo
+- Przypomnienie o dokumentach to jedna wiadomość dla firmy. Wszystkie poprawne
+  adresy z jej Kontaktów trafiają do UDW. Starszy adres firmy jest używany,
+  gdy brak poprawnych adresów w Kontaktach. Dla spółki cywilnej z przypisanymi
+  wspólnikami Biuro używa adresów wspólników. Dla płatności pierwszeństwo
   ma aktualny adres do faktur firmy, następnie adres z faktury i zwykły adres
   firmy/kontrahenta albo jednoznaczny zapisany kontakt. Same spacje są pomijane.
   Kilka adresów można oddzielić przecinkiem albo średnikiem (maks. 10).
@@ -53,5 +53,5 @@ wysyłkę SMTP, `failed` błąd, a `sending` próbę rozpoczętą (może wymaga�
 po przerwaniu procesu). Po niejednoznacznym wyniku SMTP obowiązuje kolejny
 zaplanowany termin. Gdy worker otrzyma sygnał zamknięcia, kończy bieżącą próbę.
 Przed następną wysyłką sprawdzi historię po ponownym uruchomieniu. Brak
-jednoznacznego adresu trafia do logu diagnostycznego, a błędny adres jest
+adresu odbiorcy trafia do logu diagnostycznego, a błędny adres jest
 logowany jako ostrzeżenie. Samo zapisanie ustawień ani testy nie wysyłają wiadomości.

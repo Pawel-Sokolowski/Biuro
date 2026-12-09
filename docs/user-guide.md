@@ -459,11 +459,12 @@ Firmy bez poprawnego kontaktowego adresu są widoczne, ale nie można ich zaznac
 Zmiana filtrów odznacza firmy poza wynikiem, a powtarzające się adresy są łączone.
 Filtr **Termin dostarczenia dokumentów minął** pokazuje firmy bez oznaczonego
 kompletu za wybrany miesiąc, po upływie indywidualnego terminu. Domyślny termin
-to 7. dzień następnego miesiąca.
+to 7. dzień następnego miesiąca. Z tym filtrem Biuro wysyła jedną wiadomość,
+umieszczając w **UDW** wszystkie unikalne adresy z Kontaktów zaznaczonych firm.
 
 Przed wysłaniem wyświetlane jest potwierdzenie z pełną listą firm i adresów oraz
-treścią wiadomości. Każdy unikalny adres otrzymuje osobną wiadomość z własnym
-adresem w polu **Do**. Kopia każdej wiadomości trafia do **Wysłanych**.
+treścią wiadomości. W zwykłej kampanii każdy unikalny adres otrzymuje osobną
+wiadomość z własnym adresem w polu **Do**. Kopia każdej wiadomości trafia do **Wysłanych**.
 W **Opcjach dodatkowych** można zmienić domyślną wielkość partii (25 wiadomości)
 i przerwę między partiami (60 sekund).
 

@@ -43,6 +43,8 @@ def encode(value, depth=0):
                 for key in ('html_body', 'document_month'):
                     if values.get(key) is None:
                         values.pop(key, None)
+                if not value.document_bcc:
+                    values.pop('document_bcc', None)
             if name=='app.db.dao_active_timers.ActiveTimer':
                 values['base_seconds'] = value.elapsed()
                 values.pop('monotonic_start',None)

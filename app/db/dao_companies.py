@@ -161,36 +161,28 @@ def list_mailing_companies(actor_id: int) -> List[Dict[str, Any]]:
             (ids,),
         ).fetchall()]
         from app.companies.identities import is_civil, company_recipients
-        from app.invoices.invoice_delivery import parse_recipients
+        from app.services.reminder_recipients import document_recipients
 
         partners = get_partners_for_companies([row['id'] for row in rows if is_civil(row)])
-        fallback = []
-        for row in rows:
-            primary = str(row.get('adres_email') or '').strip()
-            owners = partners.get(row['id'], ()) if is_civil(row) else ()
-            if owners:
-                try:
-                    row['adres_email'] = ', '.join(company_recipients(row, owners))
-                except ValueError:
-                    row['adres_email'] = ''
-            elif not primary:
-                fallback.append(row)
-        if fallback:
-            addresses = {row['id']: {} for row in fallback}
-            contacts = conn.execute(
+        contacts = {row['id']: [] for row in rows if not partners.get(row['id'])}
+        if contacts:
+            for contact in conn.execute(
                 "SELECT firma_id, email FROM company_contacts "
                 "WHERE firma_id = ANY(%s) AND NULLIF(TRIM(email), '') IS NOT NULL ORDER BY id",
-                (list(addresses),),
-            )
-            for contact in contacts:
-                try:
-                    parsed = parse_recipients(contact['email'])
-                except ValueError:
-                    continue
-                for address in parsed:
-                    addresses[contact['firma_id']].setdefault(address.casefold(), address)
-            for row in fallback:
-                row['adres_email'] = ', '.join(addresses[row['id']].values())
+                (list(contacts),),
+            ):
+                contacts[contact['firma_id']].append(contact['email'])
+        for row in rows:
+            primary = str(row.get('adres_email') or '').strip()
+            owners = partners.get(row['id'], ())
+            try:
+                recipients = (company_recipients(row, owners) if owners
+                              else document_recipients(primary, contacts.get(row['id'], ())))
+            except ValueError:
+                recipients = []
+            row['document_addresses'] = ', '.join(recipients)
+            if owners or not primary:
+                row['adres_email'] = row['document_addresses']
         return rows
     finally:
         conn.close()

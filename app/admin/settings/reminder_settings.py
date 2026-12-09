@@ -17,13 +17,10 @@ class RuleEditor(QGroupBox):
         self.enabled = QCheckBox('Włącz automatyczne przypomnienia')
         self.enabled.setChecked(rule['enabled'])
         form.addRow(self.enabled)
-        self.day = QSpinBox()
-        self.day.setRange(1, 31)
-        self.day.setValue(rule.get('day', 10))
         if documents:
-            form.addRow('Termin: dzień następnego miesiąca', self.day)
             note = QLabel('Tylko firmy z przypisaną księgową; firmy obsługiwane wyłącznie kadrowo są pomijane. '
-                          'Dotyczy dokumentów za poprzedni miesiąc. Np. 10 listopada dla października. '
+                          'Termin dokumentów za poprzedni miesiąc pochodzi z kartoteki firmy. '
+                          'Odbiorcy przypomnienia są w UDW. '
                           'Dzień 31 w krótszym miesiącu oznacza jego ostatni dzień. '
                           'Wysyłka ustaje po zaznaczeniu „Dokumenty dostarczone / komplet dokumentów”.')
             note.setWordWrap(True)
@@ -68,7 +65,7 @@ class RuleEditor(QGroupBox):
             offsets = sorted(set(int(x.strip()) for x in self.offsets.text().split(',')))
         except ValueError:
             raise ValueError('Podaj dni po terminie jako liczby rozdzielone przecinkami.')
-        return {'enabled': self.enabled.isChecked(), 'day': self.day.value(), 'offsets': offsets,
+        return {'enabled': self.enabled.isChecked(), 'offsets': offsets,
                 'repeat': self.repeat.value(), 'time': self.send_time.time().toString('HH:mm'),
                 'weekdays': [i for i, check in enumerate(self.days) if check.isChecked()],
                 'holidays': self.holidays.isChecked(), 'template': self.template.currentText()}

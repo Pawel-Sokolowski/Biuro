@@ -45,7 +45,8 @@ class ManualReminderTests(DbTestCase):
             plan = prepare('documents',self.company,self.admin,'2026-10')
             self.assertEqual(plan['recipients'],['my-address@example.com'])
         self.assertTrue(send(plan,self.admin,self.message(plan))['ok'])
-        self.assertEqual(self.sender.call_args.args[1],['my-address@example.com'])
+        self.assertEqual(self.sender.call_args.args[1], [])
+        self.assertEqual(self.sender.call_args.kwargs['bcc'], ['my-address@example.com'])
 
     def test_payment_prefers_current_billing_email_over_old_invoice_snapshot_and_ignores_blank_spaces(self):
         invoice = self.invoice()
@@ -57,18 +58,19 @@ class ManualReminderTests(DbTestCase):
             conn.execute("UPDATE firmy SET email_faktury='  ' WHERE id=%s",(self.company,))
         self.assertEqual(prepare('payments',invoice,self.admin)['recipients'],['client@example.com'])
 
-    def test_multiple_contacts_require_manual_recipient_choice_and_are_not_mailed_together(self):
+    def test_document_reminder_uses_one_email_with_all_company_contacts_in_bcc(self):
         from app.db.dao_companies import save_contact
         with get_conn() as conn:
             conn.execute("UPDATE firmy SET adres_email='' WHERE id=%s",(self.company,))
         for email in ('first@example.com','second@example.com'):
             save_contact(self.company,{'email':email})
         plan = prepare('documents',self.company,self.admin,'2026-10')
-        self.assertEqual(plan['recipients'],[])
-        self.assertEqual(plan['recipient_choices'],['first@example.com','second@example.com'])
-        message = {**self.message(plan),'to':['second@example.com']}
+        self.assertEqual(plan['recipients'], ['first@example.com', 'second@example.com'])
+        message = {**self.message(plan), 'to': [], 'bcc': plan['recipients']}
         self.assertTrue(send(plan,self.admin,message)['ok'])
-        self.assertEqual(self.sender.call_args.args[1],['second@example.com'])
+        self.assertEqual(self.sender.call_args.args[1], [])
+        self.assertEqual(self.sender.call_args.kwargs['bcc'], plan['recipients'])
+        self.sender.assert_called_once()
 
     def test_changed_contact_table_after_review_stops_sending(self):
         from app.db.dao_companies import save_contact
@@ -81,9 +83,11 @@ class ManualReminderTests(DbTestCase):
         self.sender.assert_not_called()
 
     def test_documents_use_selected_month_and_manual_send_does_not_require_enabled_schedule(self):
+        with get_conn() as conn:
+            conn.execute('UPDATE firmy SET dzien_dostarczania_dokumentow=15 WHERE id=%s', (self.company,))
         plan = prepare('documents',self.company,self.admin,'2025-02')
         self.assertEqual(plan['context']['miesiac'],'2025-02')
-        self.assertEqual(plan['context']['termin'],'2025-03-10')
+        self.assertEqual(plan['context']['termin'],'2025-03-15')
         self.assertEqual(plan['recipients'],['client@example.com'])
         self.assertTrue(send(plan,self.admin,self.message(plan))['ok'])
         self.assertTrue(self.sender.call_args.kwargs['save_copy'])

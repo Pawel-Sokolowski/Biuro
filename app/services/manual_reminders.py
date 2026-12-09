@@ -2,14 +2,14 @@
 from app.remote.boundary import endpoint as office_endpoint
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
-import calendar
 
 from app.db.dao_conn import get_conn
 from app.security.authorization import allowed_tabs, assigned_company_ids, can_manage_invoices
 from app.email.email_storage import get_email_accounts_for_employee
 from app.invoices.invoice_delivery import parse_recipients
+from app.utils.months import document_deadline, month_bounds
 from .email_reminders import FIELDS, load_settings, _candidates, _civil_recipient
-from .reminder_recipients import select_recipient
+from .reminder_recipients import document_recipients
 
 
 @office_endpoint('app.services.manual_reminders.prepare')
@@ -29,6 +29,7 @@ def prepare(kind, target_id, actor_id, month=None):
             if period.strftime('%Y-%m')!=month:
                 raise ValueError('Wybierz konkretny miesiąc.')
             company = conn.execute('''SELECT f.nazwa,f.adres_email,f.forma_dzialalnosci,s.dokumenty_dostarczone,
+                f.dzien_dostarczania_dokumentow,
                 ARRAY(SELECT c.email FROM company_contacts c WHERE c.firma_id=f.id ORDER BY c.id) AS contact_emails
                 FROM firmy f LEFT JOIN statusy_miesieczne s ON s.firma_id=f.id AND s.miesiac=%s
                 WHERE f.id=%s''', (month,target_id)).fetchone()
@@ -37,11 +38,14 @@ def prepare(kind, target_id, actor_id, month=None):
             company = _civil_recipient(conn, company, target_id, 'adres_email')
             if company['dokumenty_dostarczone']:
                 raise ValueError('Komplet dokumentów za wybrany miesiąc jest już oznaczony jako dostarczony.')
-            first = date(period.year+int(period.month==12),period.month%12+1,1)
-            due = first.replace(day=min(settings[kind]['day'],calendar.monthrange(first.year,first.month)[1]))
-            candidate = {'target':f'{target_id}:{month}','email':company['adres_email'],'due':due,
+            deadline_month = date.fromisoformat(month_bounds(month)[1])
+            due = document_deadline(deadline_month, company['dzien_dostarczania_dokumentow'])
+            try:
+                recipients = document_recipients(company['adres_email'], company['contact_emails'])
+            except ValueError:
+                raise ValueError(f"Firma {company['nazwa']}: popraw adres do przypomnień o dokumentach.") from None
+            candidate = {'target':f'{target_id}:{month}','due':due,
                          'firma':company['nazwa'],'miesiac':month,'numer':'','pozostalo':''}
-            candidate.update(select_recipient(company_email=company['adres_email'],contact_emails=company['contact_emails']))
         elif kind=='payments':
             if not can_manage_invoices(actor_id):
                 raise PermissionError('Brak dostępu do faktur.')
@@ -54,10 +58,11 @@ def prepare(kind, target_id, actor_id, month=None):
                 raise PermissionError('Brak dostępu do faktury.')
         else:
             raise ValueError('Nieprawidłowy rodzaj przypomnienia.')
-    try:
-        recipients = parse_recipients(candidate['email']) if candidate['email'] else []
-    except ValueError:
-        raise ValueError(f"Firma {candidate['firma']}: nieprawidłowy adres odbiorcy przypomnienia. Popraw e-mail kontaktowy lub adres do faktur w danych firmy.") from None
+    if kind == 'payments':
+        try:
+            recipients = parse_recipients(candidate['email']) if candidate['email'] else []
+        except ValueError:
+            raise ValueError(f"Firma {candidate['firma']}: nieprawidłowy adres odbiorcy przypomnienia. Popraw e-mail kontaktowy lub adres do faktur w danych firmy.") from None
     template = next(t for t in settings['templates'] if t['name']==settings[kind]['template'])
     values = {key:str(candidate.get(key,'')) for key in FIELDS}
     values['termin'] = candidate['due'].isoformat()
@@ -77,10 +82,25 @@ def send(plan, actor_id, message):
     accounts = get_email_accounts_for_employee(actor_id)
     if message.get('account_id') not in {account['id'] for account in accounts}:
         raise PermissionError('Brak dostępu do wybranego konta pocztowego.')
-    recipients = parse_recipients(','.join(message.get('to') or []))
-    for field in ('cc','bcc'):
-        if message.get(field):
-            parse_recipients(','.join(message[field]))
+    cc, bcc = message.get('cc') or None, message.get('bcc') or None
+    if plan['kind'] == 'documents':
+        from app.email.address_book import normalize_email
+
+        addresses = {}
+        for field in ('to', 'cc', 'bcc'):
+            for value in message.get(field) or ():
+                address = normalize_email(value)
+                addresses.setdefault(address.casefold(), address)
+        if not addresses:
+            raise ValueError('Podaj co najmniej jednego odbiorcę przypomnienia.')
+        recipients, cc, bcc = [], None, list(addresses.values())
+        logged_recipients = bcc
+    else:
+        recipients = parse_recipients(','.join(message.get('to') or []))
+        for addresses in (cc, bcc):
+            if addresses:
+                parse_recipients(','.join(addresses))
+        logged_recipients = recipients
     subject,body = message.get('subject',''),message.get('body','')
     if not subject.strip() or '\n' in subject or '\r' in subject or not body.strip():
         raise ValueError('Uzupełnij temat i treść wiadomości.')
@@ -96,7 +116,7 @@ def send(plan, actor_id, message):
         claim = conn.execute('''INSERT INTO email_reminder_log
             (kind,target,scheduled_date,recipient,subject,body) VALUES (%s,%s,%s,%s,%s,%s)
             ON CONFLICT DO NOTHING RETURNING id''',
-            ('manual_'+plan['kind'],plan['target'],today,', '.join(recipients),subject,body)).fetchone()
+            ('manual_'+plan['kind'],plan['target'],today,', '.join(logged_recipients),subject,body)).fetchone()
         if not claim:
             raise ValueError('Dziś podjęto już ręczną wysyłkę tego przypomnienia. Sprawdź folder Wysłane przed kolejną próbą.')
         conn.execute('''INSERT INTO audit_log(tabela,rekord_id,akcja,uzytkownik_id,szczegoly)
@@ -105,7 +125,7 @@ def send(plan, actor_id, message):
     try:
         ok,info = send_email_smtp(message['account_id'],recipients,subject,body,
                                  attachments=message.get('attachments') or None,
-                                 cc=message.get('cc') or None,bcc=message.get('bcc') or None,
+                                 cc=cc,bcc=bcc,
                                  html_body=message.get('html') or None,save_copy=True)
     except Exception:
         ok,info = False,'Nie potwierdzono wyniku wysyłki. Sprawdź folder Wysłane przed ponowieniem.'

@@ -1,4 +1,4 @@
-"""Paced campaigns with one message per recipient."""
+"""Paced campaigns and blind-copy reminders for overdue documents."""
 from app.remote.boundary import endpoint as office_endpoint
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -108,10 +108,13 @@ class BulkMailPlan:
     holiday_mode: str = 'eligible'
     html_body: str | None = None
     document_month: str | None = None
+    document_bcc: bool = False
 
     def __post_init__(self):
         if self.document_month is not None:
             _document_period(self.document_month)
+        if type(self.document_bcc) is not bool or (self.document_bcc and self.document_month is None):
+            raise ValueError('Wysyłka jednej wiadomości do UDW wymaga wybranego miesiąca dokumentów.')
         if self.holiday_month is not None:
             from app.companies.holiday_eligibility import context
             context(self.holiday_month)
@@ -149,7 +152,10 @@ class BulkMailPlan:
 def send_bulk_batch(plan, recipients):
     try:
         addresses = set(recipients)
-        if not 0 < len(addresses) == len(recipients) <= plan.batch_size or not addresses <= set(plan.recipients):
+        if plan.document_bcc:
+            if tuple(recipients) != plan.recipients:
+                raise ValueError('Wiadomość UDW wymaga pełnej zatwierdzonej listy odbiorców.')
+        elif not 0 < len(addresses) == len(recipients) <= plan.batch_size or not addresses <= set(plan.recipients):
             raise ValueError('Lista partii musi pochodzić z zatwierdzonej kampanii.')
         if 'E-mail' not in allowed_tabs(plan.actor_id):
             raise PermissionError('Utracono dostęp do modułu E-mail.')
@@ -180,8 +186,10 @@ def send_bulk_batch(plan, recipients):
 
         for company_id, confirmed in plan.companies:
             current = companies.get(company_id)
+            address_field = 'document_addresses' if plan.document_bcc and not plan.holiday_month else 'adres_email'
+            current_addresses = current.get(address_field) if current else None
 
-            if current is None or not current.get('adres_email') or client_addresses(current.get('adres_email')) != confirmed:
+            if not current_addresses or client_addresses(current_addresses) != confirmed:
                 raise PermissionError(
                     'Dane odbiorców zmieniły się. Zatrzymano wysyłkę; sprawdź listę firm.'
                 )
@@ -193,21 +201,20 @@ def send_bulk_batch(plan, recipients):
             'info': str(exc)
         }
 
-    for address in recipients:
-        folder = choose_copy_folder(plan.account_id, plan.sender, [address], plan.subject)
-        ok, info = send_email_smtp(
-            plan.account_id,
-            [address],
-            plan.subject,
-            plan.body,
-            save_copy=True,
-            attachments=list(plan.attachments),
-            **({'copy_folder': folder} if folder else {}),
-            **({'require_attachments': True} if plan.attachments else {}),
-            **({'html_body': plan.html_body} if plan.html_body else {})
-        )
-        if not ok:
-            break
+    options = {
+        'save_copy': True, 'attachments': list(plan.attachments),
+        **({'require_attachments': True} if plan.attachments else {}),
+        **({'html_body': plan.html_body} if plan.html_body else {}),
+    }
+    if plan.document_bcc:
+        ok, info = send_email_smtp(plan.account_id, [], plan.subject, plan.body, bcc=list(recipients), **options)
+    else:
+        for address in recipients:
+            folder = choose_copy_folder(plan.account_id, plan.sender, [address], plan.subject)
+            ok, info = send_email_smtp(plan.account_id, [address], plan.subject, plan.body,
+                                       **options, **({'copy_folder': folder} if folder else {}))
+            if not ok:
+                break
 
     return {
         'ok': ok,
@@ -248,6 +255,8 @@ class BulkMailSender(QObject):
         from dataclasses import replace
 
         def begin():
+            if connection and plan.document_bcc and 'document_reminders_bcc' not in connection.server_features:
+                raise ValueError('Zaktualizuj serwer Biura i zaloguj się ponownie, aby wysłać przypomnienie w UDW.')
             if connection and 'bulk_mail_individual_delivery' not in connection.server_features:
                 raise ValueError('Zaktualizuj serwer Biura i zaloguj się ponownie, aby wysłać osobne wiadomości do klientów.')
             if connection and plan.html_body is not None and 'bulk_mail_signature' not in connection.server_features:
@@ -290,16 +299,16 @@ class BulkMailSender(QObject):
             self._finish()
             return
         message_no = self._index
-        recipient = self._recipients[message_no]
+        recipients = self._recipients if self.plan.document_bcc else (self._recipients[message_no],)
         batch_no = message_no // self.plan.batch_size
         self._busy = True
         self.progress.emit({'done': self._index, 'total': len(self._recipients), 'waiting': False})
         def done(result):
             self._busy = False
             status = 'sent' if result['ok'] else 'blocked' if result['blocked'] else 'uncertain'
-            self.report.append({'recipients': (recipient,), 'status': status, 'info': result['info']})
+            self.report.append({'recipients': recipients, 'status': status, 'info': result['info']})
             if status != 'blocked':
-                self._index += 1
+                self._index += len(recipients)
             if not result['ok'] or self._stopped or self._index >= len(self._recipients):
                 self._finish()
                 return

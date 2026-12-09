@@ -396,7 +396,7 @@ class ShippedEnovaSqlTests(unittest.TestCase):
     def test_hr_import_reads_active_staff_and_current_medical_and_training_terms(self):
         from app.integrations.enova.hr_events import validate_events
         self.writer.execute("""
-            INSERT INTO Pracownicy VALUES (1,N'Anna',N'Test'),(2,N'Jan',N'Test'),(3,N'Dawny',N'Test');
+            INSERT INTO Pracownicy (ID, Imie, Nazwisko) VALUES (1,N'Anna',N'Test'),(2,N'Jan',N'Test'),(3,N'Dawny',N'Test');
             INSERT INTO PracHistorie (ID, Pracownik, AktualnoscFrom, AktualnoscTo, EtatOkresFrom, EtatOkresTo) VALUES
                 (1,1,'2024-01-01','2026-10-31','2024-01-01','2026-10-31'),
                 (2,1,'2026-11-01','9999-12-31','2024-01-01','9999-12-31'),

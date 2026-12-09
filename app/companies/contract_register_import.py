@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import date, datetime
 from hashlib import sha256
 from html import unescape
+from itertools import batched
 import json
 from pathlib import Path
 import re
@@ -11,7 +12,6 @@ from zipfile import BadZipFile
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
-from psycopg import sql
 
 from app.db.dao_conn import get_conn
 from app.db.import_audit import log_import
@@ -103,10 +103,11 @@ def _load_rows(filepath):
                 continue
             found_header = True
             name_column, keys = header
+            field_columns = [(index, key) for index, key in enumerate(keys)
+                             if key and key != keys[name_column] and key != 'lp']
             for number, values in rows:
                 name = _text(values[name_column])
-                fields = {key: _text(value) for key, value in zip(keys, values, strict=True)
-                          if key and key != keys[name_column] and key != 'lp' and _text(value)}
+                fields = {key: text for index, key in field_columns if (text := _text(values[index]))}
                 if not name and not fields:
                     continue
                 if len(imported) >= MAX_ROWS:
@@ -231,6 +232,33 @@ def _build_plan(conn, source_rows):
     return result, changes
 
 
+def _write_changes(conn, changes, actor_id):
+    updates = (
+        (company_id, fields.get('numer_klienta'), fields.get('numer_umowy'),
+         fields.get('data_rozpoczecia_obslugi'), fields.get('data_zakonczenia_obslugi'))
+        for company_id, change in changes.items() if (fields := change['fields'])
+    )
+    for batch in batched(updates, 500):
+        conn.execute("""
+            UPDATE firmy f
+            SET numer_klienta = COALESCE(src.numer_klienta, f.numer_klienta),
+                numer_umowy = COALESCE(src.numer_umowy, f.numer_umowy),
+                data_rozpoczecia_obslugi = COALESCE(src.data_rozpoczecia_obslugi, f.data_rozpoczecia_obslugi),
+                data_zakonczenia_obslugi = COALESCE(src.data_zakonczenia_obslugi, f.data_zakonczenia_obslugi)
+            FROM unnest(%s::integer[], %s::text[], %s::text[], %s::text[], %s::text[])
+                AS src(id, numer_klienta, numer_umowy, data_rozpoczecia_obslugi, data_zakonczenia_obslugi)
+            WHERE f.id = src.id
+        """, tuple(map(list, zip(*batch, strict=True))))
+
+    notes = ((company_id, note) for company_id, change in changes.items() for note in change['notes'])
+    for batch in batched(notes, 100):
+        company_ids, texts = map(list, zip(*batch, strict=True))
+        conn.execute("""
+            INSERT INTO company_notes(firma_id, tresc, autor_id)
+            SELECT firma_id, tresc, %s FROM unnest(%s::integer[], %s::text[]) AS imported(firma_id, tresc)
+        """, (actor_id, company_ids, texts))
+
+
 @office_endpoint('app.companies.contract_register_import.import_contract_register')
 def import_contract_register(filepath, actor_id, *, confirmation=None):
     if not is_administrator(actor_id):
@@ -240,21 +268,15 @@ def import_contract_register(filepath, actor_id, *, confirmation=None):
         report, changes = _build_plan(conn, rows)
         if confirmation is None:
             return report
+        stale = 'Dane klientów lub plik zmieniły się od podglądu. Otwórz ponownie import.'
+        if report['confirmation'] != confirmation:
+            raise ValueError(stale)
         if changes:
             conn.execute('SELECT id FROM firmy WHERE id = ANY(%s) ORDER BY id FOR UPDATE', (list(changes),)).fetchall()
             report, changes = _build_plan(conn, rows)
-        if report['confirmation'] != confirmation:
-            raise ValueError('Dane klientów lub plik zmieniły się od podglądu. Otwórz ponownie import.')
-        for company_id, change in changes.items():
-            if fields := change['fields']:
-                assignments = sql.SQL(', ').join(sql.SQL('{} = %s').format(sql.Identifier(key)) for key in fields)
-                conn.execute(sql.SQL('UPDATE firmy SET {} WHERE id = %s').format(assignments),
-                             (*fields.values(), company_id))
-            if change['notes']:
-                conn.execute("""
-                    INSERT INTO company_notes(firma_id, tresc, autor_id)
-                    SELECT %s, note, %s FROM unnest(%s::text[]) AS imported(note)
-                """, (company_id, actor_id, change['notes']))
+            if report['confirmation'] != confirmation:
+                raise ValueError(stale)
+            _write_changes(conn, changes, actor_id)
         log_import(conn, 'company_contract_register', source=Path(filepath).name, updated=report['updated'],
                    details={'notes': report['notes'], 'skipped': report['skipped']}, user_id=actor_id)
     return {key: value for key, value in report.items() if key not in ('confirmation', 'rows')}

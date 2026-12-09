@@ -1,6 +1,6 @@
 # app/admin/settings/companies_settings.py
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QWidget, QVBoxLayout, QLabel, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QWidget, QVBoxLayout, QLabel, QTableView, QTableWidget, QTableWidgetItem,
     QPushButton, QHeaderView, QMessageBox, QHBoxLayout, QDialog,
     QVBoxLayout as QVBoxLayoutDialog, QFileDialog, QListWidget,
     QListWidgetItem, QLineEdit, QFormLayout, QProgressDialog, QComboBox, QDialogButtonBox
@@ -561,6 +561,8 @@ class CompaniesSettings(QWidget):
     def _import_contract_register(self):
         from app.companies.contract_register_import import import_contract_register
         from app.utils.import_progress import run_import
+        from app.utils.item_table import ItemTableModel
+        from app.utils.table_records import TableRecord
 
         path, _ = QFileDialog.getOpenFileName(self, "Wybierz rejestr umów", "", "Excel (*.xlsx *.xlsm)")
         if not path:
@@ -579,19 +581,18 @@ class CompaniesSettings(QWidget):
             layout.addWidget(summary)
             entries = sorted(report['rows'], key=lambda row: row['outcome'] == 'Dopasowano')
             columns = ('location', 'name', 'company', 'status', 'outcome', 'changes')
-            table = QTableWidget(len(entries), len(columns))
-            table.setHorizontalHeaderLabels(['Arkusz i wiersz', 'Nazwa z Excela', 'Firma w Biuro', 'Status',
-                                             'Dopasowanie', 'Do zapisania'])
+            table = QTableView()
+            model = ItemTableModel(table, display_tooltips=True)
+            model.headers = ['Arkusz i wiersz', 'Nazwa z Excela', 'Firma w Biuro', 'Status',
+                             'Dopasowanie', 'Do zapisania']
+            model.reset_records(TableRecord(index, tuple(row.get(key) or '' for key in columns))
+                                for index, row in enumerate(entries))
+            table.setModel(model)
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
             table.horizontalHeader().setStretchLastSection(True)
             for index, width in enumerate((125, 225, 225, 90, 160)):
                 table.setColumnWidth(index, width)
-            for index, row in enumerate(entries):
-                for column, key in enumerate(columns):
-                    item = QTableWidgetItem(row.get(key) or '')
-                    item.setToolTip(item.text().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;'))
-                    table.setItem(index, column, item)
             layout.addWidget(table)
             buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
             buttons.rejected.connect(dialog.reject)

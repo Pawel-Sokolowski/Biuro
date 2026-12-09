@@ -2,8 +2,8 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QTableView,
+    QVBoxLayout, QWidget,
 )
 
 from app.companies.accounting_records import (
@@ -14,8 +14,29 @@ from app.companies.vehicle_records import delete_vehicle, save_vehicle
 from app.integrations.enova.company_registers import import_registers
 from app.remote.state import client
 from app.utils.background import CommandRunner, TaskRunner
+from app.utils.item_table import ItemTableModel
+from app.utils.table_records import TableRecord
 
 SECTIONS = {'depreciation': 'Środki trwałe i amortyzacja', 'vehicles': 'Pojazdy', 'premises': 'Lokale'}
+
+
+def _table_records(kind, rows):
+    fields = (*REGISTER_FIELDS[kind], ('source', 'Źródło'))
+    records = []
+    for index, row in enumerate(rows):
+        cells = []
+        for key, _ in fields:
+            value = str(row.get(key) or ('Ręczny' if key == 'source' else ''))
+            if value and key in PERCENT_FIELDS:
+                if '.' in value:
+                    value = value.rstrip('0').rstrip('.')
+                value = value.replace('.', ',') + '%'
+            elif key == 'remaining_amount':
+                value = value.replace('.', ',')
+            cells.append(value)
+        record = TableRecord(index, tuple(cells), {0: {Qt.ItemDataRole.UserRole: row}})
+        records.append((record, ' '.join(cells).casefold()))
+    return records
 
 
 class AccountingRecordsPage(QWidget):
@@ -27,7 +48,7 @@ class AccountingRecordsPage(QWidget):
         self.preferences_writer = CommandRunner(self)
         self.importer = CommandRunner(self)
         self.importing = False
-        self.rows = {}
+        self.records = {}
         self.editable = False
         self.tables = {}
         self.actions = {}
@@ -88,15 +109,17 @@ class AccountingRecordsPage(QWidget):
         layout.addLayout(heading)
 
         fields = REGISTER_FIELDS[kind]
-        table = QTableWidget(0, len(fields) + 1)
-        table.setHorizontalHeaderLabels([label for _, label in fields] + ['Źródło'])
+        table = QTableView()
+        model = ItemTableModel(table)
+        model.headers = [label for _, label in fields] + ['Źródło']
+        table.setModel(model)
         for column, (_, title) in enumerate(fields):
             table.setColumnWidth(column, max(120, self.fontMetrics().horizontalAdvance(title) + 32))
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.horizontalHeader().setStretchLastSection(True)
-        table.itemSelectionChanged.connect(lambda: self._update_actions(kind))
+        table.selectionModel().selectionChanged.connect(lambda: self._update_actions(kind))
         self.tables[kind] = table
         layout.addWidget(table)
 
@@ -140,7 +163,7 @@ class AccountingRecordsPage(QWidget):
 
     def _clear_records(self, *_):
         self.records_reader.invalidate()
-        self.rows = {}
+        self.records = {}
         self._render()
         self.status.setText('Wybierz firmę z listy wyników.')
 
@@ -156,13 +179,14 @@ class AccountingRecordsPage(QWidget):
         )
 
     def _load_records(self, result):
-        self.rows = result['registers']
-        count = sum(map(len, self.rows.values()))
+        rows_by_kind = result['registers']
+        self.records = {kind: _table_records(kind, rows) for kind, rows in rows_by_kind.items()}
+        count = sum(map(len, rows_by_kind.values()))
         status = f'Wpisy w kartotece: {count}.'
         if imported_at := result.get('enova_imported_at'):
             status += f' Ostatni odczyt Enovy: {imported_at[:16].replace("T", " ")}.'
-            if any(row.get('source') == 'Enova' and not row[key]
-                   for kind, rows in self.rows.items() for row in rows
+            if any(row.get('source') == 'Enova' and not row.get(key)
+                   for kind, rows in rows_by_kind.items() for row in rows
                    for key, _ in REGISTER_FIELDS[kind] if key in PERCENT_FIELDS or key == 'remaining_amount'):
                 status += ' Puste pola odliczeń lub amortyzacji wymagają danych w źródle Enovy.'
         self.status.setText(status)
@@ -171,30 +195,8 @@ class AccountingRecordsPage(QWidget):
     def _render(self):
         query = self.search.text().casefold().split()
         for kind, table in self.tables.items():
-            fields = (*REGISTER_FIELDS[kind], ('source', 'Źródło'))
-            rows = []
-            for row in self.rows.get(kind, ()):
-                cells = []
-                for key, _ in fields:
-                    value = str(row.get(key) or ('Ręczny' if key == 'source' else ''))
-                    if value and key in PERCENT_FIELDS:
-                        if '.' in value:
-                            value = value.rstrip('0').rstrip('.')
-                        value = value.replace('.', ',') + '%'
-                    elif key == 'remaining_amount':
-                        value = value.replace('.', ',')
-                    cells.append(value)
-                searchable = ' '.join(cells).casefold()
-                if all(word in searchable for word in query):
-                    rows.append((row, cells))
-            table.clearSelection()
-            table.setRowCount(len(rows))
-            for index, (row, cells) in enumerate(rows):
-                for column, value in enumerate(cells):
-                    item = QTableWidgetItem(value)
-                    if column == 0:
-                        item.setData(Qt.ItemDataRole.UserRole, row)
-                    table.setItem(index, column, item)
+            rows = [record for record, text in self.records.get(kind, ()) if all(word in text for word in query)]
+            table.model().reset_records(rows)
             visible_rows = min(max(len(rows), 3), 7)
             table.setFixedHeight(
                 table.horizontalHeader().sizeHint().height()
@@ -208,7 +210,7 @@ class AccountingRecordsPage(QWidget):
         table = self.tables[kind]
         selected = table.selectionModel().selectedRows()
         if selected:
-            return table.item(selected[0].row(), 0).data(Qt.ItemDataRole.UserRole)
+            return selected[0].data(Qt.ItemDataRole.UserRole)
         return None
 
     def _update_actions(self, kind):

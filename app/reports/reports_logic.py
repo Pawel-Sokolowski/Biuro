@@ -401,9 +401,15 @@ def build_yearly_report(firma_id: int, year: int) -> Dict[str, Any]:
     return build_report([firma_id], months)[firma_id]
 
 
+def annual_document_limit_totals(monthly_limit: int, documents: int) -> tuple[int, int]:
+    """Return the calendar-year allowance and excess."""
+    annual_limit = max(0, monthly_limit) * 12
+    return annual_limit, max(0, documents - annual_limit) if annual_limit else 0
+
+
 @office_endpoint('app.reports.reports_logic.annual_document_limit_check')
 def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
-    """Annual monthly-limit overages, using the canonical accounting document counts."""
+    """Compare the full calendar-year document count with the annual allowance."""
     if 'Sprawdzanie' not in allowed_tabs(pracownik_id):
         raise PermissionError('Brak dostępu do sprawdzania.')
     if type(year) is not int or not 2000 <= year <= 2100:
@@ -432,24 +438,19 @@ def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
         company_id = company['id']
         limit = int(company['limit_dokumentow'] or 0)
         monthly = report.get(company_id, {})
-        over_limit_months = sum(
-            1 for month in months
-            if limit > 0 and int(monthly.get(month, {}).get('dokumenty', 0) or 0) > limit
-        )
-        over_limit_documents = sum(
-            max(0, int(monthly.get(month, {}).get('dokumenty', 0) or 0) - limit)
-            for month in months
-        ) if limit > 0 else 0
+        monthly_counts = [int(monthly.get(month, {}).get('dokumenty', 0) or 0) for month in months]
+        documents = sum(monthly_counts)
+        annual_limit, over_limit = annual_document_limit_totals(limit, documents)
         result.append({
             'id': company_id,
             'nazwa': company['nazwa'],
             'nip': company['nip'],
             'limit_dokumentow': limit,
-            'dokumenty': sum(
-                int(monthly.get(month, {}).get('dokumenty', 0) or 0) for month in months
-            ),
-            'miesiace_ponad_limit': over_limit_months,
-            'dokumenty_ponad_limit': over_limit_documents,
+            'limit_roczny': annual_limit,
+            'dokumenty': documents,
+            # Older desktop clients still read the monthly count column.
+            'miesiace_ponad_limit': sum(count > limit for count in monthly_counts) if limit > 0 else 0,
+            'dokumenty_ponad_limit': over_limit,
         })
     return {'year': year, 'companies': result}
 

@@ -161,6 +161,20 @@ class PaymentSafetyTests(DbTestCase):
                 conn.close()
             self.assertEqual([Decimal(str(r[0])) for r in rows], [Decimal("50.00")])
 
+    def test_balance_only_statement_identifies_an_own_account_on_later_imports(self):
+        account = '22105000997603123456789123'
+        balances = (
+            f':20:BALANCES\n:25:PL{account}\n:28C:1/1\n:60F:C260901PLN0,00\n:62F:C260908PLN0,00\n'
+        ).encode()
+        own = statement("2").replace(b':86:FV/001/09/2026', f':86:~38PL{account}'.encode())
+        labeled = statement("3").replace(b':86:FV/001/09/2026', ':86:~00PRZELEW WŁASNY'.encode('cp1250'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'statement.sta'
+            path.write_bytes(balances)
+            self.assertEqual(import_mt940_file(str(path), 1), {'all': 0, 'new': 0, 'duplicates': 0, 'own': 0})
+            path.write_bytes(own + labeled + statement("4", direction='RD') + statement("5") + statement("6", amount='0,00'))
+            self.assertEqual(import_mt940_file(str(path), 1), {'all': 5, 'new': 1, 'duplicates': 0, 'own': 2})
+
     def test_employee_without_finance_permission_cannot_add_payment(self):
         employee = self.make_employee()
         invoice = self.invoice()

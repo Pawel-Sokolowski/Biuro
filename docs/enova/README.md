@@ -4,6 +4,35 @@ Importer jest przeznaczony dla Windows Server z dostępem do PostgreSQL aplikacj
 oraz do SQL Server Enova w innej maszynie Hyper-V. Działa bez otwartej aplikacji.
 Każda firma ma osobną bazę Enova; mapowanie do Biuro odbywa się po NIP.
 
+## Kartoteki klientów
+
+W **Klienci → Kartoteki** przycisk **Pobierz z Enovy** odczytuje dane wybranej
+firmy z bazy przypisanej według NIP. Wbudowane zapytanie czyta nazwy i numery
+inwentarzowe środków trwałych, datę rozpoczęcia oraz aktualną stawkę i metodę
+amortyzacji podatkowej, gdy są dostępne w tabelach Enovy. Odczytuje również
+rejestrację i VIN pojazdów. Operacja dotyczy kartoteki i nie pobiera
+dokumentów amortyzacji ani rozliczeń miesięcznych.
+
+Dla pól zależnych od konfiguracji Enovy, w tym procentów odliczeń pojazdów
+i lokali, odpisu w kosztach i kwoty pozostałej do amortyzacji, można użyć
+widoku `dbo.BiuroKartoteki` albo ustawić zapytanie **Kartoteki klientów**
+w ustawieniach połączenia Enova. Widok udostępnia kolumny poniżej. Zapytanie
+własne przyjmuje dwa parametry ODBC `?` zgodnie z kontraktem innych adapterów
+i zwraca wymagane kolumny `kind` oraz `source_id`, a kolumny danych dobiera
+do obsługiwanych sekcji.
+
+| `kind` | Kolumny danych |
+| --- | --- |
+| `depreciation` | `name`, `inventory_number`, `start_date`, `annual_rate`, `method`, `deductible_percent`, `remaining_amount` |
+| `vehicles` | `registration`, `vin`, `vat_percent`, `cost_percent` |
+| `premises` | `name`, `address`, `area_m2`, `cost_share` |
+
+`source_id` jest stałym identyfikatorem w danej sekcji. Każda sekcja może
+także zwracać `notes`. Procenty przyjmuje się w skali 0–100 (np. 50 dla VAT
+i 75 dla kosztów pojazdu). `remaining_amount` to pozostała do odpisania
+kwota podatkowa w PLN na dzień odczytu. Wartości niedostępne w źródle
+powinny być `NULL`. Dane pobrane z Enovy odświeżają się po ponownym odczycie.
+
 ## Stan integracji
 
 Worker używa `queries/monthly-documents.sql` do licznika miesięcznego i do

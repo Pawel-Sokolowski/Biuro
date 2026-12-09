@@ -163,12 +163,60 @@ class ContractTemplateTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'Windows Word conversion failure reporting')
     def test_word_export_reports_power_shell_failure_details(self):
         error = subprocess.CalledProcessError(1, ['powershell.exe'], stderr=b'COM export failed')
-        with patch.object(pack.shutil, 'which', return_value=None), \
+        install_dirs = dict.fromkeys(('PROGRAMFILES', 'PROGRAMFILES(X86)'), str(self.root))
+        with patch.dict(os.environ, install_dirs), patch.object(pack.shutil, 'which', return_value=None), \
              patch.object(pack.subprocess, 'run', side_effect=error):
             with self.assertRaisesRegex(RuntimeError, 'COM export failed'):
                 pack.convert_to_pdf([], self.root / 'pdf')
         self.assertIn('$word.Quit()', pack.WORD_EXPORT)
         self.assertNotIn('$word.Quit(0)', pack.WORD_EXPORT)
+
+    @unittest.skipUnless(os.name == 'nt', 'Requires Windows PowerShell')
+    def test_word_export_recovers_from_a_disconnected_com_object(self):
+        stub = r'''
+$script:wordInstances = 0
+function New-Object {
+    param([string]$ComObject)
+    if ($ComObject -ne 'Word.Application') { throw 'Unexpected COM object' }
+    $script:wordInstances++
+    $documents = [pscustomobject]@{}
+    $documents | Add-Member ScriptMethod Open {
+        param($source, $confirm, $readOnly, $recent)
+        $doc = [pscustomobject]@{ Source = $source; Instance = $script:wordInstances }
+        $doc | Add-Member ScriptMethod ExportAsFixedFormat {
+            param($target, $format)
+            if ($this.Instance -eq 2) {
+                throw [Runtime.InteropServices.COMException]::new('Export disconnected', -2147417848)
+            }
+            if ([IO.Path]::GetFileName($this.Source) -eq 'second.docx' -and $this.Instance -ne 3) {
+                throw 'Expected a fresh Word instance for the second document'
+            }
+            Copy-Item -LiteralPath ($this.Source + '.fixture.pdf') -Destination $target
+        }
+        $doc | Add-Member ScriptMethod Close {
+            param($save)
+            if ($this.Instance -eq 1) {
+                throw [Runtime.InteropServices.COMException]::new('Close disconnected', -2147417848)
+            }
+        }
+        return $doc
+    }
+    $word = [pscustomobject]@{
+        Visible = $true; DisplayAlerts = 1; AutomationSecurity = 1
+        Options = [pscustomobject]@{ UpdateLinksAtOpen = $true; SaveNormalPrompt = $true }
+        Documents = $documents
+    }
+    $word | Add-Member ScriptMethod Quit {}
+    return $word
+}
+'''
+        paths = [self.root / name for name in ('first.docx', 'second.docx')]
+        for path in paths:
+            pdf(Path(str(path) + '.fixture.pdf'), [595])
+        with patch.object(pack.shutil, 'which', return_value=None), \
+                patch.object(pack, 'WORD_EXPORT', stub + pack.WORD_EXPORT):
+            exported = pack.convert_to_pdf(paths, self.root / 'pdf')
+        self.assertEqual([path.name for path in exported], ['first.pdf', 'second.pdf'])
 
 
 class ContractPackTests(DbTestCase):

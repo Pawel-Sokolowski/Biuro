@@ -12,6 +12,19 @@ from .email_reminders import FIELDS, load_settings, _candidates, _civil_recipien
 from .reminder_recipients import document_recipients
 
 
+def _document_company(conn, target_id, month):
+    company = conn.execute('''SELECT f.nazwa,f.adres_email,f.forma_dzialalnosci,s.dokumenty_dostarczone,
+        f.dzien_dostarczania_dokumentow,
+        ARRAY(SELECT c.email FROM company_contacts c WHERE c.firma_id=f.id ORDER BY c.id) AS contact_emails
+        FROM firmy f LEFT JOIN statusy_miesieczne s ON s.firma_id=f.id AND s.miesiac=%s
+        WHERE f.id=%s''', (month,target_id)).fetchone()
+    if not company:
+        raise ValueError('Firma nie istnieje.')
+    if company['dokumenty_dostarczone']:
+        raise ValueError('Komplet dokumentów za wybrany miesiąc jest już oznaczony jako dostarczony.')
+    return company
+
+
 @office_endpoint('app.services.manual_reminders.prepare')
 def prepare(kind, target_id, actor_id, month=None):
     if type(target_id) is not int or target_id<=0:
@@ -28,16 +41,8 @@ def prepare(kind, target_id, actor_id, month=None):
                 raise ValueError('Wybierz konkretny miesiąc.') from None
             if period.strftime('%Y-%m')!=month:
                 raise ValueError('Wybierz konkretny miesiąc.')
-            company = conn.execute('''SELECT f.nazwa,f.adres_email,f.forma_dzialalnosci,s.dokumenty_dostarczone,
-                f.dzien_dostarczania_dokumentow,
-                ARRAY(SELECT c.email FROM company_contacts c WHERE c.firma_id=f.id ORDER BY c.id) AS contact_emails
-                FROM firmy f LEFT JOIN statusy_miesieczne s ON s.firma_id=f.id AND s.miesiac=%s
-                WHERE f.id=%s''', (month,target_id)).fetchone()
-            if not company:
-                raise ValueError('Firma nie istnieje.')
+            company = _document_company(conn, target_id, month)
             company = _civil_recipient(conn, company, target_id, 'adres_email')
-            if company['dokumenty_dostarczone']:
-                raise ValueError('Komplet dokumentów za wybrany miesiąc jest już oznaczony jako dostarczony.')
             deadline_month = date.fromisoformat(month_bounds(month)[1])
             due = document_deadline(deadline_month, company['dzien_dostarczania_dokumentow'])
             try:
@@ -49,7 +54,7 @@ def prepare(kind, target_id, actor_id, month=None):
         elif kind=='payments':
             if not can_manage_invoices(actor_id):
                 raise PermissionError('Brak dostępu do faktur.')
-            candidate = next(_candidates(conn,kind,now,settings[kind],target_id),None)
+            candidate = next(_candidates(conn,kind,now,target_id),None)
             if not candidate:
                 raise ValueError('Wybierz wystawioną, nieanulowaną fakturę lub fakturę zaliczkową z kwotą do zapłaty i terminem płatności.')
             from app.db.dao_invoices import can_access_invoice
@@ -73,10 +78,10 @@ def prepare(kind, target_id, actor_id, month=None):
 
 @office_endpoint('app.services.manual_reminders.send')
 def send(plan, actor_id, message):
-    # Eligibility, amount, contact details and sender permissions are checked again
-    # after the user reviews the message. Never retry an ambiguous SMTP attempt.
+    # Check eligibility, reviewed contact details and sender access again.
     fresh = prepare(plan['kind'],plan['target_id'],actor_id,plan['month'])
-    if (fresh['recipients']!=plan['recipients'] or fresh['context']!=plan['context']
+    if (fresh['target']!=plan['target'] or fresh['recipients']!=plan['recipients']
+            or fresh['context']!=plan['context']
             or fresh.get('recipient_choices',[])!=plan.get('recipient_choices',[])):
         raise ValueError('Dane firmy lub faktury zmieniły się. Otwórz ponownie przypomnienie.')
     accounts = get_email_accounts_for_employee(actor_id)
@@ -104,9 +109,16 @@ def send(plan, actor_id, message):
     subject,body = message.get('subject',''),message.get('body','')
     if not subject.strip() or '\n' in subject or '\r' in subject or not body.strip():
         raise ValueError('Uzupełnij temat i treść wiadomości.')
-    today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
+    now = datetime.now(ZoneInfo('Europe/Warsaw'))
+    today = now.date()
     with get_conn() as conn:
         lock_day(conn,plan['kind'],plan['target'],today)
+        if plan['kind'] == 'documents':
+            _document_company(conn, plan['target_id'], plan['month'])
+        else:
+            current = next(_candidates(conn, 'payments', now, plan['target_id']), None)
+            if not current or current['pozostalo'] != fresh['context']['pozostalo']:
+                raise ValueError('Saldo faktury zmieniło się. Otwórz ponownie przypomnienie.')
         automatic = conn.execute('''SELECT 1 FROM email_reminder_log
             WHERE kind=%s AND target=%s AND (created_at AT TIME ZONE 'Europe/Warsaw')::date=%s''',
             (plan['kind'],plan['target'],today)).fetchone()

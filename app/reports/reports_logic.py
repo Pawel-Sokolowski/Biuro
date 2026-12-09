@@ -420,26 +420,43 @@ def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
         return {'year': year, 'companies': []}
 
     months = [f'{year}-{month:02d}' for month in range(1, 13)]
-    report = build_report(firma_ids, months, pracownik_id)
     with get_conn() as conn:
         companies = conn.execute(
             f"""
+            WITH doc_counts AS (
+                SELECT firma_id, substr(data_wyst, 1, 7) AS miesiac, COUNT(*) AS dokumenty
+                FROM dokumenty
+                WHERE firma_id = ANY(%s) AND data_wyst >= %s AND data_wyst < %s
+                GROUP BY firma_id, substr(data_wyst, 1, 7)
+            ),
+            monthly AS (
+                SELECT f.id,
+                       COALESCE({effective_document_count_sql('dc.dokumenty')}, 0) AS dokumenty,
+                       COALESCE(f.limit_dokumentow, 0) AS limit_dokumentow
+                FROM firmy f
+                CROSS JOIN unnest(%s::text[]) AS m(miesiac)
+                LEFT JOIN statusy_miesieczne sm ON sm.firma_id = f.id AND sm.miesiac = m.miesiac
+                LEFT JOIN doc_counts dc ON dc.firma_id = f.id AND dc.miesiac = m.miesiac
+                WHERE f.id = ANY(%s)
+            ),
+            yearly AS (
+                SELECT id, SUM(dokumenty) AS dokumenty,
+                       COUNT(*) FILTER (WHERE limit_dokumentow > 0 AND dokumenty > limit_dokumentow) AS miesiace_ponad_limit
+                FROM monthly GROUP BY id
+            )
             SELECT f.id, f.nip, {company_label_sql('f')} AS nazwa,
-                   COALESCE(f.limit_dokumentow, 0) AS limit_dokumentow
-            FROM firmy f
-            WHERE f.id = ANY(%s)
+                   COALESCE(f.limit_dokumentow, 0) AS limit_dokumentow, y.dokumenty, y.miesiace_ponad_limit
+            FROM yearly y JOIN firmy f ON f.id = y.id
             ORDER BY lower({company_label_sql('f')}), f.id
             """,
-            (firma_ids,),
+            (firma_ids, f'{year}-01-01', f'{year + 1}-01-01', months, firma_ids),
         ).fetchall()
 
     result = []
     for company in companies:
         company_id = company['id']
         limit = int(company['limit_dokumentow'] or 0)
-        monthly = report.get(company_id, {})
-        monthly_counts = [int(monthly.get(month, {}).get('dokumenty', 0) or 0) for month in months]
-        documents = sum(monthly_counts)
+        documents = int(company['dokumenty'])
         annual_limit, over_limit = annual_document_limit_totals(limit, documents)
         result.append({
             'id': company_id,
@@ -449,7 +466,7 @@ def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
             'limit_roczny': annual_limit,
             'dokumenty': documents,
             # Older desktop clients still read the monthly count column.
-            'miesiace_ponad_limit': sum(count > limit for count in monthly_counts) if limit > 0 else 0,
+            'miesiace_ponad_limit': company['miesiace_ponad_limit'],
             'dokumenty_ponad_limit': over_limit,
         })
     return {'year': year, 'companies': result}

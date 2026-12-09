@@ -129,7 +129,7 @@ class OfficeHttpsTests(DbTestCase):
         with get_conn() as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM bank_transakcje').fetchone()[0], 12)
 
-    def test_monthly_mt940_keeps_customer_receipts_and_outgoing_payments_separate(self):
+    def test_monthly_mt940_imports_only_customer_receipts(self):
         from app.db.dao_conn import get_conn
         from app.db.dao_payments import InvoiceSuggestionIndex, match_invoice_contractors
 
@@ -162,14 +162,15 @@ class OfficeHttpsTests(DbTestCase):
 
         operation = 'app.db.dao_payments.import_mt940_file'
         self.assertEqual(self.client.call(operation, (str(source), 1)),
-                         {'all': 1500, 'new': 1250, 'duplicates': 0, 'own': 250})
+                         {'all': 1500, 'new': 1000, 'duplicates': 0, 'own': 250})
         self.assertEqual(self.client.call(operation, (str(source), 1)),
-                         {'all': 1500, 'new': 0, 'duplicates': 1250, 'own': 250})
+                         {'all': 1500, 'new': 0, 'duplicates': 1000, 'own': 250})
         operation = 'app.db.dao_payments.list_unsettled_transfers'
         receipts = self.client.call(operation, (1,), {'limit': 1000})
         all_records = self.client.call(operation, (1,), {'include_all': True, 'limit': 1250})
         self.assertEqual(len(receipts), 1000)
-        self.assertEqual(sum(row['kwota'] < 0 for row in all_records), 250)
+        self.assertEqual(len(all_records), 1001)
+        self.assertEqual([row['kwota'] for row in all_records if row['kwota'] < 0], [-5])
         invoices = self.client.call('app.db.dao_payments.list_invoice_choices', (1,))
         self.assertEqual(len(invoices), 1000)
         self.assertTrue(all(match['confident'] for match in match_invoice_contractors(receipts, invoices).values()))

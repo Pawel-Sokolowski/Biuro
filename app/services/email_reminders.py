@@ -220,7 +220,7 @@ def _unclaimed_targets(conn, kind, now, rule):
     """, (ids, targets, dates, kind, 'manual_' + kind, now.date()))]
 
 
-def _candidates(conn, kind, now, rule, target_id=None):
+def _candidates(conn, kind, now, target_id=None):
     target = (target_id,) if target_id is not None else ()
     if kind == 'documents':
         deadline_month, period = _document_period(now)
@@ -314,7 +314,7 @@ def run_reminder_batch(now=None, *, stop=None):
                 if now.date() != window.date() or not _send_window_is_open(rule, now):
                     break
                 # Recheck status/balance after earlier SMTP operations in this batch.
-                candidate = next(_candidates(conn, kind, now, rule, target_id), None)
+                candidate = next(_candidates(conn, kind, now, target_id), None)
                 if candidate is None:
                     continue
                 slot = scheduled_slot(candidate['due'], rule, now)
@@ -354,6 +354,13 @@ def run_reminder_batch(now=None, *, stop=None):
                     conn.execute('DELETE FROM email_reminder_log WHERE id=%s', (claim[0],))
                     conn.commit()
                     break
+                # The document set or payment may have changed while reserving the send.
+                current = next(_candidates(conn, kind, sending_at, target_id), None)
+                if current != candidate:
+                    conn.execute('DELETE FROM email_reminder_log WHERE id=%s', (claim[0],))
+                    conn.commit()
+                    continue
+                conn.commit()
                 try:
                     if kind == 'documents':
                         ok, error = send_email_smtp(account['id'], [], subject, body, bcc=recipients, save_copy=True)

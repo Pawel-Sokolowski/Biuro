@@ -169,6 +169,11 @@ jobs:
           python -c "import os; from cryptography.fernet import Fernet; open(os.environ['GITHUB_ENV'],'a').write('BIO_ENCRYPTION_KEY='+Fernet.generate_key().decode()+'\n')"
       - name: Check existing worker task upgrade without touching Scheduler
         run: python -m unittest tests.test_worker_windows_task
+      - name: Check Word export recovery in Windows PowerShell
+        run: >-
+          python -m unittest
+          tests.test_contract_pack.ContractTemplateTests.test_word_export_reports_power_shell_failure_details
+          tests.test_contract_pack.ContractTemplateTests.test_word_export_recovers_from_a_disconnected_com_object
       - name: Check source and build executable
         run: |
           python -m ruff check app tests

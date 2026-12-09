@@ -353,10 +353,12 @@ class BankPaymentReview(QDialog):
 
     def _import_succeeded(self, report: dict):
         self._set_import_busy(False)
+        own = report.get('own', 0)
+        ignored = report['all'] - report['new'] - report['duplicates'] - own
         self.import_status.setText(
             f"Import zakończony. Nowe operacje: {report['new']}; "
             f"duplikaty: {report['duplicates']}; "
-            f"pominięte przelewy własne: {report.get('own', 0)}. "
+            f"pominięte przelewy własne: {own}; pozostałe pominięte operacje: {ignored}. "
             "Kliknij Odśwież, aby wczytać listę."
         )
         QMessageBox.information(
@@ -364,7 +366,8 @@ class BankPaymentReview(QDialog):
             f"Transakcje w pliku: {report['all']}\n"
             f"Nowe: {report['new']}\n"
             f"Już importowane: {report['duplicates']}\n"
-            f"Pominięte przelewy własne: {report.get('own', 0)}\n\n"
+            f"Pominięte przelewy własne: {own}\n"
+            f"Pozostałe pominięte operacje: {ignored}\n\n"
             "Import zakończył się poprawnie.\n\n"
             "Lista nie jest przebudowywana automatycznie, ponieważ właśnie "
             "jej pełne odświeżenie było drugim źródłem blokowania interfejsu. "

@@ -61,6 +61,13 @@ class ShippedEnovaSqlTests(unittest.TestCase):
                 Termin date, WazneDo date, Anulowany bit);
             CREATE TABLE dbo.SzkoleniaBHP (ID int PRIMARY KEY, Pracownik int, Definicja int, Data date,
                 Termin date, Anulowany bit);
+            CREATE TABLE dbo.Pojazdy (ID int PRIMARY KEY, NrRejestracyjny nvarchar(32), Wycofany bit);
+            CREATE TABLE dbo.VehiclesHis (ID int PRIMARY KEY, Vehicle int, VIN nvarchar(32),
+                AktualnoscFrom date, AktualnoscTo date);
+            CREATE TABLE dbo.SrodkiTrwale (ID int PRIMARY KEY, Nazwa nvarchar(100),
+                NumerInwentarzowy nvarchar(32), DataRozpoczeciaAmortyzacjiPodatkowa date);
+            CREATE TABLE dbo.SrodkiTrwaleHist (ID int PRIMARY KEY, Srodek int, PodatkowaStawka decimal(8,6),
+                PodatkowaMetoda int, AktualnoscFrom date, AktualnoscTo date);
             CREATE USER import_reader WITHOUT LOGIN;
             GRANT SELECT ON SCHEMA::dbo TO import_reader;
         ''')
@@ -79,7 +86,8 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         for table in ('OddzialyFirmy', 'HstDanychFirmy', 'DefDokumentow', 'Deklaracje', 'EDeklaracje', 'ETransmisje',
                       'JednolitePK', 'DefListPlac', 'ListyPlac', 'Wyplaty', 'Dziennik', 'DokEwidencja',
                       'DokumentyST', 'RaportyESP', 'Zaplaty', 'Pracownicy', 'PracHistorie', 'Umowy',
-                      'BadaniaLekarskie', 'SzkoleniaBHP', 'PrzychodyZDzial'):
+                      'BadaniaLekarskie', 'SzkoleniaBHP', 'PrzychodyZDzial', 'Pojazdy', 'VehiclesHis',
+                      'SrodkiTrwale', 'SrodkiTrwaleHist'):
             self.writer.execute('DELETE FROM dbo.' + table)
         self.writer.execute("INSERT INTO dbo.OddzialyFirmy VALUES (N'999-888-77-66')")
         self.writer.execute("INSERT INTO dbo.HstDanychFirmy VALUES ('2000-01-01',N'PL 111-222-33-44')")
@@ -109,6 +117,35 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         self.reader.execute("EXEC sys.sp_set_session_context @key=N'biuro_accounting_type', @value=?", ledger)
         self.reader.execute("EXEC sys.sp_set_session_context @key=N'biuro_vat_czynny', @value=?", vat)
         return self.query('monthly-documents.sql', **kwargs)
+
+    def test_company_registers_reads_current_soneta_fields(self):
+        self.writer.execute("""
+            INSERT INTO dbo.Pojazdy VALUES (1,N'WA12345',0),(2,N'WA99999',1);
+            INSERT INTO dbo.VehiclesHis VALUES
+                (1,1,N'OLD','2000-01-01','2010-01-01'),(2,1,N'WVWZZZ1JZXW000001','2010-01-02','2199-12-31');
+            INSERT INTO dbo.SrodkiTrwale VALUES (1,N'Maszyna',N'ST-01','2026-01-01');
+            INSERT INTO dbo.SrodkiTrwaleHist VALUES (1,1,0.2,2,'2000-01-01','2199-12-31');
+        """)
+        registers = {row['kind']: row for row in self.query('company-registers.sql')}
+        self.assertEqual(registers['vehicles']['vin'], 'WVWZZZ1JZXW000001')
+        self.assertEqual(registers['depreciation']['annual_rate'], Decimal('20.0000'))
+        self.assertEqual(registers['depreciation']['method'], 'Liniowa')
+
+    def test_company_registers_prefers_explicit_enova_deductions(self):
+        self.writer.execute("""
+            CREATE VIEW dbo.BiuroKartoteki AS
+            SELECT N'premises' AS kind, N'1' AS source_id, NULL AS registration, NULL AS vin,
+                   NULL AS vat_percent, NULL AS cost_percent, N'Biuro' AS name, N'Adres' AS address,
+                   55 AS area_m2, 12.5 AS cost_share, NULL AS inventory_number, NULL AS start_date,
+                   NULL AS annual_rate, NULL AS method, NULL AS deductible_percent,
+                   1234.56 AS remaining_amount, NULL AS notes
+        """)
+        try:
+            row, = self.query('company-registers.sql')
+            self.assertEqual((row['kind'], row['cost_share']), ('premises', Decimal('12.5')))
+            self.assertEqual(row['remaining_amount'], Decimal('1234.56'))
+        finally:
+            self.writer.execute('DROP VIEW dbo.BiuroKartoteki')
 
     def test_kh_weights_positions_excludes_ot_lt_and_counts_cit_and_vat_once(self):
         self.writer.execute('''

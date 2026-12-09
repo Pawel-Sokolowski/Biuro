@@ -1,5 +1,10 @@
-"""Client accounting registers retain exact amounts and company scope."""
-from app.companies.accounting_records import delete_record, list_records, save_record
+"""Client accounting registers, user selection and deduction import."""
+from unittest.mock import patch
+
+from app.companies.accounting_records import (
+    delete_record, list_records, list_registers, register_context, remember_register_company, save_record,
+)
+from app.integrations.enova.company_registers import import_registers
 from tests.base import DbTestCase
 
 
@@ -38,19 +43,62 @@ class CompanyAccountingRecordsTests(DbTestCase):
             'name': 'Wyposażenie biura',
             'inventory_number': 'ST-4',
             'start_date': '2026-11-01',
-            'initial_value': '10 000,00',
             'annual_rate': '20',
             'method': 'Liniowa',
-            'deducted_amount': '1500,50',
+            'deductible_percent': '75,5',
+            'remaining_amount': '6500,25',
             'notes': 'Wartości z ewidencji',
         }
         record = save_record(1, company, 'depreciation', values)
         self.assertEqual(list_records(1, company, 'depreciation'), [{
-            **values, 'id': record, 'initial_value': '10000.00', 'annual_rate': '20.0000',
-            'deducted_amount': '1500.50',
+            **values, 'id': record, 'initial_value': None, 'annual_rate': '20.0000',
+            'deducted_amount': None, 'deductible_percent': '75.5000', 'remaining_amount': '6500.25',
         }])
         self.assertEqual(list_records(1, company, 'premises'), [])
         with self.assertRaises(ValueError):
             save_record(1, company, 'depreciation', {**values, 'start_date': '2026-11-31'})
         with self.assertRaises(ValueError):
-            save_record(1, company, 'depreciation', {**values, 'deducted_amount': '11000'})
+            save_record(1, company, 'depreciation', {**values, 'deductible_percent': '100,0001'})
+
+    def test_each_employee_remembers_their_own_company(self):
+        company = self.make_company('Pierwsza firma')
+        other = self.make_company('Druga firma')
+        employee = self.make_employee()
+        self.assertIsNone(register_context(employee)['last_company'])
+        remember_register_company(1, company)
+        remember_register_company(employee, other)
+        self.assertEqual(register_context(1)['last_company'], company)
+        self.assertEqual(register_context(employee)['last_company'], other)
+
+    def test_enova_replaces_saved_import_and_keeps_manual_records(self):
+        company = self.make_company(nip='1112223344')
+        other = self.make_company('Druga firma', nip='1234563218')
+        save_record(1, company, 'premises', {'name': 'Ręczny', 'address': 'Testowa 1', 'cost_share': '12'})
+        config = {'sources': [{'nip': '1112223344', 'database': 'ENOVA_CI'}]}
+        source_rows = [
+            {'kind': 'vehicles', 'source_id': '1', 'registration': 'WA12345', 'vat_percent': 50, 'cost_percent': 75},
+            {'kind': 'premises', 'source_id': '1', 'name': 'Biuro', 'cost_share': 35},
+            {'kind': 'depreciation', 'source_id': '3', 'name': 'Maszyna', 'annual_rate': 20,
+             'deductible_percent': 50, 'remaining_amount': 1234.50},
+        ]
+        module = 'app.integrations.enova.company_registers'
+        with patch(module + '.load_connection', return_value=config), \
+                patch(module + '.fetch_counts', return_value=source_rows) as fetch:
+            self.assertEqual(import_registers(1, company), {'vehicles': 1, 'premises': 1, 'depreciation': 1})
+            self.assertEqual(fetch.call_args.args[1]['database'], 'ENOVA_CI')
+            self.assertEqual(fetch.call_args.kwargs['result_kind'], 'company_registers')
+            with self.assertRaises(ValueError):
+                import_registers(1, other)
+            source_rows[0]['vat_percent'] = 101
+            with self.assertRaises(ValueError):
+                import_registers(1, company)
+            self.assertEqual(list_registers(1, company)['registers']['vehicles'][0]['vat_percent'], '50.0000')
+            source_rows[0]['vat_percent'] = 100
+            import_registers(1, company)
+        registers = list_registers(1, company)['registers']
+        self.assertEqual(len(registers['vehicles']), 1)
+        self.assertEqual(registers['vehicles'][0]['vat_percent'], '100.0000')
+        self.assertEqual({row['cost_share'] for row in registers['premises']}, {'12.0000', '35.0000'})
+        self.assertEqual(registers['depreciation'][0]['deductible_percent'], '50.0000')
+        self.assertEqual(registers['depreciation'][0]['remaining_amount'], '1234.50')
+        self.assertFalse(any(list_registers(1, other)['registers'].values()))

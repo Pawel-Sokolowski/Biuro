@@ -31,10 +31,15 @@ class SharedBankImportsTests(DbTestCase):
         self.assertEqual(bank_import_summary(1)['total'], 1)
 
     def test_shared_inventory_includes_operations_hidden_from_settlement_filter(self):
+        with get_conn() as conn:
+            conn.execute("""
+                INSERT INTO bank_transakcje (hash, data_operacji, kwota, waluta, kierunek)
+                VALUES ('historical-debit', '2026-09-07', -123, 'PLN', 'D')
+            """)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'bank.sta'
             path.write_bytes(statement(currency='EUR') + statement('2', direction='D'))
-            import_mt940_file(str(path), 1)
+            self.assertEqual(import_mt940_file(str(path), 1)['new'], 1)
         self.assertEqual(list_unsettled_transfers(1), [])
         self.assertEqual(len(list_unsettled_transfers(1, include_all=True)), 2)
         self.assertEqual(len(list_unsettled_transfers(1, include_all=True, limit=1)), 1)

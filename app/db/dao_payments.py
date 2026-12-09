@@ -141,7 +141,7 @@ def _description_details(raw_text: str) -> dict[str, str]:
         if account:
             break
     nip_match = re.search(r"\bNIP\s*[:.]?\s*(?:PL\s*)?((?:\d[ \t-]?){9}\d)(?!\d)", raw_text, re.IGNORECASE)
-    return {"title": title, "contractor": contractor, "contractor_account": account,
+    return {"title": title, "contractor": contractor, "contractor_account": account, "operation": operation_text,
             "contractor_nip": re.sub(r"\D", "", nip_match[1]) if nip_match else ""}
 
 def bank_account_references(transfers):
@@ -158,7 +158,11 @@ def bank_account_references(transfers):
 
 @office_endpoint('app.db.dao_payments.parse_ing_mt940')
 def parse_ing_mt940(raw: bytes, encoding: str | None = None) -> list[dict[str, Any]]:
-    """Parser biblioteki mt-940; import zachowuje walutę i rodzaj operacji.
+    return _parse_ing_mt940(raw, encoding)[0]
+
+
+def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, Any]], set[str]]:
+    """Parser biblioteki mt-940 zachowuje walutę i rodzaj operacji.
 
     Każdy komunikat :20: parsujemy osobno, aby metadane kolejnego wyciągu
     nie zmieniały identyfikatora poprzednich operacji. Zapłaty wykorzystują
@@ -182,8 +186,16 @@ def parse_ing_mt940(raw: bytes, encoding: str | None = None) -> list[dict[str, A
         raise PaymentError("Nie można odczytać kodowania wyciągu MT940.")
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     result: list[dict[str, Any]] = []
+    accounts = set()
+    balance_only = False
     for statement_source in re.split(r"(?=^:20:)", source, flags=re.MULTILINE):
         if not re.search(r"^:61:", statement_source, flags=re.MULTILINE):
+            header_account = re.search(r"^:25:(\S[^\n]*)", statement_source, re.MULTILINE)
+            if header_account and all(re.search(tag, statement_source, re.MULTILINE) for tag in (
+                r"^:20:", r"^:28C:\d", r"^:60[FM]:[CD]\d{6}[A-Z]{3}", r"^:62[FM]:[CD]\d{6}[A-Z]{3}",
+            )):
+                balance_only = True
+                accounts.add(_normalize_account(header_account[1]))
             continue
         try:
             # Domyślny procesor biblioteki interpretuje '?' jako format niemiecki
@@ -197,6 +209,7 @@ def parse_ing_mt940(raw: bytes, encoding: str | None = None) -> list[dict[str, A
             sequence = str(statement.data.get("sequence_number") or "")
             if not account or not statement_id:
                 raise PaymentError("Wyciąg wymaga rachunku :25: i numeru :28C:.")
+            accounts.add(_normalize_account(account))
             for ordinal, transaction in enumerate(statement, 1):
                 data = transaction.data
                 currency = str(data.get("currency") or "").upper()
@@ -229,6 +242,7 @@ def parse_ing_mt940(raw: bytes, encoding: str | None = None) -> list[dict[str, A
                     "amount": amount, "currency": currency, "direction": direction,
                     "account": account, "reference": reference, "title": details["title"], "hash": digest,
                     "raw_title": title,
+                    "operation": details["operation"],
                     "invoice_number": invoice_number, "contractor": details["contractor"],
                     "contractor_account": details["contractor_account"], "contractor_nip": details["contractor_nip"],
                 })
@@ -236,20 +250,14 @@ def parse_ing_mt940(raw: bytes, encoding: str | None = None) -> list[dict[str, A
             raise
         except (ValueError, KeyError, TypeError, InvalidOperation, RuntimeError) as exc:
             raise PaymentError(f"Niepoprawny wyciąg MT940: {exc}") from exc
-    if not result:
+    if not result and not balance_only:
         raise PaymentError("Plik nie zawiera transakcji MT940 (:61:).")
-    return result
+    return result, accounts - {""}
 
 
 @office_endpoint('app.db.dao_payments.import_mt940_file')
 def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> dict[str, int]:
-    """Import an ING MT940 statement with one set-based PostgreSQL upsert.
-
-    The parser and reconciliation rules are unchanged.  The previous
-    implementation issued a locking SELECT and an INSERT for every transaction;
-    this version sends the statement as one JSON value and lets PostgreSQL do the
-    conflict handling in a single round trip.
-    """
+    """Import outside credits from an ING statement with one PostgreSQL upsert."""
     if not _allowed(actor_id):
         raise PermissionError("Brak uprawnień do importu operacji bankowych.")
     source = Path(path)
@@ -257,15 +265,18 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
         raise PaymentError("Wyciąg przekracza 20 MB.")
 
     started = perf_counter()
-    parsed = parse_ing_mt940(source.read_bytes(), encoding=encoding)
+    parsed, own_accounts = _parse_ing_mt940(source.read_bytes(), encoding)
     records_all = len(parsed)
     database_started = perf_counter()
     conn = get_conn()
     try:
-        # Przelewy własne: kontrahent to jeden z rachunków biura (z pliku lub
-        # wcześniej zaimportowanych transakcji).  Partition in one pass rather
-        # than repeatedly comparing dictionaries against a second list.
-        own_accounts = {_normalize_account(entry["account"]) for entry in parsed} - {""}
+        # Rachunki z nagłówków pozostają rozpoznawalne także przy wyciągach bez wpływów.
+        if own_accounts:
+            conn.execute("""
+                INSERT INTO bank_statement_accounts(account)
+                SELECT account FROM unnest(%s::text[]) AS header(account) ORDER BY account
+                ON CONFLICT DO NOTHING
+            """, (sorted(own_accounts),))
         candidate_accounts = {entry["contractor_account"] for entry in parsed} - own_accounts - {""}
         if candidate_accounts:
             # An ordered seek returns the first account at or after the candidate.
@@ -273,22 +284,24 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
             own_accounts.update(row[0] for row in conn.execute(f"""
                 SELECT candidate.account
                 FROM unnest(%s::text[]) AS candidate(account)
-                JOIN LATERAL (
+                LEFT JOIN bank_statement_accounts known ON known.account = candidate.account
+                LEFT JOIN LATERAL (
                     SELECT {NORMALIZED_BANK_ACCOUNT} AS account
                     FROM bank_transakcje
                     WHERE {NORMALIZED_BANK_ACCOUNT} >= candidate.account
                     ORDER BY {NORMALIZED_BANK_ACCOUNT}
                     LIMIT 1
                 ) found ON found.account = candidate.account
+                WHERE known.account IS NOT NULL OR found.account IS NOT NULL
             """, (sorted(candidate_accounts),)))
         records = []
         own_count = 0
         for entry in parsed:
-            account = _normalize_account(entry["account"])
             contractor_account = entry["contractor_account"]
-            if contractor_account in own_accounts and contractor_account != account:
+            operation = entry.get("operation", "") or entry["title"]
+            if contractor_account in own_accounts or re.search(r"PRZELEW[\s-]+W[ŁL]ASNY\b", operation, re.IGNORECASE):
                 own_count += 1
-            else:
+            elif entry["direction"] == "C" and entry["amount"] > 0:
                 records.append(entry)
 
         if not records:

@@ -1,5 +1,17 @@
 """Explicit service API catalogue. Unlisted operations are rejected before import/invocation."""
 OPERATIONS = {
+ 'app.companies.contract_register_import.import_contract_register': {
+     'actors': ['actor_id'], 'arguments': ['filepath', 'actor_id', 'confirmation'], 'capability': 'admin',
+     'files': {'filepath': 'input'}, 'function': 'import_contract_register',
+     'module': 'app.companies.contract_register_import'},
+ 'app.companies.accounting_records.register_context': {'actors': ['actor_id'], 'arguments': ['actor_id'],
+     'capability': 'tab:Klienci', 'function': 'register_context', 'module': 'app.companies.accounting_records'},
+ 'app.companies.accounting_records.remember_register_company': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id'],
+     'capability': 'tab:Klienci', 'function': 'remember_register_company', 'module': 'app.companies.accounting_records'},
+ 'app.companies.accounting_records.list_registers': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id'],
+     'capability': 'tab:Klienci', 'function': 'list_registers', 'module': 'app.companies.accounting_records'},
+ 'app.integrations.enova.company_registers.import_registers': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id'],
+     'capability': 'tab:Klienci', 'function': 'import_registers', 'module': 'app.integrations.enova.company_registers'},
  'app.companies.accounting_records.list_records': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id', 'kind'],
      'capability': 'tab:Klienci', 'function': 'list_records', 'module': 'app.companies.accounting_records'},
  'app.companies.accounting_records.save_record': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id', 'kind', 'values', 'record_id'],

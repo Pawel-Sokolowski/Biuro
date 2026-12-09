@@ -68,7 +68,7 @@ def reminder_preview_jobs(settings,actor_id):
     from zoneinfo import ZoneInfo
     with get_conn() as conn:
         now = datetime.now(ZoneInfo('Europe/Warsaw'))
-        return {kind:list(_candidates(conn,kind,now,settings[kind])) for kind in ('documents','payments')}
+        return {kind:list(_candidates(conn,kind,now)) for kind in ('documents','payments')}
 
 
 @office_endpoint('app.remote.screen_data.check_ezla_service')

@@ -1,11 +1,38 @@
 """Client accounting registers, user selection and deduction import."""
+from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from app.companies.accounting_records import (
     delete_record, list_records, list_registers, register_context, remember_register_company, save_record,
 )
 from app.integrations.enova.company_registers import import_registers
-from tests.base import DbTestCase
+from tests.base import DbTestCase, QT_APP
+
+
+@skipUnless(QT_APP, 'Requires Qt')
+class AccountingRecordsPageTests(TestCase):
+    def test_filter_keeps_the_correct_record_and_edit_permissions(self):
+        from app.companies.accounting_records_ui import AccountingRecordsPage
+
+        page = AccountingRecordsPage(1)
+        self.addCleanup(page.close)
+        page.company.addItem('Firma testowa', 1)
+        page.editable = True
+        manual = {'id': 42, 'registration': 'WA12345', 'vat_percent': '50.0000'}
+        imported = {'source': 'Enova', 'source_id': '1', 'registration': 'PO12345', 'vat_percent': '75.0000'}
+        page._load_records({'registers': {'vehicles': [manual, imported]}})
+        table = page.tables['vehicles']
+        page.search.setText('50%')
+        self.assertEqual(table.model().rowCount(), 1)
+        table.selectRow(0)
+        self.assertEqual(page._selected('vehicles'), manual)
+        self.assertTrue(page.actions['vehicles'][1].isEnabled())
+        page.search.setText('enova 75%')
+        self.assertIsNone(page._selected('vehicles'))
+        self.assertEqual(table.model().rowCount(), 1)
+        table.selectRow(0)
+        self.assertEqual(page._selected('vehicles'), imported)
+        self.assertFalse(page.actions['vehicles'][1].isEnabled())
 
 
 class CompanyAccountingRecordsTests(DbTestCase):

@@ -16,10 +16,12 @@ def recorded_document_count_sql(status):
     ))"""
 
 
-def effective_document_count_sql(raw_count, *, status='sm'):
+def effective_document_count_sql(raw_count, *, status='sm', recorded=None):
     """Use recorded overrides, older saved counts, then the document register."""
     saved = f'{status}.ilosc_dok'
-    return f"""CASE WHEN {recorded_document_count_sql(status)} THEN COALESCE({saved}, 0)
+    if recorded is None:
+        recorded = recorded_document_count_sql(status)
+    return f"""CASE WHEN {recorded} THEN COALESCE({saved}, 0)
                     ELSE COALESCE(NULLIF({saved}, 0), NULLIF({raw_count}, 0), {saved})
                END"""
 

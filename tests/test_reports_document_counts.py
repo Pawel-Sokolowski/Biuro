@@ -132,6 +132,28 @@ class AccountingDocumentReportsTests(DbTestCase):
         row = next(item for item in report["companies"] if item["id"] == company)
         self.assertEqual((row["limit_roczny"], row["dokumenty"], row["dokumenty_ponad_limit"]), (1200, 1200, 0))
 
+    def test_annual_report_respects_manual_and_imported_zero_counts(self):
+        company = self.firma_z_limitem
+        for month in ('2026-01', '2026-02', '2026-04'):
+            self._status(company, month, 0)
+        with get_conn() as conn:
+            conn.execute("""
+                INSERT INTO dokumenty(firma_id, data_wyst)
+                SELECT %s, '2026-0' || m || '-10' FROM generate_series(1,4) m
+            """, (company,))
+            conn.execute("""
+                INSERT INTO monthly_document_imports(firma_id, miesiac, source_name)
+                SELECT %s, month, 'synthetic' FROM unnest(ARRAY['2026-02','2026-03']) month
+            """, (company,))
+            conn.execute("INSERT INTO app_settings(klucz, wartosc) VALUES (%s, '1')",
+                         (f'manual_document_count_{company}_2026-01',))
+        monthly = build_yearly_report(company, 2026)
+        self.assertEqual([monthly[month]['dokumenty'] for month in ('2026-01', '2026-02', '2026-03', '2026-04')],
+                         [0, 0, 1, 1])
+        report = annual_document_limit_check(1, 2026)
+        row = next(item for item in report['companies'] if item['id'] == company)
+        self.assertEqual(row['dokumenty'], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

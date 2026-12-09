@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from difflib import SequenceMatcher
+from html import escape
 from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QFont
 from PyQt6.QtWidgets import QTableView, QTableWidgetItem
@@ -65,10 +66,11 @@ class _Cell:
 
 
 class ItemTableModel(QAbstractTableModel):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, display_tooltips=False):
         super().__init__(parent)
         self.rows, self.headers = [], []
         self._sort = None
+        self._display_tooltips = display_tooltips
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
@@ -79,11 +81,14 @@ class ItemTableModel(QAbstractTableModel):
     def data(self, index, role=DISPLAY):
         if index.isValid():
             record = self.rows[index.row()]
-            return (
-                record.values[index.column()]
-                if role == DISPLAY
-                else record.roles.get(index.column(), {}).get(role)
-            )
+            column = index.column()
+            if role == DISPLAY:
+                return record.values[column]
+            value = record.roles.get(column, {}).get(role)
+            if value is None and self._display_tooltips and role == Qt.ItemDataRole.ToolTipRole:
+                text = record.values[column]
+                return '<qt>' + escape(text).replace('\n', '<br>') + '</qt>' if text else None
+            return value
 
     def headerData(self, section, orientation, role=DISPLAY):
         if role == DISPLAY:
@@ -100,6 +105,11 @@ class ItemTableModel(QAbstractTableModel):
             else Qt.ItemFlag.NoItemFlags
         )
 
+    def reset_records(self, records):
+        self.beginResetModel()
+        self.rows = list(records)
+        self.endResetModel()
+
     def replace(self, records):
         if self._sort is not None:
             records = self._sorted(records, *self._sort)
@@ -108,9 +118,7 @@ class ItemTableModel(QAbstractTableModel):
             if len(set(new_keys)) != len(new_keys) or len(set(old_keys)) != len(
                 old_keys
             ):
-                self.beginResetModel()
-                self.rows = records
-                self.endResetModel()
+                self.reset_records(records)
                 return
             # Apply edits from the end so the remaining old offsets stay valid.
             for tag, start, end, new_start, new_end in reversed(

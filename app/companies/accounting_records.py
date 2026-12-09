@@ -6,11 +6,12 @@ from psycopg import sql
 
 from app.db.checking_storage import read_snapshot
 from app.db.dao_app_settings import get_setting, set_setting
-from app.db.dao_companies import list_companies
+from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
 from app.remote.boundary import endpoint as office_endpoint
-from app.security.authorization import allowed_tabs, assigned_company_ids, can
+from app.security.authorization import allowed_tabs, assigned_company_ids, can, is_administrator
 from app.utils.money import decimal_amount
+from app.utils.polish_sort import polish_sort_key
 
 VEHICLE_FIELDS = (
     ('registration', 'Numer rejestracyjny'),
@@ -56,7 +57,14 @@ def authorize_records(actor_id, company_id, *, write=False):
 def register_context(actor_id):
     if 'Klienci' not in allowed_tabs(actor_id):
         raise PermissionError('Brak uprawnień do kartotek firm.')
-    companies = list_companies(actor_id)
+    scope = '' if is_administrator(actor_id) else 'WHERE f.id = ANY(%s)'
+    params = (sorted(assigned_company_ids(actor_id)),) if scope else ()
+    with get_conn() as conn:
+        rows = conn.execute(f"""
+            SELECT f.id, {company_label_sql('f')} AS nazwa_wyswietlana, f.nip
+            FROM firmy f {scope}
+        """, params)
+        companies = sorted((dict(row) for row in rows), key=lambda row: polish_sort_key(row['nazwa_wyswietlana'] or ''))
     selected = get_setting(f'company_registers_last_company_{actor_id}')
     last_company = next((company['id'] for company in companies if str(company['id']) == selected), None)
     return {'companies': companies, 'last_company': last_company, 'editable': can(actor_id, 'can_edit_companies')}

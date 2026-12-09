@@ -4,7 +4,7 @@ from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import QApplication
 
 from app.companies.company_names import company_display_name
-from app.db.dao_companies import get_companies_filtered, list_companies
+from app.db.dao_companies import get_companies_filtered, list_companies, save_partner
 from app.db.dao_invoices import create_manual_invoice, get_invoice_by_id
 from app.db.dao_tasks import list_tasks, list_tasks_for_timer, save_task
 from tests.base import DbTestCase
@@ -38,6 +38,16 @@ class CompanyDisplayNamesTests(DbTestCase):
         self.addCleanup(dialog.close)
         self.assertEqual(dialog.company.currentText(), self.short)
         self.assertEqual(dialog.company.currentData(), self.company_id)
+
+    def test_only_civil_companies_with_a_shared_short_name_include_partners(self):
+        overlapping = self.make_company('Nazwa wspólna s.c.', nazwa_skrocona=self.short.lower(), forma_dzialalnosci='s.c.')
+        unique = self.make_company('Wyjątkowa s.c.', forma_dzialalnosci='s.c.')
+        for company in (overlapping, unique):
+            save_partner(company, {'imie_pierwsze': 'Iga', 'nazwisko': 'Testowa'})
+        labels = {row['id']: company_display_name(row) for row in list_companies(1)}
+        self.assertEqual(labels[self.company_id], self.short)
+        self.assertEqual(labels[overlapping], f'{self.short.lower()} — Iga Testowa')
+        self.assertEqual(labels[unique], 'Wyjątkowa s.c.')
 
     def test_calendar_picker_uses_short_name(self):
         from app.kalendarz.calendar_ui import EventDialog

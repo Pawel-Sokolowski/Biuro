@@ -1,6 +1,6 @@
 # app/admin/settings/companies_settings.py
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QLabel, QTableWidget, QTableWidgetItem,
+    QAbstractItemView, QWidget, QVBoxLayout, QLabel, QTableWidget, QTableWidgetItem,
     QPushButton, QHeaderView, QMessageBox, QHBoxLayout, QDialog,
     QVBoxLayout as QVBoxLayoutDialog, QFileDialog, QListWidget,
     QListWidgetItem, QLineEdit, QFormLayout, QProgressDialog, QComboBox, QDialogButtonBox
@@ -163,6 +163,10 @@ class CompaniesSettings(QWidget):
         self.btn_fill_registry = QPushButton("Uzupełnij brakujące dane wszystkich firm z rejestrów")
         self.btn_fill_registry.clicked.connect(self._enrich_all_from_registries)
         registry_row.addWidget(self.btn_fill_registry)
+        if is_administrator(self.pracownik_id):
+            import_register = QPushButton("Importuj rejestr umów z Excela…")
+            import_register.clicked.connect(self._import_contract_register)
+            registry_row.addWidget(import_register)
         registry_row.addStretch()
         layout.addLayout(registry_row)
         self._registry_worker = None
@@ -553,6 +557,62 @@ class CompaniesSettings(QWidget):
             )
         except Exception as exc:
             QMessageBox.critical(self, "Błąd importu urzędów", str(exc))
+
+    def _import_contract_register(self):
+        from app.companies.contract_register_import import import_contract_register
+        from app.utils.import_progress import run_import
+
+        path, _ = QFileDialog.getOpenFileName(self, "Wybierz rejestr umów", "", "Excel (*.xlsx *.xlsm)")
+        if not path:
+            return
+        title = "Import rejestru umów"
+        try:
+            report = run_import(lambda _: import_contract_register(path, self.pracownik_id), self)
+            dialog = QDialog(self)
+            dialog.setWindowTitle(title)
+            dialog.resize(1100, 620)
+            layout = QVBoxLayoutDialog(dialog)
+            summary = QLabel(
+                f"Dopasowane firmy: {report['companies']} · Do uzupełnienia: {report['updated']} "
+                f"· Nowe notatki: {report['notes']} · Pominięte wiersze: {report['skipped']}"
+            )
+            layout.addWidget(summary)
+            entries = sorted(report['rows'], key=lambda row: row['outcome'] == 'Dopasowano')
+            columns = ('location', 'name', 'company', 'status', 'outcome', 'changes')
+            table = QTableWidget(len(entries), len(columns))
+            table.setHorizontalHeaderLabels(['Arkusz i wiersz', 'Nazwa z Excela', 'Firma w Biuro', 'Status',
+                                             'Dopasowanie', 'Do zapisania'])
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            table.horizontalHeader().setStretchLastSection(True)
+            for index, width in enumerate((125, 225, 225, 90, 160)):
+                table.setColumnWidth(index, width)
+            for index, row in enumerate(entries):
+                for column, key in enumerate(columns):
+                    item = QTableWidgetItem(row.get(key) or '')
+                    item.setToolTip(item.text().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;'))
+                    table.setItem(index, column, item)
+            layout.addWidget(table)
+            buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+            buttons.rejected.connect(dialog.reject)
+            if report['updated']:
+                apply = buttons.addButton("Zapisz dopasowane wpisy", QDialogButtonBox.ButtonRole.AcceptRole)
+                apply.clicked.connect(dialog.accept)
+            layout.addWidget(buttons)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            result = run_import(
+                lambda _: import_contract_register(path, self.pracownik_id, confirmation=report['confirmation']), self,
+            )
+        except Exception as error:
+            QMessageBox.warning(self, title, str(error) if isinstance(error, (ValueError, PermissionError))
+                                else "Nie udało się odczytać lub zapisać rejestru umów.")
+            return
+        self._refresh()
+        QMessageBox.information(
+            self, title, f"Uzupełniono firm: {result['updated']}. Dodano notatek: {result['notes']}. "
+            f"Pominięto wierszy: {result['skipped']}.",
+        )
 
     def _import_without_verification(self):
         if getattr(self, '_company_import_active', False) or (self._current_worker and self._current_worker.isRunning()):

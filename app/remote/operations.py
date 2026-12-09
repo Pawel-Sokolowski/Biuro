@@ -1,5 +1,9 @@
 """Explicit service API catalogue. Unlisted operations are rejected before import/invocation."""
 OPERATIONS = {
+ 'app.companies.contract_register_import.import_contract_register': {
+     'actors': ['actor_id'], 'arguments': ['filepath', 'actor_id', 'confirmation'], 'capability': 'admin',
+     'files': {'filepath': 'input'}, 'function': 'import_contract_register',
+     'module': 'app.companies.contract_register_import'},
  'app.companies.accounting_records.register_context': {'actors': ['actor_id'], 'arguments': ['actor_id'],
      'capability': 'tab:Klienci', 'function': 'register_context', 'module': 'app.companies.accounting_records'},
  'app.companies.accounting_records.remember_register_company': {'actors': ['actor_id'], 'arguments': ['actor_id', 'company_id'],

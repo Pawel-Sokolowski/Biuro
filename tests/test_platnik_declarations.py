@@ -186,6 +186,32 @@ class PlatnikDeclarationSnapshotTests(DbTestCase):
              patch('app.integrations.platnik.declarations.fetch', return_value=rows):
             return import_months(['2026-10', '2026-11'], company_ids=[self.company])
 
+    def test_contributions_display_and_filter_individual_civil_partners(self):
+        from app.accounting.accounting_ui import AccountingPage
+        from app.db.dao_companies import save_partner
+
+        civil = self.make_company('Firma s.c.', nip='6666666666', forma_dzialalnosci='Spółka cywilna')
+        save_partner(civil, {'imie_pierwsze': 'Anna', 'nazwisko': 'Test', 'nip': '777-777-77-77'})
+        save_partner(civil, {'imie_pierwsze': 'Jan', 'nazwisko': 'Próba', 'nip': '8888888888'})
+        page = AccountingPage(self.admin, department='payroll')
+        self.addCleanup(page.close)
+        month = page.month.monthText()
+        selector = page.report_selectors['payroll']
+        selector.setCurrentIndex(selector.findData('contributions'))
+        page.contribution_scope.setCurrentIndex(page.contribution_scope.findData('owner'))
+        page.render(list_accounting(self.admin, month), month)
+        page.search.setText('Firma s.c.')
+        table = page.contribution_table
+        self.assertEqual({(table.item(i, 0).text(), table.item(i, 1).text()) for i in range(table.rowCount())},
+                         {('Firma s.c. — Anna Test', '7777777777'), ('Firma s.c. — Jan Próba', '8888888888')})
+        page.search.setText('Anna 7777777777')
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, 0).text(), 'Firma s.c. — Anna Test')
+        page.search.setText('Firma s.c.')
+        page.contribution_scope.setCurrentIndex(page.contribution_scope.findData('company'))
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, 0).text(), 'Firma s.c.')
+
     def test_scheduled_reads_share_payer_candidates_but_keep_independent_results(self):
         from app.integrations.platnik.declarations import worker_job
 

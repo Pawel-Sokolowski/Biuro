@@ -16,7 +16,8 @@ from app.integrations.platnik.gui_evidence import ERRORS, OPTIONAL_COLUMNS, REQU
 
 MODULE = 'app.integrations.platnik.gui_agent'
 LOGGER = logging.getLogger(__name__)
-JOB_TIMEOUT = 75
+# The PostgreSQL queue lease is 120 seconds. Leave time to save the outcome.
+JOB_TIMEOUT = 105
 
 
 def load_view(config, backend, required, optional):
@@ -48,6 +49,29 @@ def load_config(path, *, full=True):
     return validate_config(json.loads(path.read_text(encoding='utf-8-sig')), full=full)
 
 
+def validate_certificate_driver_pin(driver, platnik_exe):
+    keys = {'executable', 'title', 'class_name', 'button'}
+    if (not isinstance(driver, dict) or driver.keys() != keys
+            or any(not isinstance(value, str) or not value.strip() for value in driver.values())):
+        raise ValueError('Podaj pełną ścieżkę, dokładny tytuł, klasę okna i przycisk PIN sterownika certyfikatu.')
+    driver_exe = Path(driver['executable'])
+    if (not driver_exe.is_absolute() or driver_exe.suffix.lower() != '.exe'
+            or not driver_exe.is_file() or driver_exe.resolve() == platnik_exe):
+        raise ValueError('Podaj osobny plik EXE zainstalowanego sterownika certyfikatu.')
+    return {**driver, 'executable': driver_exe.resolve()}
+
+
+def load_certificate_driver_pin(platnik_exe):
+    profile = default_profile()
+    try:
+        data = json.loads(profile.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and 'certificate_driver_pin' in data:
+        return validate_certificate_driver_pin(data['certificate_driver_pin'], platnik_exe)
+    return None
+
+
 def validate_config(config, *, full=True):
     if not isinstance(config, dict):
         raise ValueError('Nieprawidłowy profil Płatnika.')
@@ -67,6 +91,10 @@ def validate_config(config, *, full=True):
         if not launcher.is_absolute() or launcher.suffix.lower() != '.exe' or not launcher.is_file():
             raise ValueError('Podaj pełną ścieżkę do programu uruchamiającego Płatnika (.exe).')
         result['launcher'] = launcher.resolve()
+    if 'certificate_driver_pin' in config:
+        result['certificate_driver_pin'] = validate_certificate_driver_pin(
+            config['certificate_driver_pin'], result['executable'],
+        )
     if not full:
         return result
     view = load_view(config, backend, REQUIRED_COLUMNS, OPTIONAL_COLUMNS)

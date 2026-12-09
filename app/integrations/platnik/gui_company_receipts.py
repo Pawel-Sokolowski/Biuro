@@ -96,14 +96,14 @@ def _find_row(grid, headings, value, engine):
     raise RowNotFound
 
 
-def _edit_text(edit):
+def _edit_text(edit, *, limit=128):
     from ctypes import WinDLL, addressof, byref, c_size_t, create_unicode_buffer, wintypes
 
     send = WinDLL('user32', use_last_error=True).SendMessageTimeoutW
     send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
                      wintypes.UINT, wintypes.UINT, wintypes.LPVOID]
     send.restype = wintypes.LPARAM
-    buffer = create_unicode_buffer(128)
+    buffer = create_unicode_buffer(limit)
     length = c_size_t()
     if send(edit.handle, 0x000D, len(buffer), addressof(buffer), 0x0002, 750, byref(length)):  # WM_GETTEXT
         return buffer.value
@@ -124,10 +124,20 @@ def _selected_nip(picker, expected, engine):
     return False
 
 
-def _context_loaded(main, symbol, engine):
-    notice = _window(main.process_id(), 'TfKomunikatBox')
+def _context_loaded(main, symbol, engine, *, checked_notices=None):
+    pid = main.process_id()
+    notice = _window(pid, 'TfKomunikatBox')
     if notice and notice.is_enabled():
-        acknowledge_correction_deadline_notice(notice, engine)
+        if checked_notices is None or notice.handle not in checked_notices:
+            if checked_notices is not None:
+                checked_notices.add(notice.handle)
+            try:
+                acknowledge_correction_deadline_notice(notice, engine)
+            except Exception:
+                # The operator may close the dialog while its controls are being read.
+                live_notice = _window(pid, 'TfKomunikatBox')
+                if live_notice is not None and live_notice.handle == notice.handle:
+                    raise
         return False
     if main.is_enabled():
         title = re.fullmatch(r'płatnik\s+[-–—]\s+(.+)', label(main.window_text()))
@@ -135,16 +145,31 @@ def _context_loaded(main, symbol, engine):
     return False
 
 
+def _is_correction_deadline_text(text):
+    normalized = ''.join(char for char in unicodedata.normalize('NFKD', label(text))
+                         if not unicodedata.combining(char)).replace('ł', 'l')
+    correction = re.search(r'dokumentow (?:rozliczeniowych )?korygujacych|korekt dokumentow rozliczeniowych',
+                           normalized)
+    return bool(('termin' in normalized and correction)
+                or ('nie mozna korygowac dokumentow rozliczeniowych' in normalized and '2021' in normalized))
+
+
 def acknowledge_correction_deadline_notice(notice, engine):
     if (notice.element_info.class_name.casefold() != 'tfkomunikatbox'
             or not notice.is_enabled()):
         return False
-    text = label(' '.join(word for box in notice.descendants(class_name='TRichEdit')
-                          for line in read_control(box, engine) for word, _ in line))
-    normalized = ''.join(char for char in unicodedata.normalize('NFKD', text)
-                         if not unicodedata.combining(char)).replace('ł', 'l')
-    if 'termin' not in normalized or 'dokumentow korygujacych' not in normalized:
-        return False
+    boxes = [box for box in notice.descendants(class_name='TRichEdit') if box.is_visible()]
+    for box in boxes:
+        text = box.window_text()
+        if isinstance(text, str) and _is_correction_deadline_text(text):
+            break
+        with suppress(Exception):
+            if _is_correction_deadline_text(_edit_text(box, limit=4096)):
+                break
+    else:
+        text = ' '.join(word for box in boxes for line in read_control(box, engine) for word, _ in line)
+        if not _is_correction_deadline_text(text):
+            return False
     if button := dialog_button(notice, 'OK'):
         press_button(notice, button)
         return True
@@ -168,8 +193,11 @@ def select_company(main, payer, engine, *, open_sent_sets=True):
     if not _selected_nip(picker, payer['nip'], engine):
         raise ReadError('ProfileMismatch', detail='Nie udało się potwierdzić NIP-u wybranego płatnika.')
     click_on_control(grid, point, double=True)
-    _wait(lambda: _context_loaded(main, payer['symbol'], engine) and not _window(pid, 'TfWybierzPlatnika'),
-          'Płatnik nie potwierdził zmiany kontekstu płatnika.')
+    checked_notices = set()
+    _wait(lambda: _context_loaded(main, payer['symbol'], engine, checked_notices=checked_notices)
+          and not _window(pid, 'TfWybierzPlatnika'),
+          'Płatnik nie potwierdził zmiany płatnika. Zamknij komunikat i sprawdź nazwę płatnika w głównym oknie.',
+          timeout=45)
     if open_sent_sets:
         _key(main, '{F7}')
 

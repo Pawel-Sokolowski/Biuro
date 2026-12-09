@@ -116,6 +116,36 @@ class HolidayMailingDataTests(DbTestCase):
         self.assertEqual(row['moze_skorzystac'], 'Tak — 1 z 2 wspólników')
         self.assertEqual([person['status'] for person in row['eligibility']], ['used', 'eligible'])
 
+        from app.accounting.holiday_ui import ContributionHolidays
+        from app.integrations.platnik.holiday_tracking import save_field
+
+        parties = {person['nip']: str(person['id']) for person in get_partners(company)}
+        first, second = '3333333333', '4444444444'
+        save_field(1, 2026, company, 'zlozone', 'Wcześniejszy stan spółki', 0)
+        save_field(1, 2026, company, 'zlozone', 'Tak, 9.11', 0, person_id=parties[first])
+        payload = read_tracking_year(1, 2026, MONTH, split_partners=True)
+        people = {entry['nip']: entry for entry in payload['rows'] if entry['firma_id'] == company}
+        self.assertEqual(set(people), {first, second})
+        self.assertEqual(people[first]['firma'], 'Spółka testowa — Pierwsza Test')
+        self.assertEqual(people[first]['moze_skorzystac'], 'Wykorzystano według RCA')
+        self.assertEqual(people[first]['zlozone'], 'Tak, 9.11')
+        self.assertEqual(people[first]['miesiac'], '9')
+        self.assertEqual(people[second]['moze_skorzystac'], 'Tak')
+        self.assertIsNone(people[second]['zlozone'])
+        self.assertIsNone(people[second]['miesiac'])
+        self.assertEqual(people[second]['rca_holidays'], [])
+        self.assertEqual(people[second]['shared_notes']['zlozone']['value'], 'Wcześniejszy stan spółki')
+        with self.assertRaises(ValueError):
+            save_field(1, 2026, self.company, 'zlozone', 'Obcy wspólnik', 0, person_id=parties[first])
+
+        panel = ContributionHolidays(1)
+        self.addCleanup(panel.close)
+        panel.loaded(payload)
+        panel.search.setText('pierwsza')
+        self.assertEqual(panel.table.rowCount(), 1)
+        self.assertEqual(panel.table.item(0, 0).text(), 'Spółka testowa — Pierwsza Test')
+        self.assertIn('Wcześniejszy wspólny wpis spółki', panel.table.item(0, 3).toolTip())
+
     def test_no_rws_does_not_mean_entitled_until_verified_and_changes_are_audited(self):
         company = next(c for c in self.candidates() if c['id']==self.company)
         self.assertEqual(company['holiday_addresses']['eligible'],'')

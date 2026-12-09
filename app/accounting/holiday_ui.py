@@ -9,7 +9,9 @@ from PyQt6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QSpinBox,QLi
     QDialog,QDialogButtonBox,QPlainTextEdit,QMessageBox)
 from app.integrations.platnik.holiday_tracking import read_tracking_year,save_field,WorksheetConflict
 from app.companies.holiday_eligibility import default_relief_month, ELIGIBILITY_LABELS
-from app.companies.company_names import company_display_name, resolve_report_company_names
+from app.companies.company_names import (
+    company_display_name, company_partner_label, resolve_report_company_names,
+)
 from app.remote.state import client
 from app.utils.background import TaskRunner,CommandRunner
 from app.utils.month_names import MONTHS_PL, display_months
@@ -61,8 +63,9 @@ class ContributionHolidays(QWidget):
         bar.addWidget(self.year)
         connection = client()
         features = getattr(connection, 'server_features', ())
-        self.has_eligibility = connection is None or (
-            isinstance(features, (set, frozenset, list, tuple)) and 'holiday_worksheet_eligibility' in features)
+        features = features if isinstance(features, (set, frozenset, list, tuple)) else ()
+        self.has_eligibility = connection is None or 'holiday_worksheet_eligibility' in features
+        self.split_partners = connection is None or 'holiday_partner_rows' in features
         month_label = QLabel('Miesiąc oceny:')
         self.eligibility_month = QComboBox()
         self.eligibility_month.addItems(MONTHS_PL)
@@ -73,7 +76,7 @@ class ContributionHolidays(QWidget):
         bar.addWidget(month_label)
         bar.addWidget(self.eligibility_month)
         self.search = QLineEdit()
-        self.search.setPlaceholderText('Szukaj firmy, NIP-u lub stanu')
+        self.search.setPlaceholderText('Szukaj firmy, wspólnika, NIP-u lub stanu')
         self.search.textChanged.connect(self.filter_rows)
         bar.addWidget(self.search)
         self.active = QCheckBox('Tylko aktualne zwolnienia')
@@ -94,7 +97,7 @@ class ContributionHolidays(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
         self.table = FrozenFirstColumnTable(0, 1 + len(WORKSHEET_COLUMNS))
-        self.table.setHorizontalHeaderLabels(['Firma', *[label for _, label in WORKSHEET_COLUMNS]])
+        self.table.setHorizontalHeaderLabels(['Firma / wspólnik', *[label for _, label in WORKSHEET_COLUMNS]])
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -116,11 +119,14 @@ class ContributionHolidays(QWidget):
         self.eligibility_month.blockSignals(False)
         self.refresh()
 
+    def assessment_month(self):
+        return f'{self.year.value()}-{self.eligibility_month.currentIndex() + 1:02d}'
+
     def refresh(self,*_):
         if self.saving:
             return
         year = self.year.value()
-        month = f'{year}-{self.eligibility_month.currentIndex() + 1:02d}' if self.has_eligibility else None
+        month = self.assessment_month() if self.has_eligibility else None
         if self.loaded_year != year or self.loaded_month != month:
             self.payload = {}
             self.table.setRowCount(0)
@@ -129,7 +135,8 @@ class ContributionHolidays(QWidget):
         self.reader.submit(lambda: self._read_year(args), self.loaded, self.failed)
 
     def _read_year(self, args):
-        payload = read_tracking_year(self.actor_id, *args)
+        options = {'split_partners': True} if self.split_partners else {}
+        payload = read_tracking_year(self.actor_id, *args, **options)
         companies = resolve_report_company_names(payload.get('companies', []), self.actor_id)
         return {**payload, 'companies': companies}
 
@@ -138,7 +145,8 @@ class ContributionHolidays(QWidget):
         self.payload = {**payload}
         for key in ('rows', 'source_rows'):
             self.payload[key] = [
-                {**row, 'firma': names.get(row.get('firma_id')) or row.get('firma')}
+                {**row, 'firma': company_partner_label(names[row['firma_id']], row.get('partner_name'))
+                 if row.get('firma_id') in names else row.get('firma')}
                 for row in payload.get(key, [])
             ]
         self.loaded_year = self.year.value()
@@ -181,7 +189,7 @@ class ContributionHolidays(QWidget):
         self.table.setRowCount(len(rows))
         for index,row in enumerate(rows):
             values = [row.get('firma'), *[self._worksheet_value(row, field) for field, _ in WORKSHEET_COLUMNS]]
-            info = f"NIP: {row.get('nip','—')}\n"
+            info = f"NIP płatnika: {row.get('nip') or '—'}\n"
             for item in row.get('rca_holidays', []):
                 confirmation = 'wysyłka potwierdzona w źródle' if item['sent'] else 'wysyłka do sprawdzenia'
                 info += f"RCA {item['code']}: {display_months(item['month'])}, {confirmation}.\n"
@@ -213,6 +221,9 @@ class ContributionHolidays(QWidget):
                         item.setForeground(QColor('#172b4d'))
                     else:
                         detail += '\nDane źródłowe / brak wpisu biura.'
+                    shared_value = (row.get('shared_notes') or {}).get(field, {}).get('value')
+                    if shared_value is not None:
+                        detail += f'\nWcześniejszy wspólny wpis spółki: {shared_value}'
                 item.setToolTip(detail)
                 if column==len(values)-1 and row.get('decyzja') is None and row.get('statuses')==['N']:
                     item.setForeground(QColor('#7c7c7c'))
@@ -240,7 +251,7 @@ class ContributionHolidays(QWidget):
         rows = self.payload.get('source_rows',[])
         fields = ('firma','nip','imiona_nazwiska','bazowy_kod_ubezpieczenia','kod_ulgi','rok','miesiac','status_zrodlowy','source_id')
         table = FrozenFirstColumnTable(len(rows),len(fields))
-        table.setHorizontalHeaderLabels(['Firma','NIP','Imię i nazwisko','Kod bazowy','Kod ulgi','Rok','Miesiąc','Status RWS','ID RWS'])
+        table.setHorizontalHeaderLabels(['Firma / wspólnik','NIP','Imię i nazwisko','Kod bazowy','Kod ulgi','Rok','Miesiąc','Status RWS','ID RWS'])
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         for index,row in enumerate(rows):
             for column,field in enumerate(fields):
@@ -267,7 +278,8 @@ class ContributionHolidays(QWidget):
         year = self.loaded_year
         if field == 'moze_skorzystac' and self.loaded_month:
             from app.email.holiday_conditions_dialog import HolidayConditionsDialog
-            dialog = HolidayConditionsDialog(self.actor_id, row['firma_id'], self.loaded_month, self)
+            dialog = HolidayConditionsDialog(self.actor_id, row['firma_id'], self.loaded_month, self,
+                                             person_id=row.get('person_id'))
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self.refresh()
             return
@@ -283,6 +295,12 @@ class ContributionHolidays(QWidget):
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setWordWrap(True)
         layout.addWidget(label)
+        shared_value = (row.get('shared_notes') or {}).get(field, {}).get('value')
+        if shared_value is not None:
+            shared = QLabel(f'Wcześniejszy wspólny wpis spółki: {shared_value}')
+            shared.setTextFormat(Qt.TextFormat.PlainText)
+            shared.setWordWrap(True)
+            layout.addWidget(shared)
         value = display_months(row.get(field)) if field=='miesiac' else row.get(field)
         edit = QPlainTextEdit(str(value or ''))
         layout.addWidget(edit)
@@ -304,7 +322,8 @@ class ContributionHolidays(QWidget):
         self.reader.invalidate()
         self.set_saving(True)
         try:
-            self.writer.submit(lambda: save_field(self.actor_id,year,company_id,field,value,revision),
+            options = {'person_id': row['person_id']} if row.get('person_id') else {}
+            self.writer.submit(lambda: save_field(self.actor_id,year,company_id,field,value,revision,**options),
                                self.saved,self.save_failed)
         except Exception as error:
             self.save_failed(error)

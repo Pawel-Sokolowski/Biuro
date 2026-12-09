@@ -8,10 +8,11 @@ from time import monotonic, sleep
 from app.integrations.platnik.gui_company_receipts import (
     RowNotFound, acknowledge_correction_deadline_notice, select_company,
 )
+from app.integrations.platnik.gui_agent import load_certificate_driver_pin
 from app.integrations.platnik.gui_desktop import accessible_window, main_window, menu_label, post_menu, process_image
 from app.integrations.platnik.gui_evidence import ERRORS, ReadError
 from app.integrations.platnik.gui_filing import (
-    POPUP_CLASSES, click_accessible, desktop_windows, filing_config, menu_popups, open_accessible_menu,
+    POPUP_CLASSES, CertificateDriverPin, click_accessible, desktop_windows, filing_config, menu_popups, open_accessible_menu,
     press_button, submit_pin,
 )
 from app.integrations.platnik.gui_menu_text import click_caption, menu_ocr
@@ -315,10 +316,12 @@ def _open_update_menu(main):
         ))
 
 
-def _process_dialogs(main_handle, pid, executable):
+def _process_dialogs(main_handle, pid, executable, *, windows=None):
     if process_image(pid) != executable:
         raise ReadError('AppUnavailable')
-    return [window for window in desktop_windows() if window.process_id() == pid and window.handle != main_handle
+    if windows is None:
+        windows = desktop_windows()
+    return [window for window in windows if window.process_id() == pid and window.handle != main_handle
             and window.element_info.class_name not in INFRASTRUCTURE_WINDOWS]
 
 
@@ -370,10 +373,12 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
                           wait_for_operator=False, notice=None, stop=None, engine=None):
     pid = main.process_id()
 
-    def dialogs():
-        return _process_dialogs(main.handle, pid, executable)
+    def dialogs(windows=None):
+        return _process_dialogs(main.handle, pid, executable, windows=windows)
 
     _require_free_main(main, dialogs)
+    driver_config = load_certificate_driver_pin(executable)
+    driver_pin = CertificateDriverPin(driver_config, pid) if driver_config else None
     _open_update_menu(main)
     deadline = monotonic() + 15
     while monotonic() < deadline:
@@ -404,7 +409,24 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
     update_class = update.element_info.class_name
     authorization = _DownloadAuthorization()
     while monotonic() < deadline:
-        current = dialogs()
+        checking_driver = driver_pin is not None and authorization.sign_started and not authorization.sent
+        visible = desktop_windows() if checking_driver else None
+        current = dialogs(visible)
+        if checking_driver:
+            if stop is not None and stop.is_set():
+                return _UpdateOutcome('Przerwano oczekiwanie na podpis certyfikatem.')
+            driver_message = driver_pin.advance(visible)
+            if driver_message is not None:
+                if driver_message:
+                    if not wait_for_operator:
+                        return _UpdateOutcome(driver_message)
+                    if not waiting_for_operator:
+                        waiting_for_operator = True
+                        deadline = max(deadline, operator_deadline)
+                        if notice is not None:
+                            notice(driver_message + ' Biuro poczeka na obsłużenie komunikatu.')
+                sleep(POLL_INTERVAL)
+                continue
         update = next((dialog for dialog in current if dialog.handle == handle), None)
         other = [dialog for dialog in current if dialog.handle != handle and dialog.is_enabled()]
         if other:

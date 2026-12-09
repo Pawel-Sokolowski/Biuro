@@ -18,9 +18,10 @@ def month_label(month):
 
 
 class HolidayConditionsDialog(QDialog):
-    def __init__(self,actor_id,company_id,month,parent=None):
+    def __init__(self,actor_id,company_id,month,parent=None,*,person_id=None):
         super().__init__(parent)
         self.actor_id,self.company_id,self.month = actor_id,company_id,month
+        self.person_id = person_id
         self.reader,self.writer = TaskRunner(self),CommandRunner(self)
         self.people = []
         self.saving = False
@@ -97,7 +98,8 @@ class HolidayConditionsDialog(QDialog):
         self.reader.submit(lambda:read_conditions(actor_id,company_id,month),self.loaded,self.failed)
 
     def loaded(self,payload):
-        self.people = payload['people']
+        self.people = [person for person in payload['people']
+                       if self.person_id is None or person['id'] == self.person_id]
         self.person.blockSignals(True)
         self.person.clear()
         for person in self.people:
@@ -124,7 +126,8 @@ class HolidayConditionsDialog(QDialog):
         self.income_button.setEnabled(bool(self.income_lookup and not self.saving and not self.income_busy
                                            and person and person['payer_nip'] and not person.get('entity_excluded')))
         if not person:
-            self.status.setText('Brak osób. Uzupełnij wspólników spółki cywilnej w kartotece firmy.')
+            self.status.setText('Wspólnik nie należy już do tej spółki.' if self.person_id else
+                                'Brak osób. Uzupełnij wspólników spółki cywilnej w kartotece firmy.')
             self.evidence.hide()
             return
         values = person['values']
@@ -135,12 +138,14 @@ class HolidayConditionsDialog(QDialog):
             widget.setCurrentIndex(index)
         evidence = person.get('platnik_evidence', {})
         hints = []
+        if codes := person.get('reference_codes'):
+            hints.append('Tytuły w rejestrze Płatnika za miesiąc odniesienia: ' + ', '.join(codes) + '.')
         if type(count := evidence.get('dra_insured_count')) is int:
             hints.append(f'Potwierdzona DRA wykazuje {count} ubezpieczonych. Zweryfikuj liczbę za cały miesiąc odniesienia.')
         if evidence.get('owner_social_reported') is True:
             hints.append('Potwierdzony imienny RCA wykazuje składki emerytalne, rentowe i wypadkowe.')
-        if not hints and (values.get('insured_count') is None or values.get('social') is None):
-            hints.append('Wczytaj deklaracje Płatnika przez SQL za miesiąc odniesienia, aby sprawdzić DRA i imienny RCA.')
+        if not evidence and (values.get('insured_count') is None or values.get('social') is None):
+            hints.append('W zestawieniu Wakacje składkowe użyj „Pobierz z Płatnika”, aby odczytać DRA i RCA za miesiąc odniesienia.')
         self.evidence.setText(' '.join(hints))
         self.evidence.setVisible(bool(hints))
         self.status.setText('; '.join(person['reasons']) +
@@ -181,9 +186,14 @@ class HolidayConditionsDialog(QDialog):
                     amounts.append(f'{form} — do weryfikacji')
                 else:
                     amount = f"{Decimal(entry['amount']):,.2f}".replace(',', ' ').replace('.', ',')
-                    qualifier = '' if entry['complete'] else ' (część przychodu)'
-                    amounts.append(f'{form} {amount} zł{qualifier}')
-            lines.append(f'{year} · ' + (', '.join(amounts) or 'brak potwierdzonego zeznania z kwotą przychodu'))
+                    qualifiers = []
+                    if not entry['complete']:
+                        qualifiers.append('kwota do weryfikacji')
+                    if entry.get('filing_evidence') is False:
+                        qualifiers.append('zapis Enovy, wysyłka poza odczytem')
+                    label = f"{form} {amount} zł"
+                    amounts.append(f"{label} ({'; '.join(qualifiers)})" if qualifiers else label)
+            lines.append(f'{year} · ' + (', '.join(amounts) or 'brak zapisanej deklaracji PIT z kwotą w Enovie'))
         limit = self.income_payload['limit']
         rate_date = self.income_payload['rate_date']
         if limit is not None:

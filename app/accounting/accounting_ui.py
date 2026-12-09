@@ -14,7 +14,9 @@ from app.integrations.enova.accounting import (list_accounting, decoded, documen
 from app.integrations.enova.jpk import STATUSES
 from app.companies.cennik_keys import company_accounting_type
 from app.companies.identities import is_civil
-from app.companies.company_names import company_display_name, resolve_report_company_names, short_company_display_name
+from app.companies.company_names import (
+    company_display_name, company_partner_label, resolve_report_company_names, short_company_display_name,
+)
 from app.integrations.enova.document_counts import normalize_nip
 from app.integrations.enova.document_types import PURCHASE_SYMBOLS, SALES_SYMBOLS
 from app.utils.background import CommandRunner, TaskRunner
@@ -199,6 +201,12 @@ class AccountingPage(QWidget):
             if department == 'accounting':
                 self.comparison_tables[department] = self._new_table()
                 self._add_report(department, 'Poprzedni miesiąc', 'comparison', self.comparison_tables[department])
+                from app.accounting.annual_document_limit_ui import AnnualDocumentLimitPanel
+                self.annual_document_limit_panel = AnnualDocumentLimitPanel(actor_id, sections)
+                self._add_report(
+                    department, 'Dokumenty ponad limit (suma roczna)',
+                    'annual_document_limits', self.annual_document_limit_panel,
+                )
             declaration_panel = QWidget()
             declaration_layout = QVBoxLayout(declaration_panel)
             selector = QComboBox()
@@ -260,7 +268,7 @@ class AccountingPage(QWidget):
                 self._add_report(department, 'e-ZLA', 'ezla', self.ezla_panel)
                 from app.accounting.holiday_ui import ContributionHolidays
                 self.holiday_panel = ContributionHolidays(actor_id,self)
-                self._add_report(department,'Wakacje składkowe — Płatnik (rocznie)','holidays',self.holiday_panel)
+                self._add_report(department,'Wakacje składkowe (rocznie)','holidays',self.holiday_panel)
                 from app.accounting.annual_zus_ui import AnnualZusPanel
                 self.annual_zus_panel = AnnualZusPanel(actor_id, self)
                 self._add_report(department, 'ZUS IWA — Płatnik (rocznie)', 'annual:IWA', self.annual_zus_panel)
@@ -271,7 +279,7 @@ class AccountingPage(QWidget):
         layout.addWidget(self.tabs)
         from app.accounting.refresh_ui import CheckingRefreshControls
         self.refresh_controls = CheckingRefreshControls(actor_id,self.refresh_companies,self.selected_company_ids,
-            lambda kind:self.holiday_panel.year.value() if kind=='platnik' else
+            lambda kind:self.holiday_refresh_period() if kind=='platnik' else
             self.annual_zus_panel.year.value() if kind=='platnik_annual' else self.month.monthText(),self.refresh_async,self)
         layout.addWidget(self.refresh_controls)
         self.source_note = QLabel()
@@ -392,19 +400,24 @@ class AccountingPage(QWidget):
         department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
         return self.report_selectors[department].currentData() == 'annual_tax'
 
+    def annual_document_limits_selected(self):
+        return (self.tabs.currentIndex() == 0 and
+                self.report_selectors['accounting'].currentData() == 'annual_document_limits')
+
     def contributions_selected(self):
         return self.tabs.currentIndex() == 1 and self.report_selectors['payroll'].currentData() == 'contributions'
 
     def update_period_controls(self,*_):
         annual_tax = self.annual_tax_selected()
-        annual = annual_tax or self.yearly_selected() or self.annual_zus_selected()
+        annual_document_limits = self.annual_document_limits_selected()
+        annual = annual_tax or annual_document_limits or self.yearly_selected() or self.annual_zus_selected()
         contributions = self.contributions_selected()
         for widget in (self.month,self.tax_filter,self.source_note):
             widget.setVisible(not annual)
         for widget in (self.attention, self.message):
             widget.setVisible(not annual and not contributions)
         if hasattr(self,'refresh_controls'):
-            self.refresh_controls.setVisible(not annual_tax)
+            self.refresh_controls.setVisible(not annual_tax and not annual_document_limits)
             payroll = self.tabs.currentIndex()==1
             self.refresh_controls.buttons['enova'].setVisible(not annual and not contributions)
             self.refresh_controls.buttons['ezla'].setVisible(payroll and not annual and not contributions)
@@ -412,11 +425,20 @@ class AccountingPage(QWidget):
             self.refresh_controls.buttons['platnik_annual'].setVisible(self.annual_zus_selected())
             self.refresh_controls.buttons['platnik_declarations'].setVisible(payroll and not annual)
 
+    def holiday_refresh_period(self):
+        from app.remote.state import client
+        connection = client()
+        if connection is None or 'holiday_source_refresh' in connection.server_features:
+            return self.holiday_panel.assessment_month()
+        return self.holiday_panel.year.value()
+
     def refresh_companies(self):
         if self.yearly_selected():
             return self.holiday_panel.payload.get('companies',[])
         if self.annual_zus_selected():
             return self.annual_zus_panel.companies()
+        if self.annual_document_limits_selected():
+            return self.annual_document_limit_panel.rows
         department = 'payroll' if self.tabs.currentIndex() == 1 else 'accounting'
         if self.annual_tax_selected():
             return self.annual_tax_panels[department].rows
@@ -427,6 +449,7 @@ class AccountingPage(QWidget):
         department = 'payroll' if self.tabs.currentIndex()==1 else 'accounting'
         key = self.report_selectors[department].currentData() or 'documents'
         table = (self.annual_tax_panels[department].table if key == 'annual_tax' else
+                 self.annual_document_limit_panel.table if key == 'annual_document_limits' else
                  self.annual_zus_panel.table if key.startswith('annual:') else
                  self.holiday_panel.table if key=='holidays' else self.ezla_panel.table if key=='ezla'
                  else self.contribution_table if key=='contributions'
@@ -454,6 +477,9 @@ class AccountingPage(QWidget):
     def refresh_async(self, *_):
         if self.yearly_selected():
             self.holiday_panel.refresh()
+            return
+        if self.annual_document_limits_selected():
+            self.annual_document_limit_panel.refresh()
             return
         if self.annual_zus_selected():
             self.annual_zus_panel.refresh()
@@ -547,6 +573,9 @@ class AccountingPage(QWidget):
         if report == 'annual_tax':
             self.annual_tax_panels[department].set_search(self.search.text())
             return
+        if report == 'annual_document_limits':
+            self.annual_document_limit_panel.set_search(self.search.text())
+            return
         if self.yearly_selected():
             self.holiday_panel.set_company_filter(self.search.text().strip())
             return
@@ -560,10 +589,8 @@ class AccountingPage(QWidget):
         for row in self.rows:
             if selected and (company_accounting_type(row) or 'OTHER') != selected:
                 continue
-            if words:
+            if words and report != 'contributions':
                 haystack = _search_haystack(row)
-                if report == 'contributions' and self.contribution_scope.currentData() == 'owner':
-                    haystack += ' ' + ' '.join(decoded(row.get('platnik_declarations')).get('contributions', {}))
                 if not all(word in haystack for word in words):
                     continue
             rows.append(row)
@@ -608,13 +635,14 @@ class AccountingPage(QWidget):
     def _render_contributions(self, companies):
         scope = self.contribution_scope.currentData()
         table = self.contribution_table
-        headers = ('Firma', 'NIP płatnika', *CONTRIBUTION_COLUMNS.values(), 'Formularz', 'Status wysyłki',
+        headers = ('Firma / wspólnik', 'NIP płatnika', *CONTRIBUTION_COLUMNS.values(), 'Formularz', 'Status wysyłki',
                    'Agent Płatnika')
         if not table.columnCount():
             table.setColumnCount(len(headers))
             table.setHorizontalHeaderLabels(headers)
             table.setColumnHidden(len(headers) - 1, not self.platnik_gui_supported)
         rows = []
+        words = self.search.text().casefold().split()
         for company in companies:
             snapshot = decoded(company.get('platnik_declarations'))
             breakdown = snapshot.get('contributions', {})
@@ -622,14 +650,22 @@ class AccountingPage(QWidget):
                 company_nip = normalize_nip(company.get('nip'))
             except ValueError:
                 company_nip = ''
-            nips = [company_nip]
+            payers = [(company_nip, '')]
             if scope == 'owner' and is_civil(company):
-                nips = [nip for nip in breakdown if nip != company_nip] or ['']
-            for nip in nips:
-                rows.append((company, nip, breakdown.get(nip, {}).get(scope) or {}))
+                payers = [(person['nip'], person['name']) for person in company.get('contribution_partners', [])]
+                known_nips = {nip for nip, _ in payers}
+                payers.extend((nip, 'Wspólnik') for nip in breakdown if nip != company_nip and nip not in known_nips)
+                if not payers:
+                    payers = [('', 'Wspólnik')]
+            company_name = company_display_name(company)
+            search_text = _search_haystack(company)
+            for nip, partner in payers:
+                if all(word in f'{search_text} {partner.casefold()} {nip}' for word in words):
+                    rows.append((company, nip, company_partner_label(company_name, partner),
+                                 breakdown.get(nip, {}).get(scope) or {}))
         table.setRowCount(len(rows))
-        for index, (company, nip, report) in enumerate(rows):
-            name = _item(company_display_name(company))
+        for index, (company, nip, label, report) in enumerate(rows):
+            name = _item(label)
             name.setData(Qt.ItemDataRole.UserRole, company['id'])
             cells = [name, _item(nip or None)]
             for key in CONTRIBUTION_COLUMNS:

@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from app.companies.company_names import company_display_name
+from app.companies.company_names import company_display_name, partner_display_name
 from app.db.dao_conn import get_conn
 from app.security.authorization import allowed_tabs, assigned_company_ids, can
 from app.utils.crypto import encrypt_password, decrypt_password
@@ -197,7 +197,7 @@ def _people(company, partners=None):
     if is_civil(company):
         if partners is None:
             partners = get_partners(company['id'])
-        return [{'id':str(p['id']), 'name':' '.join(filter(None, (p.get('imie_pierwsze'),p.get('nazwisko')))) or 'Wspólnik',
+        return [{'id':str(p['id']), 'name':partner_display_name(p),
                  'payer_nip':_nip(p.get('nip')), 'email':p.get('email') or ''} for p in partners]
     kind = str(company.get('forma_dzialalnosci') or '').strip().casefold()
     excluded = (kind.startswith(('spółka','spolka','sp.','sp z','spółdziel','fundac','stowarz'))
@@ -245,7 +245,8 @@ def worksheet_assessments(companies, period, notes, annual_rca):
             nip = person['payer_nip']
             status, reasons = assess_person(person, profiles.get(person['id'], {}), rws_by_nip.get(nip, ()),
                                             period, notes.get(company_id, {}), rca, now_month=now)
-            assessments.append({'name': person['name'], 'status': status, 'reasons': reasons,
+            assessments.append({'person_id': person['id'], 'payer_nip': nip,
+                                'name': person['name'], 'status': status, 'reasons': reasons,
                                 'rca_sent': status == 'used' and _confirmed_rca(_payer_rca(rca, nip))})
         if not assessments:
             assessments.append({'name': company_display_name(company), 'status': 'review', 'rca_sent': False,
@@ -364,16 +365,27 @@ def read_conditions(actor_id, company_id, month):
     current_rows, previous_rows = _source_rows(stored.get(snapshot_key)), _source_rows(stored.get(previous_key))
     from app.db.checking_storage import read_snapshot
     from app.integrations.platnik.declarations import decoded_snapshot
+    from app.integrations.platnik.insurance import SOURCE as INSURANCE_SOURCE
     with get_conn() as conn:
         annual_rca = rca_holidays(conn, [company_id], period['year']).get(company_id, ())
         reference = read_snapshot(conn, 'platnik_declarations', company_id, period['reference_month'])
+        registry = read_snapshot(conn, INSURANCE_SOURCE, company_id, '')
+    start, end = month_bounds(period['reference_month'])
+    registered_codes = {}
+    for entry in decoded_snapshot(registry).get('periods', ()):
+        if entry['from'] < end and (not entry['until'] or start < entry['until']):
+            registered_codes.setdefault(entry['nip'], set()).add(entry['code'])
     contributions = decoded_snapshot(reference).get('contributions', {})
     for person in people:
         profile = profiles.get(person['id'], {})
         rows = [r for r in current_rows if person['payer_nip'] and r.get('nip')==person['payer_nip']]
         historical = [r for r in previous_rows if person['payer_nip'] and r.get('nip')==person['payer_nip']]
         person['values'] = profile if profile.get('payer_nip')==person['payer_nip'] else {}
-        person['suggested_code'] = _suggested_code(person,notes,rows or historical)
+        codes = sorted(registered_codes.get(person['payer_nip'], ()))
+        person['suggested_code'] = _suggested_code(person,notes,rows or historical) or (
+            codes[0] if len(codes) == 1 and codes[0][:4] not in RELIEF_CODES else ''
+        )
+        person['reference_codes'] = codes
         person['platnik_evidence'] = contributions.get(person['payer_nip'], {}).get('holiday_evidence', {})
         person['revision'] = profile.get('revision',0)
         person['status'],person['reasons'] = assess_person(

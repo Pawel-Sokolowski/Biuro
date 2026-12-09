@@ -158,23 +158,11 @@ def _import_year(year, actor_id=None, *, progress=None, company_ids=None):
     nips = None
     if company_ids is not None:
         from app.db.dao_conn import get_conn
+        from app.integrations.platnik.declarations import payer_mapping
         from app.integrations.platnik.insurance import scope_xml
         with get_conn() as conn:
-            companies = conn.execute('SELECT id,nip FROM firmy').fetchall()
-        selected_ids = set(company_ids)
-        selected = [company for company in companies if company['id'] in selected_ids]
-        if not selected or len(selected) != len(selected_ids):
-            raise ValueError('Nieznana firma w odczycie Płatnika.')
-        nips = {normalize_nip(company['nip']) for company in selected}
-        seen = set()
-        for company in companies:
-            try:
-                nip = normalize_nip(company['nip'])
-            except ValueError:
-                continue
-            if nip in nips and nip in seen:
-                raise ValueError('NIP wybranej firmy występuje w Biuro kilka razy. Uporządkuj przypisania przed odczytem Płatnika.')
-            seen.add(nip)
+            companies = conn.execute('SELECT id,nip,forma_dzialalnosci FROM firmy').fetchall()
+        nips = set(payer_mapping(companies, company_ids))
         query, params = scoped_query(), (scope_xml(nips), year)
     else:
         query, params = QUERY, (year,)
@@ -251,12 +239,19 @@ def read_year(actor_id,year):
             f.nazwa_skrocona,f.nazwa AS nazwa_pelna,f.nip,f.forma_dzialalnosci
             FROM firmy f WHERE f.id=ANY(%s)""", (ids,)).fetchall()
     companies = [dict(row, nazwa=row['nazwa_wyswietlana']) for row in companies]
+    from app.companies.identities import is_civil
+    from app.db.dao_companies import get_partners_for_companies
+    partners = get_partners_for_companies([row['id'] for row in companies if is_civil(row)])
     mapping = {}
-    for row in companies:
-        try:
-            mapping.setdefault(normalize_nip(row['nip']),[]).append(row)
-        except ValueError:
-            pass
+    for company in companies:
+        nips = set()
+        for payer in (company, *partners.get(company['id'], ())):
+            try:
+                nips.add(normalize_nip(payer['nip']))
+            except ValueError:
+                continue
+        for nip in nips:
+            mapping.setdefault(nip, []).append(company)
     rows = json.loads(decrypt_password(value['rows_enc'])) if value.get('rows_enc') else []
     visible = []
     for row in rows:

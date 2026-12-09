@@ -60,6 +60,21 @@ class EnovaHolidayRevenueTests(TestCase):
         self.assertEqual(data['2024']['PIT-36'], {'amount': None, 'complete': False})
         self.assertEqual(data['2025']['PIT-36'], {'amount': None, 'complete': False})
 
+    def test_reads_unique_enova_return_filed_elsewhere_without_presuming_filing(self):
+        record = pit('PIT-36', 32, 2025, {87: 60000}, accepted=False, date=None)
+        result = revenue_by_person([record], {NIP}, [2025])[NIP]
+        self.assertEqual(result['2025']['PIT-36'], {
+            'amount': '60000', 'complete': True, 'filing_evidence': False,
+        })
+        self.assertIsNone(income_suggestion(result, [2024, 2025], Decimal(100000)))
+
+    def test_multiple_unfiled_copies_are_ambiguous(self):
+        records = [pit('PIT-36', 32, 2025, {87: amount}, accepted=False, date=None)
+                   for amount in (60000, 70000)]
+        self.assertEqual(revenue_by_person(records, {NIP}, [2025])[NIP]['2025']['PIT-36'], {
+            'amount': None, 'complete': False, 'filing_evidence': False,
+        })
+
     def test_limit_is_taken_from_the_year_before_the_application(self):
         self.assertEqual(annual_limit(2026), (Decimal('8453400.00'), '2025-12-31'))
         with patch('app.integrations.enova.holiday_revenue.urlopen') as request:

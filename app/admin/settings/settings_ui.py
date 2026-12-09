@@ -4,7 +4,7 @@ from typing import Callable, List, Optional, Tuple
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QScrollArea, QStackedWidget, QTabWidget, QVBoxLayout, QWidget,
 )
 
 
@@ -69,6 +69,7 @@ class GlobalSettingsPage(QWidget):
         main_layout.addWidget(self.database_info)
 
         perms = self.logic.get_user_permissions(self.pracownik_id)
+        admin = is_administrator(self.pracownik_id)
 
         body = QHBoxLayout()
         main_layout.addLayout(body)
@@ -94,9 +95,11 @@ class GlobalSettingsPage(QWidget):
                 ("Role i uprawnienia", RolesSettings, bool(perms.get("can_manage_users"))),
             ]),
             ("Poczta i powiadomienia", [
-                ("Konta e-mail", EmailSettings, True),
-                ("Automatyczne e-maile", _scrollable(ReminderSettings), True),
-                ("Konto systemowe i kalendarz", _scrollable(CalendarAndResetSettings), True),
+                ("Konfiguracja poczty i kalendarza", lambda: self._group(
+                    ("Konta e-mail", EmailSettings),
+                    ("Automatyczne e-maile", _scrollable(ReminderSettings)),
+                    ("Konto systemowe i kalendarz", _scrollable(CalendarAndResetSettings)),
+                ), True),
             ]),
             ("Cenniki i usługi", [
                 ("Cennik księgowość", PricingSettings, bool(can_view_invoices)),
@@ -109,20 +112,21 @@ class GlobalSettingsPage(QWidget):
                 ("KSeF – dostęp i certyfikat", KsefSettings, bool(perms.get("can_view_invoices"))),
             ]),
             ("System", [
-                ("Worker w tle", _scrollable(lambda: WorkerSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("Klucz szyfrowania", _scrollable(lambda: EncryptionSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
+                ("Worker w tle", _scrollable(lambda: WorkerSettings(self.pracownik_id)), admin),
+                ("Klucz szyfrowania", _scrollable(lambda: EncryptionSettings(self.pracownik_id)), admin),
                 ("Import danych", ImportAllSettings, True),
-                ("Enova — połączenie", _scrollable(lambda: EnovaConnectionSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("Saldeo — monitoring i historia", _scrollable(lambda: SaldeoWebSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("Płatnik — połączenie", _scrollable(lambda: PlatnikSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("ZUS — e-ZLA", _scrollable(lambda: EzlaSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
-                ("Enova — liczba dokumentów", _scrollable(lambda: EnovaCountSettings(self.pracownik_id)), is_administrator(self.pracownik_id)),
+                ("Enova — połączenie", _scrollable(lambda: EnovaConnectionSettings(self.pracownik_id)), admin),
+                ("Saldeo — monitoring i historia", _scrollable(lambda: SaldeoWebSettings(self.pracownik_id)), admin),
+                ("Płatnik — połączenie", _scrollable(lambda: PlatnikSettings(self.pracownik_id)), admin),
+                ("ZUS — e-ZLA", _scrollable(lambda: EzlaSettings(self.pracownik_id)), admin),
+                ("Enova — liczba dokumentów", _scrollable(lambda: EnovaCountSettings(self.pracownik_id)), admin),
                 ("Baza danych i kopie", DatabaseSettings, True),
-                ("Logi", LogsSettings, True),
-                ("Audyt i importy", AuditSettings, True),
+                ("Logi i audyt", lambda: self._group(
+                    ("Logi", LogsSettings), ("Audyt i importy", AuditSettings),
+                ), True),
             ]),
         ]
-        if not (is_administrator(self.pracownik_id) or perms.get("can_access_admin_settings")):
+        if not (admin or perms.get("can_access_admin_settings")):
             sections = []
         for section, pages in sections:
             visible = [page for page in pages if page[2]]
@@ -135,6 +139,29 @@ class GlobalSettingsPage(QWidget):
         self.nav.currentRowChanged.connect(self._show_page)
         first_page = next((row for row, factory in enumerate(self._factories) if factory), -1)
         self.nav.setCurrentRow(first_page)
+
+    def _group(self, *pages):
+        tabs = QTabWidget()
+        for name, _ in pages:
+            tabs.addTab(QWidget(), name)
+
+        def open_tab(index):
+            slot = tabs.widget(index)
+            if slot is None:
+                return
+            if (layout := slot.layout()) is not None:
+                self._reload_page(layout.itemAt(0).widget())
+                return
+            page = pages[index][1]()
+            layout = QVBoxLayout(slot)
+            layout.setContentsMargins(0, 0, 0, 0)
+            page.logic = self.logic
+            page.pracownik_id = self.pracownik_id
+            layout.addWidget(page)
+
+        tabs.currentChanged.connect(open_tab)
+        open_tab(0)
+        return tabs
 
     def _add_section(self, name: str):
         item = QListWidgetItem(name.upper())
@@ -169,14 +196,20 @@ class GlobalSettingsPage(QWidget):
             self._built[row] = page
         else:
             page = self._built[row]
-            content = page.widget() if isinstance(page,QScrollArea) else page
-            reload_saved = getattr(content,'reload_saved',None)
-            if callable(reload_saved):
-                try:
-                    reload_saved()
-                except Exception:
-                    content.setToolTip('Nie udało się odświeżyć ustawień z bazy Biuro. Sprawdź połączenie; zachowano bieżący formularz.')
+            if isinstance(page, QTabWidget):
+                page = page.currentWidget().layout().itemAt(0).widget()
+            self._reload_page(page)
         self.stack.setCurrentIndex(row)
+
+    @staticmethod
+    def _reload_page(page):
+        content = page.widget() if isinstance(page, QScrollArea) else page
+        reload_saved = getattr(content, 'reload_saved', None)
+        if callable(reload_saved):
+            try:
+                reload_saved()
+            except Exception:
+                content.setToolTip('Nie udało się odświeżyć ustawień z bazy Biuro. Sprawdź połączenie; zachowano bieżący formularz.')
 
     def showEvent(self,event):
         super().showEvent(event)

@@ -10,7 +10,7 @@ COLUMNS = ('nip', 'period', 'form', 'report', 'set_id', 'status', 'receipt', 'se
 
 def load_profile(path):
     try:
-        value = json.loads(Path(path).read_text(encoding='utf-8'))
+        value = json.loads(Path(path).read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
@@ -70,6 +70,19 @@ class PlatnikAgentProfile(QWidget):
         self.status_labels.setPlaceholderText('Dokładna etykieta stanu = sent / accepted / rejected')
         self.status_labels.setFixedHeight(80)
         form.addRow('Etykiety stanów', self.status_labels)
+        driver = profile.get('certificate_driver_pin')
+        driver = driver if isinstance(driver, dict) else {}
+        self.driver_fields = {}
+        for key, label in (
+            ('executable', 'Sterownik PIN — plik EXE'),
+            ('title', 'Sterownik PIN — tytuł okna'),
+            ('class_name', 'Sterownik PIN — klasa okna'),
+            ('button', 'Sterownik PIN — przycisk'),
+        ):
+            value = driver.get(key)
+            field = QLineEdit(value if isinstance(value, str) else '')
+            self.driver_fields[key] = field
+            form.addRow(label, field)
         self.result = QPlainTextEdit()
         self.result.setReadOnly(True)
         self.result.setFixedHeight(110)
@@ -116,8 +129,14 @@ class PlatnikAgentProfile(QWidget):
             if not label or not status or label in labels:
                 raise ValueError('Podaj odrębne etykiety stanów w formacie etykieta = stan.')
             labels[label] = status
-        return {'tabs': [], **self.saved_profile, **self.window_config(),
-                'grid': self.grid_locator(), 'columns': columns, 'status_labels': labels}
+        profile = {'tabs': [], **self.saved_profile, **self.window_config(),
+                   'grid': self.grid_locator(), 'columns': columns, 'status_labels': labels}
+        driver = {key: field.text().strip() for key, field in self.driver_fields.items()}
+        if any(driver.values()):
+            profile['certificate_driver_pin'] = driver
+        else:
+            profile.pop('certificate_driver_pin', None)
+        return profile
 
     def describe(self):
         """Run describe in-process against the given EXE; it starts Płatnik if needed."""

@@ -1,4 +1,4 @@
-"""Read business revenue for the ZUS holiday check from accepted annual PIT XML."""
+"""Read business revenue for the ZUS holiday check from annual PIT XML stored in Enova."""
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -121,12 +121,15 @@ def revenue_by_person(rows, nips, years):
     result = {nip: {} for nip in nips}
     for (nip, year, form), candidates in grouped.items():
         annual = result[nip].setdefault(str(year), {})
-        chosen = _latest([item for item in candidates if item['accepted']])
+        filed = [item for item in candidates if item['accepted']]
         pending = any(not item['accepted'] and item['correction'] for item in candidates)
+        chosen = _latest(filed) if filed else (candidates[0] if len(candidates) == 1 else None)
         annual[form] = {
             'amount': str(chosen['amount']) if chosen and chosen['amount'] is not None else None,
-            'complete': bool(chosen and chosen['complete'] and not pending),
+            'complete': bool(chosen and chosen['complete'] and (not filed or not pending)),
         }
+        if not filed:
+            annual[form]['filing_evidence'] = False
     return result
 
 
@@ -180,7 +183,7 @@ def income_suggestion(revenue, years, limit):
     totals = []
     for year in years:
         reports = list(revenue.get(str(year), {}).values())
-        if len(reports) == 1 and reports[0]['complete']:
+        if len(reports) == 1 and reports[0]['complete'] and reports[0].get('filing_evidence', True):
             totals.append(Decimal(reports[0]['amount']))
     if len(totals) == 2 and not any(totals):
         return True

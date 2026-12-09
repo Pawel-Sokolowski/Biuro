@@ -52,6 +52,8 @@ def load():
             # A custom history needs its own paginator.
             value['item_selector'] = value['item_selector'] or LEGACY_ITEM_SELECTOR
             value['next_selector'] = saved.get('next_selector', '')
+        elif not value['next_selector']:
+            value['next_selector'] = OPERATIONS_NEXT
     elif 'next_selector' not in saved:
         value['next_selector'] = ''
     return value

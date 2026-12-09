@@ -103,6 +103,9 @@ Worker odczytuje tylko wiersze typu „Komplet dokumentów” ze statusem
 z „Uwagi”, a czas źródłowy z „Data zakończenia”. Inne ukończone operacje
 nie oznaczają dostarczenia dokumentów. Próbka zawierała wiersze historii.
 Selektor pustego widoku pozostaje opcjonalny i wymaga osobnego potwierdzenia.
+Historia Biuro pokazuje miesiąc sprawdzony w Saldeo. W starszych wpisach
+może pokazać miesiąc z zapisanego powiadomienia z odpowiednią podpowiedzią.
+Ponowne potwierdzenie tego samego zdarzenia uzupełnia historię miesiąca.
 
 Starsze domyślne ustawienia dzwonka na standardowym adresie są aktualizowane
 przy odczycie ustawień. Własne selektory użytkownika są zachowane. Własny

@@ -203,6 +203,21 @@ class SaldeoPopupFormatTests(TestCase):
         self.assertIsNone(parse('BWSERVIC - Komplet dokumentów\nNieznany 2026'))
         self.assertEqual(parse('ABC - XYZ - Komplet dokumentów\nGrudzień 2026'),('ABC - XYZ','2026-12'))
 
+    def test_history_displays_the_saved_notification_period_without_claiming_verification(self):
+        from app.admin.settings.saldeo_web_settings import SaldeoHistory
+
+        body = 'done\nSKOBALSK - Komplet dokumentów\nListopad 2026\n22:49'
+        row = {'body': body, 'miesiac': '2026-11', 'company_name': 'SKOBALSK', 'detected_at': '2026-12-08',
+               'source_time': None, 'source_period': None, 'completion_basis': 'legacy', 'state': 'applied'}
+        view = SaldeoHistory(1)
+        self.addCleanup(view.close)
+        view.render(([row, {**row, 'source_period': 'Grudzień 2026', 'completion_basis': 'inferred_previous_month'},
+                      {**row, 'body': 'done'}], {}))
+        self.assertEqual(view.table.item(0, 4).text(), '2026-11')
+        self.assertIn('z zapisanego powiadomienia', view.table.item(0, 4).toolTip())
+        self.assertEqual(view.table.item(1, 4).text(), 'Grudzień 2026')
+        self.assertEqual(view.table.item(2, 4).text(), '—')
+
 
 class SaldeoPopupReplayTests(DbTestCase):
     def test_position_and_clock_changes_do_not_repeat_completion(self):
@@ -211,3 +226,20 @@ class SaldeoPopupReplayTests(DbTestCase):
         second = {**first,'text':first['text'].replace('09:13','Wczoraj')}
         self.assertEqual(ingest([first],'source'),1)
         self.assertEqual(ingest([second],'source'),0)
+
+    def test_rechecking_verified_month_enriches_existing_history_without_reapplying_it(self):
+        from app.integrations.saldeo_web.history import verified_event_keys
+
+        self.make_company('SKOBALSK', nazwa_saldeo_firmy='SKOBALSK')
+        item = {'text': 'done\nSKOBALSK - Komplet dokumentów\nListopad 2026\n22:49'}
+        self.assertEqual(ingest([item], 'source'), 1)
+        self.assertEqual(apply_pending(), 1)
+        before, = list_history(1)
+        self.assertIsNone(before['source_period'])
+
+        verified = {**item, 'source_period': 'Listopad 2026', 'completion_basis': 'verified'}
+        self.assertEqual(ingest([verified], 'source'), 0)
+        self.assertEqual(apply_pending(verified_event_keys([verified], 'source')), 0)
+        after, = list_history(1)
+        self.assertEqual((after['source_period'], after['completion_basis']), ('Listopad 2026', 'verified'))
+        self.assertEqual((after['applied_at'], after['attempts']), (before['applied_at'], before['attempts']))

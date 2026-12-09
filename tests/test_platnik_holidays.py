@@ -107,6 +107,30 @@ class ImportTests(DbTestCase):
         self.assertEqual({row['nip']:row['imiona_nazwiska'] for row in rows},
                          {'1112223344':'Updated selected','2223334455':'Old other'})
 
+    def test_selected_company_without_nip_does_not_block_rws_or_declarations(self):
+        from app.db.checking_storage import read_snapshot
+        from app.integrations.platnik.holiday_tracking import refresh_evidence
+
+        invalid, = self.company_ids - {self.company}
+        connection = Mock()
+        cursor = connection.cursor.return_value
+        source = source_row()
+        cursor.description = [(key,) for key in source]
+        cursor.fetchmany.return_value = [tuple(source.values())]
+        with patch('app.integrations.platnik.holidays.connect', return_value=connection), \
+             patch('app.integrations.platnik.declarations.fetch', return_value=[]) as fetch:
+            results = refresh_evidence([invalid, self.company], '2026-12')
+        outcomes = {(item['company_id'], item['source']): item['ok'] for item in results}
+        self.assertEqual(outcomes, {(company_id, label): company_id == self.company
+                                   for company_id in (invalid, self.company)
+                                   for label in ('Płatnik RWS', 'Płatnik DRA/RCA')})
+        fetch.assert_called_once()
+        self.assertEqual(fetch.call_args.kwargs['selected_nips'], {'1112223344': self.company})
+        self.assertEqual(read_year(self.admin, 2026)['rows'][0]['firma_id'], self.company)
+        with get_conn() as conn:
+            self.assertTrue(read_snapshot(conn, 'platnik_declarations', self.company, '2026-11'))
+            self.assertIsNone(read_snapshot(conn, 'platnik_declarations', invalid, '2026-11'))
+
     def test_selected_civil_partnership_imports_and_displays_rws_for_its_partner(self):
         from app.db.dao_companies import save_partner
         civil = self.make_company('Spółka testowa', nip='2223334455', forma_dzialalnosci='spółka cywilna')

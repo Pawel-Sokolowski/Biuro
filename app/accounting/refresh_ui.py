@@ -1,5 +1,7 @@
 """Selection/review controls for the server worker's existing checking adapters."""
 import json
+from time import monotonic
+from uuid import uuid4
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QPushButton,QLabel,QDialog,
     QDialogButtonBox,QListWidget,QListWidgetItem,QAbstractItemView,QLineEdit,QMessageBox,QSpinBox)
@@ -23,6 +25,9 @@ class CheckingRefreshControls(QWidget):
         self.annual_only = annual_only
         self.result = None
         self._observed = None
+        self._request_id = None
+        self._submitting = False
+        self._confirm_until = None
         layout = QVBoxLayout(self)
         bar = FlowLayout()
         self.buttons = {}
@@ -133,47 +138,82 @@ class CheckingRefreshControls(QWidget):
             return
         self.submit(kind,ids,year.value() if year is not None else self.period(kind))
 
-    def submit(self,kind,ids,period):
+    def _enable_submit(self, enabled):
         for button in self.buttons.values():
-            button.setEnabled(False)
-        def finish():
-            for button in self.buttons.values():
-                button.setEnabled(True)
-        def done(value):
-            finish()
-            self.loaded(value)
-        def failed(error):
-            finish()
-            self.timer.stop()
-            QMessageBox.warning(self,'Pobieranie danych',str(error) if isinstance(error,(ValueError,PermissionError)) else 'Nie udało się pobrać danych. Sprawdź bieżące logi serwera.')
+            button.setEnabled(enabled)
+
+    def _finish_request(self):
+        self._request_id = None
+        self._confirm_until = None
+        self.timer.stop()
+        self._enable_submit(True)
+
+    def submit(self,kind,ids,period):
+        from app.remote.client import OfficeConnectionLost
         from app.remote.state import client
+
         connection = client()
         if connection is not None and 'checking_run_now' not in connection.server_features:
-            finish()
             self.status.setText('Serwer wymaga aktualizacji do obsługi pobierania bez kolejki. Zaktualizuj worker/API i zaloguj się ponownie.')
             return
+        request_id = uuid4().hex if connection is None or 'checking_request_status' in connection.server_features else None
+        self.reader.invalidate()
+        self._request_id = request_id
+        self._submitting = True
+        self._enable_submit(False)
+
+        def done(value):
+            self._submitting = False
+            self.reader.invalidate()
+            self.loaded(value)
+
+        def failed(error):
+            self._submitting = False
+            if request_id is not None and isinstance(error, OfficeConnectionLost):
+                self._confirm_until = monotonic() + 60
+                self.status.setText('Utracono połączenie. Biuro sprawdza stan pobierania po jego odzyskaniu.')
+                self.timer.start()
+                self.poll()
+                return
+            self.reader.invalidate()
+            self._finish_request()
+            QMessageBox.warning(self,'Pobieranie danych',str(error) if isinstance(error,(ValueError,PermissionError)) else 'Nie udało się pobrać danych. Sprawdź bieżące logi serwera.')
+
         self.status.setText(f'Pobieranie danych na serwerze: firm {len(ids)}, okres {period}…')
         sources = self.year_sources if kind=='declaration_year' else None
+        options = {'request_id': request_id} if request_id is not None else {}
         self.timer.start()
         try:
-            self.writer.submit(lambda:run_now(self.actor_id,kind,ids,period,sources),done,failed)
+            self.writer.submit(lambda:run_now(self.actor_id,kind,ids,period,sources,**options),done,failed)
         except Exception as error:
             failed(error)
 
     def poll(self):
         if self.isVisible():
-            self.reader.submit(lambda:latest(self.actor_id),self.loaded,self.failed,key='checking-refresh-status')
+            request_id = self._request_id
+            options = {'request_id': request_id} if request_id is not None else {}
+            self.reader.submit(lambda:latest(self.actor_id,**options),self.loaded,self.failed,
+                               key=('checking-refresh-status', request_id))
 
     def loaded(self,value):
         if value is None:
-            self.timer.stop()
+            if self._submitting:
+                return
+            if self._request_id is not None and self._confirm_until is not None:
+                if monotonic() < self._confirm_until:
+                    return
+                self.status.setText('Serwer nie potwierdził przyjęcia pobrania. Możesz uruchomić je ponownie.')
+            self._finish_request()
             return
+        self._confirm_until = None
         self.result = value
         state = value['state']
         if state in ('queued','running'):
             self.timer.start()
         else:
-            self.timer.stop()
+            if not self._submitting:
+                self.reader.invalidate()
+                self._finish_request()
         count = len(value['company_ids'])
         message = f"{LABELS[value['kind']]}: {STATES[state]}; firm: {count}; okres: {value['period']}."
         if state=='queued':

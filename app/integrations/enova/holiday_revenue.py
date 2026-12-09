@@ -1,4 +1,4 @@
-"""Read business revenue for the ZUS holiday check from annual PIT XML stored in Enova."""
+"""Read business revenue for the ZUS holiday check from Enova."""
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -133,12 +133,41 @@ def revenue_by_person(rows, nips, years):
     return result
 
 
+def add_accounting_evidence(result, rows, years):
+    grouped = defaultdict(list)
+    for row in rows:
+        try:
+            nip = normalize_nip(row['nip'])
+        except ValueError:
+            continue
+        year = row['tax_year']
+        if nip in result and year in years:
+            grouped[nip, str(year)].append(str(row['revenue']))
+
+    for (nip, year), amounts in grouped.items():
+        annual = result[nip].setdefault(year, {})
+        if any(report['amount'] is not None for report in annual.values()):
+            continue
+        amount = amounts[0] if len(amounts) == 1 else ''
+        if not re.fullmatch(r'[0-9]{1,14}(?:\.[0-9]{1,2})?', amount):
+            amount = None
+        annual['Ewidencja Enovy'] = {'amount': amount, 'complete': False, 'accounting_evidence': True}
+
+
 def read_revenue(config, source, nips, years):
     months = [f'{years[0]}-01', f'{years[-1]}-12']
     query = bundled_directory() / 'holiday-revenue.sql'
     with source_reads():
         rows = fetch_counts(config, {**source, 'count_query': str(query)}, months, result_kind='holiday_revenue')
-    return revenue_by_person(rows, nips, years)
+        result = revenue_by_person(rows, nips, years)
+        available_years = sum(any(report['amount'] is not None for report in annual.values())
+                              for person in result.values() for annual in person.values())
+        if available_years < len(nips) * len(years):
+            ledger = (source.get('holiday_ledger_query') or config.get('holiday_ledger_query')
+                      or str(bundled_directory() / 'holiday-ledger.sql'))
+            rows = fetch_counts(config, {**source, 'count_query': ledger}, months, result_kind='holiday_ledger')
+            add_accounting_evidence(result, rows, years)
+    return result
 
 
 # Table A, NBP archive, last working day of each calendar year.

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from app.db.company_labels import company_label_sql, short_company_name_sql
 from app.db.dao_conn import get_conn
 from app.utils.months import month_bounds
-from app.db.dao_monthly import (SUBSTITUTION_ROLES, get_month_status, list_active_substitutions,
+from app.db.dao_monthly import (SUBSTITUTION_ROLES, effective_document_count_sql, get_month_status, list_active_substitutions,
                                save_month_contracts, save_month_status)
 from app.db.dao_invoices import add_invoice_item_for_service
 from app.db.dao_companies import get_company, save_company
@@ -290,8 +290,7 @@ class MonthlyViewLogic:
                    COALESCE(sm.etap_kadry, 'Brak') AS etap_kadry,
                    COALESCE(sm.dokumenty_dostarczone, 0) AS dokumenty_dostarczone,
                    sm.data_dostarczenia AS data_dostarczenia,
-                   CASE WHEN di.firma_id IS NOT NULL THEN COALESCE(sm.ilosc_dok, 0)
-                        ELSE COALESCE(NULLIF(sm.ilosc_dok, 0), doc.ilosc_dok, 0) END AS ilosc_dok,
+                   COALESCE({effective_document_count_sql('doc.ilosc_dok')}, 0) AS ilosc_dok,
                    COALESCE(timer_sum.sekundy_ksiegowosc, 0) AS sekundy_ksiegowosc,
                    COALESCE(timer_sum.sekundy_kadry, 0) AS sekundy_kadry,
                    COALESCE(k.uop_ilosc, f.uop_ilosc, 0) AS uop,
@@ -300,7 +299,6 @@ class MonthlyViewLogic:
             FROM selected_firms sf JOIN firmy f ON f.id = sf.id
             LEFT JOIN statusy_miesieczne sm
                 ON sm.firma_id = f.id AND sm.miesiac = %s
-            LEFT JOIN monthly_document_imports di ON di.firma_id=f.id AND di.miesiac=sm.miesiac
             LEFT JOIN (
                 SELECT firma_id,
                        COALESCE(SUM(sekundy) FILTER (WHERE typ = 'ksiegowosc'), 0)

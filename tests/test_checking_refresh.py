@@ -1,5 +1,7 @@
 import os
+from unittest import TestCase
 from unittest.mock import Mock,patch
+from uuid import uuid4
 from cryptography.fernet import Fernet
 from tests.base import DbTestCase
 from app.db.checking_storage import read_snapshot, save_snapshot
@@ -9,6 +11,29 @@ from app.services.checking_refresh import (
     _save, enqueue, latest, process_next, recover_interrupted, retry_request, run_now,
 )
 from app.integrations.enova.checking import CheckingBusy
+
+
+class CheckingRefreshUiTests(TestCase):
+    def test_disconnect_keeps_polling_the_submitted_request(self):
+        from app.accounting.refresh_ui import CheckingRefreshControls
+        from app.remote.client import OfficeConnectionLost
+
+        control = CheckingRefreshControls(1, lambda: [], lambda: [], lambda _: '2026-11', Mock())
+        self.addCleanup(control.close)
+        with patch.object(control, 'poll') as poll, patch.object(control.writer, 'submit') as submit:
+            control.submit('platnik', [2], '2026-11')
+            request_id = control._request_id
+            submit.call_args.args[2](OfficeConnectionLost('Connection lost'))
+            control.loaded(None)
+            self.assertTrue(control.timer.isActive())
+            self.assertFalse(control.buttons['platnik'].isEnabled())
+            self.assertEqual(control._request_id, request_id)
+            poll.assert_called_once()
+            control.loaded({'id': request_id, 'kind': 'platnik', 'state': 'completed', 'company_ids': [2],
+                            'period': '2026-11'})
+            self.assertFalse(control.timer.isActive())
+            self.assertTrue(control.buttons['platnik'].isEnabled())
+            control.refresh_view.assert_called_once()
 
 
 class CheckingRefreshTests(DbTestCase):
@@ -85,6 +110,23 @@ class CheckingRefreshTests(DbTestCase):
                                (result['id'],)).fetchone()
         self.assertEqual(row['state'], 'failed')
         self.assertIsNotNone(row['finished_at'])
+
+    def test_explicit_request_id_polls_the_same_read_and_is_scoped_to_its_actor(self):
+        request_id = uuid4().hex
+
+        def finish(value, stop):
+            enqueue(self.admin, 'enova', [self.other], '2026-11')
+            self.assertEqual(latest(self.admin)['company_ids'], [self.other])
+            self.assertEqual(latest(self.admin, request_id=request_id)['state'], 'running')
+            return [{'company_id': self.company, 'ok': True}]
+
+        with patch('app.services.checking_refresh._execute', side_effect=finish) as execute:
+            result = run_now(self.admin, 'enova', [self.company], '2026-11', request_id=request_id)
+            self.assertEqual(latest(self.admin, request_id=request_id), result)
+            self.assertEqual(run_now(self.admin, 'enova', [self.company], '2026-11', request_id=request_id), result)
+            execute.assert_called_once()
+        with patch('app.services.checking_refresh.require_access'):
+            self.assertIsNone(latest(self.admin + 100, request_id=request_id))
 
     def test_worker_recovers_interrupted_retry_of_direct_read(self):
         with patch('app.services.checking_refresh._execute', side_effect=SystemExit):

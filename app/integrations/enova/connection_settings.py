@@ -22,6 +22,7 @@ def load_connection():
     config.setdefault('declarations_query', '')
     config.setdefault('payroll_query', '')
     config.setdefault('hr_events_query', '')
+    config.setdefault('holiday_ledger_query', '')
     config['_directory'] = Path(__file__).resolve().parents[3] / 'docs' / 'enova'
     from app.integrations.enova.query_defaults import with_query_defaults
     return with_query_defaults(config)
@@ -64,7 +65,7 @@ def save_connection(config, *, actor_id, password=''):
         raise ValueError('Opcja zaufania certyfikatowi musi być wartością logiczną.')
     saved['trust_server_certificate'] = trust
     saved['checking_enabled'] = True
-    for name in ('declarations_query', 'payroll_query', 'hr_events_query'):
+    for name in ('declarations_query', 'payroll_query', 'hr_events_query', 'holiday_ledger_query'):
         saved[name] = str(config.get(name, '')).strip()
     saved['jpk_query'] = str(config.get('jpk_query', '')).strip()
     previous = load_connection()

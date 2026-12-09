@@ -15,6 +15,8 @@ from app.integrations.platnik.insurance import OWNER_CANDIDATES, payer_scope, re
 from app.remote.boundary import endpoint as office_endpoint
 
 ERROR_MESSAGES = {
+    'BiuroPayerInvalid': 'Uzupełnij poprawny NIP płatnika w kartotece firmy lub wspólnika.',
+    'BiuroPayerAmbiguous': 'NIP płatnika jest przypisany do kilku firm w Biuro.',
     'PlatnikPayerMissing': 'Brak kartoteki płatnika dla NIP w Płatniku.',
     'PlatnikPayerAmbiguous': 'Kilka kartotek płatnika ma ten sam NIP. Zatwierdź powiązanie w ustawieniach Płatnika.',
     'PlatnikLinkStale': 'Zatwierdzone powiązanie płatnika wymaga ponownej weryfikacji.',

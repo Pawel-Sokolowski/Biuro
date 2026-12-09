@@ -1,5 +1,6 @@
 """Execute real shipped T-SQL on SQL Server, using entirely synthetic records."""
 from datetime import date, datetime
+from decimal import Decimal
 import os
 from pathlib import Path
 import unittest
@@ -50,9 +51,11 @@ class ShippedEnovaSqlTests(unittest.TestCase):
             CREATE TABLE dbo.DefListPlac (ID int PRIMARY KEY, Symbol nvarchar(64));
             CREATE TABLE dbo.ListyPlac (ID int PRIMARY KEY, Data datetime, Definicja int);
             CREATE TABLE dbo.Wyplaty (ID int PRIMARY KEY, Data datetime, Definicja int, Bufor bit);
-            CREATE TABLE dbo.Pracownicy (ID int PRIMARY KEY, Imie nvarchar(32), Nazwisko nvarchar(64));
+            CREATE TABLE dbo.Pracownicy (ID int PRIMARY KEY, Imie nvarchar(32), Nazwisko nvarchar(64), Typ int);
             CREATE TABLE dbo.PracHistorie (ID int PRIMARY KEY, Pracownik int, AktualnoscFrom date,
-                AktualnoscTo date, EtatOkresFrom date, EtatOkresTo date);
+                AktualnoscTo date, EtatOkresFrom date, EtatOkresTo date, NIP nvarchar(32));
+            CREATE TABLE dbo.PrzychodyZDzial (Pracownik int, Rok int, KartaPodatkowaPrzychod decimal(16, 2),
+                RyczaltPrzychod decimal(16, 2), WgOgolnychZasadPrzychod decimal(16, 2));
             CREATE TABLE dbo.Umowy (ID int PRIMARY KEY, Pracownik int, OkresFrom date, OkresTo date, Anulowana bit);
             CREATE TABLE dbo.BadaniaLekarskie (ID int PRIMARY KEY, Pracownik int, Definicja int, Data date,
                 Termin date, WazneDo date, Anulowany bit);
@@ -76,7 +79,7 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         for table in ('OddzialyFirmy', 'HstDanychFirmy', 'DefDokumentow', 'Deklaracje', 'EDeklaracje', 'ETransmisje',
                       'JednolitePK', 'DefListPlac', 'ListyPlac', 'Wyplaty', 'Dziennik', 'DokEwidencja',
                       'DokumentyST', 'RaportyESP', 'Zaplaty', 'Pracownicy', 'PracHistorie', 'Umowy',
-                      'BadaniaLekarskie', 'SzkoleniaBHP'):
+                      'BadaniaLekarskie', 'SzkoleniaBHP', 'PrzychodyZDzial'):
             self.writer.execute('DELETE FROM dbo.' + table)
         self.writer.execute("INSERT INTO dbo.OddzialyFirmy VALUES (N'999-888-77-66')")
         self.writer.execute("INSERT INTO dbo.HstDanychFirmy VALUES ('2000-01-01',N'PL 111-222-33-44')")
@@ -226,6 +229,22 @@ class ShippedEnovaSqlTests(unittest.TestCase):
                          datetime.fromisoformat('2026-11-05T12:30:00+01:00'))
         self.assertIsNone(rows[1]['accepted_at'])
 
+    def test_holiday_accounting_revenue_reads_owners_without_pit_xml(self):
+        self.writer.execute("""
+            INSERT INTO dbo.Pracownicy (ID, Typ) VALUES (1, 2), (2, 2), (3, 1), (4, 2), (5, 2);
+            INSERT INTO dbo.PracHistorie (ID, Pracownik, NIP) VALUES
+                (1, 1, N'PL 111-222-33-44'), (2, 1, N'1112223344'), (3, 2, N'2223334455'),
+                (4, 3, N'3334445566'), (5, 4, N'4445556677'), (6, 5, N'4445556677');
+            INSERT INTO dbo.PrzychodyZDzial VALUES
+                (1, 2023, 0, 0, 95000), (1, 2024, 0, 12000.75, 60000.20), (1, 2025, 0, 0, 0),
+                (2, 2025, 300.50, 0, 0), (3, 2025, 100000, 0, 0), (4, 2025, 100000, 0, 0);
+        """)
+        rows = self.query('holiday-ledger.sql', start=date(2024, 1, 1), end=date(2026, 1, 1))
+        self.assertEqual(rows, [
+            {'nip': '1112223344', 'tax_year': 2024, 'revenue': Decimal('72000.95')},
+            {'nip': '2223334455', 'tax_year': 2025, 'revenue': Decimal('300.50')},
+        ])
+
     def test_pit_11_reads_typed_employee_or_only_taxpayer_name_from_xml(self):
         payer = ('<Podmiot1><OsobaFizyczna><ImiePierwsze>Zenon</ImiePierwsze>'
                  '<Nazwisko>Płatnik</Nazwisko></OsobaFizyczna></Podmiot1>')
@@ -237,7 +256,7 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         self.declaration(identity=3, form='PIT-11', confirmation=receipt('UNRESOLVED'), payload=payer)
         self.declaration(identity=4, form='PIT-4R', confirmation=receipt('COMPANY'), payload=payer + taxpayer)
         self.writer.execute("""
-            INSERT INTO dbo.Pracownicy VALUES (5, N'Jan', N'Kowalski');
+            INSERT INTO dbo.Pracownicy (ID, Imie, Nazwisko) VALUES (5, N'Jan', N'Kowalski');
             UPDATE dbo.Deklaracje SET Podmiot = 5,
                 PodmiotType = CASE WHEN ID IN (1, 4) THEN N'Pracownicy' ELSE N'Kontrahenci' END;
         """)
@@ -378,7 +397,7 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         from app.integrations.enova.hr_events import validate_events
         self.writer.execute("""
             INSERT INTO Pracownicy VALUES (1,N'Anna',N'Test'),(2,N'Jan',N'Test'),(3,N'Dawny',N'Test');
-            INSERT INTO PracHistorie VALUES
+            INSERT INTO PracHistorie (ID, Pracownik, AktualnoscFrom, AktualnoscTo, EtatOkresFrom, EtatOkresTo) VALUES
                 (1,1,'2024-01-01','2026-10-31','2024-01-01','2026-10-31'),
                 (2,1,'2026-11-01','9999-12-31','2024-01-01','9999-12-31'),
                 (3,3,'2025-01-01','9999-12-31','2025-01-01','2026-10-30');

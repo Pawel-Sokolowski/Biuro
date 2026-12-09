@@ -7,7 +7,7 @@ from typing import List, Dict, Any
 from app.services.calculator import oblicz_miesieczny_koszt
 from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
-from app.db.dao_monthly import contracts_by_month
+from app.db.dao_monthly import contracts_by_month, effective_document_count_sql
 from app.utils.months import month_bounds
 from app.security.authorization import allowed_tabs, assigned_company_ids, can, is_administrator
 from app.reports.import_parse import timer_department
@@ -328,11 +328,7 @@ def build_report(
             SELECT f.id AS firma_id, m.miesiac,
                    COALESCE(sm.sekundy_ksiegowosc, 0) AS sekundy_ksiegowosc,
                    COALESCE(sm.sekundy_kadry, 0) AS sekundy_kadry,
-                   -- Te same dane co w widoku miesięcznym: rzeczywiste dokumenty
-                   -- z tabeli dokumenty albo ręczna/importowana liczba miesięczna.
-                   -- Limit firmy wpływa wyłącznie na cenę, nigdy na tę liczbę.
-                   CASE WHEN di.firma_id IS NOT NULL THEN COALESCE(sm.ilosc_dok, 0)
-                        ELSE COALESCE(NULLIF(dc.dokumenty, 0), sm.ilosc_dok, 0) END AS dokumenty,
+                   COALESCE({effective_document_count_sql('dc.dokumenty')}, 0) AS dokumenty,
                    COALESCE(ex.extra, 0) AS extra,
                    COALESCE(ex.extra_kadry, 0) AS extra_kadry,
                    COALESCE(c.netto, c.cena_netto_ksiegowosc, 0) AS netto,
@@ -346,7 +342,6 @@ def build_report(
             CROSS JOIN selected_months m
             LEFT JOIN statusy_miesieczne sm
               ON sm.firma_id = f.id AND sm.miesiac = m.miesiac
-            LEFT JOIN monthly_document_imports di ON di.firma_id=f.id AND di.miesiac=m.miesiac
             LEFT JOIN doc_counts dc ON dc.firma_id = f.id AND dc.miesiac = m.miesiac
             LEFT JOIN extras ex ON ex.firma_id = f.id AND ex.miesiac = m.miesiac
             LEFT JOIN cenniki c ON c.klucz = f.glowny_cennik

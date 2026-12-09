@@ -8,7 +8,9 @@ from unittest import TestCase
 from unittest.mock import MagicMock, Mock, call, patch
 
 from app.integrations.platnik.gui_agent import bounded_read, load_config, read_job, run
-from app.integrations.platnik.gui_desktop import checked_columns, main_window, payer_rows, select_sent_set, uia_grid_metadata
+from app.integrations.platnik.gui_desktop import (
+    checked_columns, download_confirmation, main_window, payer_rows, select_sent_set, uia_grid_metadata,
+)
 from app.integrations.platnik.gui_evidence import ReadError, collect, display_check
 from app.utils.nip import normalize_nip
 
@@ -162,9 +164,48 @@ class DownloadTests(TestCase):
         ]
         view = {'tabs': ['sent']}
         config = {'statuses': LABELS, 'backend': 'uia', 'confirmation_download': view}
-        result = read_job(config, {'nip': NIP, 'period': MONTH})
-        download.assert_called_once_with(main.return_value, {**view, 'backend': 'uia'}, '9', 'POTW-9')
+        with patch('app.integrations.platnik.gui_desktop.monotonic', return_value=1):
+            result = read_job(config, {'nip': NIP, 'period': MONTH, 'receipt_deadline': 90})
+        download.assert_called_once_with(main.return_value, {**view, 'backend': 'uia'}, '9', 'POTW-9', deadline=90)
         self.assertEqual([row['status'] for row in result], ['accepted', 'accepted', 'sent'])
+
+    @patch('app.integrations.platnik.gui_agent.download_confirmation')
+    @patch('app.integrations.platnik.gui_agent.grid_rows')
+    @patch('app.integrations.platnik.gui_agent.main_window')
+    def test_receipt_batch_stops_before_opening_another_wizard_when_budget_is_spent(self, main, grid, download):
+        first = {**ROW, 'set_id': '9', 'status': 'Przekazany'}
+        second = {**first, 'set_id': '10', 'report': '02', 'receipt': 'POTW-10'}
+        grid.side_effect = [[first, second], [{**first, 'status': 'Potwierdzony'}, second]]
+        config = {'statuses': LABELS, 'backend': 'uia', 'confirmation_download': {'tabs': ['sent']}}
+        with patch('app.integrations.platnik.gui_desktop.monotonic', side_effect=[1, 90]), \
+             self.assertRaisesRegex(ReadError, 'Timeout'):
+            read_job(config, {'nip': NIP, 'period': MONTH, 'receipt_deadline': 90})
+        download.assert_called_once_with(main.return_value, {'tabs': ['sent'], 'backend': 'uia'},
+                                         '9', 'POTW-9', deadline=90)
+
+    def test_receipt_timeout_closes_both_windows_even_if_wizard_closes_late(self):
+        app, root, details, wizard = Mock(), Mock(), Mock(), Mock()
+        app.window.side_effect = [root, details, wizard]
+        details.exists.side_effect = [False, True]
+        details.wrapper_object.return_value.window_text.return_value = 'Zestaw dokumentów nr 9'
+        wizard.exists.side_effect = [False, True]
+        wizard.wait_not.side_effect = TimeoutError
+        windows_modules = {
+            'pywinauto': SimpleNamespace(Application=Mock(return_value=Mock(connect=Mock(return_value=app)))),
+            'pywinauto.timings': SimpleNamespace(TimeoutError=TimeoutError),
+            'pywinauto.win32defines': SimpleNamespace(WM_CLOSE=16),
+        }
+        with patch.dict('sys.modules', windows_modules), \
+             patch('app.integrations.platnik.gui_desktop.monotonic', return_value=89), \
+             patch('app.integrations.platnik.gui_desktop.interactive_desktop', return_value=True), \
+             patch('app.integrations.platnik.gui_desktop.select_sent_set'), \
+             patch('app.integrations.platnik.gui_desktop.post_menu'), \
+             patch('app.integrations.platnik.gui_desktop.advance_wizard', side_effect=TimeoutError) as advance, \
+             self.assertRaisesRegex(ReadError, 'Timeout'):
+            download_confirmation(Mock(), {}, '9', 'POTW-9', deadline=90)
+        self.assertEqual(advance.call_args.kwargs['timeout'], 1)
+        wizard.wrapper_object.return_value.post_message.assert_called_once_with(16)
+        details.wrapper_object.return_value.post_message.assert_called_once_with(16)
 
     @patch('app.integrations.platnik.gui_agent.download_confirmation')
     @patch('app.integrations.platnik.gui_agent.grid_rows')

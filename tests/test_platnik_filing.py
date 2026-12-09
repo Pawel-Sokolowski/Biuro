@@ -199,6 +199,7 @@ class FilingTests(TestCase):
         with patch.object(filing, 'desktop_windows', side_effect=[
             [signing], [signing, internal], [signing, foreign], [signing, foreign], [],
         ]), patch.object(filing, 'process_image', side_effect=lambda pid: EXE if pid == PID else driver_exe), \
+             patch.object(filing, 'owned_by', return_value=True) as owned, \
              patch.object(filing, 'interactive_desktop', return_value=True), patch.object(filing, 'sleep'), \
              patch.object(filing, 'read_pin', return_value='test-only') as read, \
              patch.object(filing, 'submit_pin') as submit, patch.object(filing, 'write_pin_field') as write, \
@@ -210,6 +211,7 @@ class FilingTests(TestCase):
             submit.assert_called_once_with(internal, 'test-only')
             write.assert_called_once_with(field, 'test-only')
             press.assert_called_once_with(foreign, button)
+            owned.assert_called_with(foreign.handle, signing.handle, PID)
 
     def test_external_pin_ignores_lookalikes_and_leaves_existing_prompts_for_operator(self):
         driver_exe = Path('driver.exe')
@@ -225,6 +227,19 @@ class FilingTests(TestCase):
             self.assertIsNone(tracker.advance([unrelated]))
             self.assertIn('Sprawdź otwarte okna', tracker.advance([existing]))
             read.assert_not_called()
+
+    def test_external_pin_requires_an_owner_chain_to_the_current_payer_window(self):
+        driver_exe = Path('driver.exe')
+        profile = {'executable': driver_exe, 'title': 'PIN certyfikatu', 'class_name': '#32770', 'button': 'OK'}
+        driver = window('PIN certyfikatu', classname='#32770', handle=2)
+        driver.process_id.return_value = PID + 1
+        with patch.object(filing, 'desktop_windows', return_value=[]), \
+             patch.object(filing, 'process_image', return_value=driver_exe), \
+             patch.object(filing, 'owned_by', return_value=False), patch.object(filing, 'read_pin') as read:
+            tracker = filing.CertificateDriverPin(profile, PID)
+            self.assertIn('wpisz PIN ręcznie', tracker.advance([driver], owner_handle=1))
+            read.assert_not_called()
+            driver.descendants.assert_not_called()
 
     def test_cannot_start_at_the_final_send_step(self):
         wizard = window(f'{GROUP_SEND} - krok 8 / 10')

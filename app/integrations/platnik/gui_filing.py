@@ -434,6 +434,28 @@ def submit_pin(window, pin):
     press_button(window, button)
 
 
+def owned_by(window_handle, owner_handle, owner_pid):
+    """Verify the specific Win32 owner chain across the driver process boundary."""
+    import pywintypes
+    import win32con
+    import win32gui
+    import win32process
+
+    try:
+        if not win32gui.IsWindow(owner_handle) or win32process.GetWindowThreadProcessId(owner_handle)[1] != owner_pid:
+            return False
+        seen = {window_handle}
+        while window_handle := win32gui.GetWindow(window_handle, win32con.GW_OWNER):
+            if window_handle == owner_handle:
+                return True
+            if window_handle in seen:
+                break
+            seen.add(window_handle)
+    except (OSError, pywintypes.error):
+        pass
+    return False
+
+
 class CertificateDriverPin:
     """One PIN entry into a configured external dialog per signing operation."""
 
@@ -452,7 +474,7 @@ class CertificateDriverPin:
             and process_image(window.process_id()) == self.profile['executable']
         ]
 
-    def advance(self, windows):
+    def advance(self, windows, *, owner_handle=None):
         if not self.profile:
             return None
         matches = self._matches(windows)
@@ -461,6 +483,8 @@ class CertificateDriverPin:
         if len(matches) != 1 or matches[0].handle in self.existing:
             return 'Sprawdź otwarte okna PIN sterownika certyfikatu i wznów pracę.'
         prompt, = matches
+        if owner_handle is None or not owned_by(prompt.handle, owner_handle, self.platnik_pid):
+            return 'Sprawdź żądanie podpisu i wpisz PIN ręcznie. Biuro nie potwierdziło powiązania okna z Płatnikiem.'
         if self.attempt:
             handle, submitted_at = self.attempt
             if prompt.handle == handle and monotonic() - submitted_at < 3:
@@ -484,8 +508,8 @@ class CertificateDriverPin:
         ]
         if len(fields) != 1 or len(buttons) != 1:
             return 'Nie rozpoznano pola PIN lub przycisku w oknie sterownika certyfikatu.'
-        if (not interactive_desktop()
-                or process_image(prompt.process_id()) != self.profile['executable']):
+        if (not interactive_desktop() or process_image(prompt.process_id()) != self.profile['executable']
+                or not owned_by(prompt.handle, owner_handle, self.platnik_pid)):
             raise ReadError('ScreenUnavailable')
         pin = read_pin()
         if pin is None:
@@ -571,7 +595,8 @@ class FilingSession:
                 raise ReadError('ProfileMismatch')
             self.step = identified[1]
             if self.driver_pin is not None and self.step in self.wizard.pin_steps:
-                driver_message = self.driver_pin.advance(visible)
+                owner_handle = dialog.handle if not dialog.is_enabled() else None
+                driver_message = self.driver_pin.advance(visible, owner_handle=owner_handle)
                 if driver_message:
                     return {'closed': False, 'message': driver_message}
                 if driver_message == '':

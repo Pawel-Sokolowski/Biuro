@@ -8,9 +8,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from time import monotonic
 
 from app.integrations.platnik.gui_desktop import (describe, download_confirmation, grid_rows,
-                                                   interactive_desktop, main_window, register)
+                                                   interactive_desktop, main_window, receipt_time_left, register)
 from app.integrations.platnik.gui_diagnostic_capture import capture_wizard_walkthrough, discover_executable
 from app.integrations.platnik.gui_evidence import ERRORS, OPTIONAL_COLUMNS, REQUIRED_COLUMNS, STATUSES, ReadError, collect, label
 
@@ -18,6 +19,7 @@ MODULE = 'app.integrations.platnik.gui_agent'
 LOGGER = logging.getLogger(__name__)
 # The PostgreSQL queue lease is 120 seconds. Leave time to save the outcome.
 JOB_TIMEOUT = 105
+RECEIPT_CLEANUP_MARGIN = 15
 
 
 def load_view(config, backend, required, optional):
@@ -126,6 +128,7 @@ def validate_config(config, *, full=True):
 
 
 def read_job(config, job):
+    deadline = job.get('receipt_deadline', monotonic() + JOB_TIMEOUT - RECEIPT_CLEANUP_MARGIN)
     window = main_window(config)
     nip = job['nip']
     period = job['period']
@@ -139,7 +142,9 @@ def read_job(config, job):
             if not any(item['set_id'] == set_id and item['receipt'] == receipt and item['status'] == 'sent'
                        for item in findings):
                 continue
-            download_confirmation(window, {**download, 'backend': config['backend']}, set_id, receipt)
+            receipt_time_left(deadline, 1)
+            download_confirmation(window, {**download, 'backend': config['backend']}, set_id, receipt,
+                                  deadline=deadline)
             findings = collect(grid_rows(window, config, nip=nip), nip, period, statuses)
             if not any(item['set_id'] == set_id and item['receipt'] == receipt
                        and item['status'] in ('accepted', 'rejected') for item in findings):
@@ -158,7 +163,8 @@ def bounded_read(path, job):
     try:
         process = subprocess.run(
             command,
-            input=json.dumps(job), text=True, encoding='utf-8', env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+            input=json.dumps({**job, 'receipt_deadline': monotonic() + JOB_TIMEOUT - RECEIPT_CLEANUP_MARGIN}),
+            text=True, encoding='utf-8', env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=JOB_TIMEOUT, check=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )

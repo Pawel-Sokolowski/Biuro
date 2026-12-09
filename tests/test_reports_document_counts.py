@@ -65,23 +65,23 @@ class AccountingDocumentReportsTests(DbTestCase):
         row = build_report([self.firma_z_limitem], ["2026-02"])[self.firma_z_limitem]["2026-02"]
         self.assertEqual(row["dokumenty"], 12)  # nie 5 i nie 7
 
-    def test_actual_documents_take_priority_over_status_as_in_monthly_view(self):
-        self._status(self.firma_bez_limitu, "2026-03", 25)
-        conn = get_conn()
-        try:
+    def test_annual_overage_agrees_with_monthly_view_and_billing_when_counts_disagree(self):
+        from app.invoices.faktury_logic import FakturyLogic
+        from app.monthly_view.monthly_view_logic import MonthlyViewLogic
+
+        self._status(self.firma_z_limitem, "2026-03", 8)
+        with get_conn() as conn:
             conn.execute(
-                "INSERT INTO dokumenty (firma_id, data_wyst) VALUES (%s, '2026-03-10')",
-                (self.firma_bez_limitu,),
+                "INSERT INTO dokumenty (firma_id, data_wyst) VALUES (%s, '2026-03-10'), (%s, '2026-03-11')",
+                (self.firma_z_limitem, self.firma_z_limitem),
             )
-            conn.execute(
-                "INSERT INTO dokumenty (firma_id, data_wyst) VALUES (%s, '2026-03-11')",
-                (self.firma_bez_limitu,),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-        row = build_report([self.firma_bez_limitu], ["2026-03"])[self.firma_bez_limitu]["2026-03"]
-        self.assertEqual(row["dokumenty"], 2)
+            admin = conn.execute('SELECT id FROM pracownicy WHERE is_admin = 1').fetchone()[0]
+        report = annual_document_limit_check(admin, 2026)
+        annual = next(row for row in report['companies'] if row['id'] == self.firma_z_limitem)
+        month = next(row for row in MonthlyViewLogic(admin).get_monthly_rows('2026-03', 0, 'Wszystkie')
+                     if row['id'] == self.firma_z_limitem)
+        billed = FakturyLogic()._get_document_count_for_invoice(self.firma_z_limitem, '2026-04', 0)
+        self.assertEqual((annual['dokumenty'], annual['dokumenty_ponad_limit'], month['ilosc_dok'], billed), (8, 3, 8, 8))
 
     def test_counts_are_separate_by_company_and_month(self):
         self._status(self.firma_bez_limitu, "2026-04", 3)

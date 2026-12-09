@@ -154,7 +154,7 @@ class HolidayConditionsDialog(QDialog):
     def _read_income(self):
         self.income_busy = True
         self.income_button.setEnabled(False)
-        self.income_note.setText('Odczytuję roczne zeznania z Enovy…')
+        self.income_note.setText('Odczytuję roczne przychody z Enovy…')
         self.income_note.show()
         actor_id, company_id, month = self.actor_id, self.company_id, self.month
 
@@ -187,13 +187,15 @@ class HolidayConditionsDialog(QDialog):
                 else:
                     amount = f"{Decimal(entry['amount']):,.2f}".replace(',', ' ').replace('.', ',')
                     qualifiers = []
-                    if not entry['complete']:
+                    if entry.get('accounting_evidence'):
+                        qualifiers.append('zweryfikuj zakres działalności')
+                    elif not entry['complete']:
                         qualifiers.append('kwota do weryfikacji')
                     if entry.get('filing_evidence') is False:
                         qualifiers.append('zapis Enovy, wysyłka poza odczytem')
                     label = f"{form} {amount} zł"
                     amounts.append(f"{label} ({'; '.join(qualifiers)})" if qualifiers else label)
-            lines.append(f'{year} · ' + (', '.join(amounts) or 'brak zapisanej deklaracji PIT z kwotą w Enovie'))
+            lines.append(f'{year} · ' + (', '.join(amounts) or 'brak zapisanej kwoty przychodu w Enovie'))
         limit = self.income_payload['limit']
         rate_date = self.income_payload['rate_date']
         if limit is not None:

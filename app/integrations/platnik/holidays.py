@@ -156,13 +156,17 @@ def _import_year(year, actor_id=None, *, progress=None, company_ids=None):
         return {'mode':'disabled'}
     from .holiday_query import QUERY, scoped_query
     nips = None
+    scope_errors = {}
     if company_ids is not None:
         from app.db.dao_conn import get_conn
         from app.integrations.platnik.declarations import payer_mapping
         from app.integrations.platnik.insurance import scope_xml
         with get_conn() as conn:
             companies = conn.execute('SELECT id,nip,forma_dzialalnosci FROM firmy').fetchall()
-        nips = set(payer_mapping(companies, company_ids))
+        nips = set(payer_mapping(companies, company_ids, errors=scope_errors))
+        if not nips:
+            return {'mode': 'failed' if scope_errors else 'empty', 'year': year, 'rows': 0,
+                    'declaration_link_errors': scope_errors}
         query, params = scoped_query(), (scope_xml(nips), year)
     else:
         query, params = QUERY, (year,)
@@ -197,7 +201,10 @@ def _import_year(year, actor_id=None, *, progress=None, company_ids=None):
     if progress:
         progress(f'Zapisywanie {len(rows)} wpisów w Biuro — rok {year}…')
     set_setting(f'platnik_holidays_{year}',json.dumps(snapshot))
-    return {'year':year,'rows':len(rows)}
+    result = {'year':year,'rows':len(rows)}
+    if scope_errors:
+        result.update(mode='partial', declaration_link_errors=scope_errors)
+    return result
 
 
 @office_endpoint('app.integrations.platnik.holidays.import_year')
@@ -217,7 +224,7 @@ def import_year(year, actor_id=None, *, progress=None, company_ids=None):
             set_setting(f'platnik_holidays_status_{year}',json.dumps({'state':'failed',
                         'checked_at':datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()}))
             raise
-        if result.get('mode')!='disabled':
+        if result.get('mode') not in ('disabled', 'empty', 'failed'):
             set_setting(f'platnik_holidays_status_{year}',json.dumps({'state':'ok',
                         'checked_at':datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()}))
         return result

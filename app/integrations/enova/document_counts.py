@@ -28,7 +28,7 @@ from app.utils.nip import normalize_nip as normalize_nip
 
 _active_reads = ContextVar('enova_source_reads', default=None)
 _bundled_queries = {DOCUMENTS_QUERY, 'kpir.sql', 'kh.sql', 'ryczalt.sql', 'checking.sql',
-                    'jpk.sql', 'declarations.sql', 'payroll.sql', 'hr_events.sql', 'holiday-revenue.sql'}
+                    'jpk.sql', 'declarations.sql', 'payroll.sql', 'hr_events.sql', 'holiday-revenue.sql', 'holiday-ledger.sql'}
 logger = logging.getLogger(__name__)
 
 
@@ -389,7 +389,7 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
         cursor = connection.cursor()
         from app.integrations.enova.discovery import query_timeout
         connection.timeout = query_timeout(config)
-        if bundled and fresh:
+        if (bundled or result_kind == 'holiday_ledger') and fresh:
             _bind_company_identity(cursor,source)
         if bundled and query_path.name == DOCUMENTS_QUERY:
             cursor.execute("EXEC sys.sp_set_session_context @key=N'biuro_accounting_type', @value=?", source['accounting_type'])
@@ -405,6 +405,7 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
             'declarations': {'nip', 'miesiac', 'department', 'form', 'status', 'sent_at', 'upo', 'upo_at'},
             'payroll': {'nip', 'miesiac', 'rodzaj', 'liczba'},
             'holiday_revenue': {'source_id', 'tax_year', 'declaration_xml', 'accepted_at', 'accepted'},
+            'holiday_ledger': {'nip', 'tax_year', 'revenue'},
             'hr_events': {'nip', 'event_id', 'employee_id', 'employee_name', 'event_type', 'due_date', 'status'},
         }
         required = contracts[result_kind]
@@ -415,7 +416,7 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
         if not required <= set(columns) or set(columns) - required - optional or len(columns) != len(set(columns)):
             raise ValueError('Nieprawidłowe kolumny zapytania: ' + ', '.join(sorted(required)))
         limit = len(months) if result_kind in ('counts', 'jpk') else 20000
-        if result_kind == 'holiday_revenue':
+        if result_kind in ('holiday_revenue', 'holiday_ledger'):
             limit = 500
         rows = cursor.fetchmany(limit + 1)
         if len(rows) > limit:

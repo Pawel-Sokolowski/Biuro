@@ -3,7 +3,7 @@ from decimal import Decimal
 from unittest import TestCase
 from unittest.mock import patch
 
-from app.integrations.enova.holiday_revenue import annual_limit, income_suggestion, revenue_by_person
+from app.integrations.enova.holiday_revenue import annual_limit, income_suggestion, read_revenue, revenue_by_person
 
 NIP = '1112223344'
 SPOUSE = '2223334455'
@@ -26,6 +26,25 @@ def pit(form, revision, year, fields, *, correction=False, date='2026-03-20T12:0
 
 
 class EnovaHolidayRevenueTests(TestCase):
+    def test_reads_owner_accounting_records_for_missing_pit_years(self):
+        ledger = [
+            {'nip': NIP, 'tax_year': 2024, 'revenue': Decimal('100.00')},
+            {'nip': NIP, 'tax_year': 2025, 'revenue': Decimal('80000.50')},
+            {'nip': SPOUSE, 'tax_year': 2025, 'revenue': Decimal('100000.00')},
+            {'nip': SPOUSE, 'tax_year': 2025, 'revenue': Decimal('100001.00')},
+            {'nip': '3334445556', 'tax_year': 2025, 'revenue': Decimal('50000.00')},
+        ]
+        with patch('app.integrations.enova.holiday_revenue.fetch_counts',
+                   side_effect=[[pit('PIT-36', 31, 2024, {87: 90000})], ledger]) as fetch:
+            data = read_revenue({}, {'nip': NIP}, {NIP, SPOUSE}, [2024, 2025])
+        self.assertEqual([item.kwargs['result_kind'] for item in fetch.call_args_list], ['holiday_revenue', 'holiday_ledger'])
+        self.assertEqual(data[NIP]['2024'], {'PIT-36': {'amount': '90000', 'complete': True}})
+        self.assertEqual(data[NIP]['2025']['Ewidencja Enovy'],
+                         {'amount': '80000.50', 'complete': False, 'accounting_evidence': True})
+        self.assertIsNone(data[SPOUSE]['2025']['Ewidencja Enovy']['amount'])
+        self.assertNotIn('3334445556', data)
+        self.assertIsNone(income_suggestion(data[SPOUSE], [2024, 2025], Decimal(100000)))
+
     def test_reads_business_revenue_for_each_spouse_and_excludes_costs_and_private_rent(self):
         rows = [
             pit('PIT-36', 31, 2024, {87: 90000, 88: 12000, 75: 500, 145: 130000, 76: 700}, spouse=SPOUSE),

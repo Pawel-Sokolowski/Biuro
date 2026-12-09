@@ -117,6 +117,33 @@ class ReminderDeliveryTests(DbTestCase):
             check.assert_not_called()
         self.assertEqual(self.sender.call_count, 2)
 
+    def test_completion_and_payment_during_reservation_prevent_smtp(self):
+        from app.services.manual_reminders import lock_day
+
+        invoice = self.invoice()
+        self.enable('documents')
+        self.enable('payments')
+
+        def lock_and_refresh(conn, kind, target, today):
+            lock_day(conn, kind, target, today)
+            with get_conn() as update:
+                if kind == 'documents':
+                    update.execute("""
+                        INSERT INTO statusy_miesieczne(firma_id, miesiac, dokumenty_dostarczone)
+                        VALUES (%s, '2026-10', 1)
+                    """, (self.company,))
+                else:
+                    update.execute("""
+                        INSERT INTO faktury_platnosci(faktura_id, kwota, data_zaplaty, sposob)
+                        VALUES (%s, 123, '2026-11-12', 'bank')
+                    """, (invoice,))
+
+        with patch('app.services.manual_reminders.lock_day', side_effect=lock_and_refresh):
+            self.assertEqual(run_reminders(at('2026-11-12')), 0)
+        self.sender.assert_not_called()
+        with get_conn() as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM email_reminder_log').fetchone()[0], 0)
+
     def test_candidate_preview_is_read_only_and_independent_of_send_window(self):
         from app.remote.screen_data import reminder_preview_jobs
 

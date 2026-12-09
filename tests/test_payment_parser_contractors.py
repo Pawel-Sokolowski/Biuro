@@ -13,11 +13,12 @@ from app.db.dao_payments import (
 from tests.base import DbTestCase
 
 ACCOUNT = "44105000997603123456789123"
+STATEMENT_ACCOUNT = "22105000997603123456789124"
 
 
 def ing_statement(purpose="FAKTURA VAT NR", name="JAN TESTOWY", marker="~"):
     text = (
-        f":20:MT940\n:25:/PL{ACCOUNT}\n:28C:00225\n:60F:C261013PLN863,46\n"
+        f":20:MT940\n:25:/PL{STATEMENT_ACCOUNT}\n:28C:00225\n:60F:C261013PLN863,46\n"
         ":61:2610131013C1279,20S03497209074747\n:86:034\n"
         ":86:034~00XX20PRZELEW\n"
         f"~20{purpose}\n~21FV/0091/09/2026 - ZA~22FIRMA\n~23SP.J.~24\n~25\n"
@@ -190,10 +191,10 @@ class ContractorImportTests(DbTestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ing.sta"
             path.write_bytes(raw)
-            self.assertEqual(import_mt940_file(str(path), 1, "cp1250")["new"], 2)
+            self.assertEqual(import_mt940_file(str(path), 1, "cp1250")["new"], 1)
             self.assertNotEqual(list_unsettled_transfers(1)[0]["kontrahent"], "Żółć Łęska Śląsk")
             report = import_mt940_file(str(path), 1, "iso-8859-2")
-            self.assertEqual(report, {"all": 2, "new": 0, "duplicates": 2, "own": 0})
+            self.assertEqual(report, {"all": 2, "new": 0, "duplicates": 1, "own": 0})
         entries = list_unsettled_transfers(1)
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["kontrahent"], "Żółć Łęska Śląsk")

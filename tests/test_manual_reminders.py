@@ -104,6 +104,24 @@ class ManualReminderTests(DbTestCase):
             send(plan,self.admin,self.message(plan))
         self.sender.assert_not_called()
 
+    def test_completion_while_waiting_for_send_lock_blocks_smtp(self):
+        from app.services.manual_reminders import lock_day
+
+        plan = prepare('documents', self.company, self.admin, '2026-10')
+
+        def lock_and_complete(conn, kind, target, today):
+            lock_day(conn, kind, target, today)
+            with get_conn() as update:
+                update.execute("""
+                    INSERT INTO statusy_miesieczne(firma_id, miesiac, dokumenty_dostarczone)
+                    VALUES (%s, '2026-10', 1)
+                """, (self.company,))
+
+        with patch('app.services.manual_reminders.lock_day', side_effect=lock_and_complete):
+            with self.assertRaisesRegex(ValueError, 'Komplet dokumentów'):
+                send(plan, self.admin, self.message(plan))
+        self.sender.assert_not_called()
+
     def test_payment_preview_uses_balance_and_rechecks_changes_before_send(self):
         invoice = self.invoice()
         with get_conn() as conn:

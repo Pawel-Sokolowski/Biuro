@@ -7,7 +7,7 @@ from typing import List, Dict, Any
 from app.services.calculator import oblicz_miesieczny_koszt
 from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
-from app.db.dao_monthly import contracts_by_month
+from app.db.dao_monthly import contracts_by_month, effective_document_count_sql
 from app.utils.months import month_bounds
 from app.security.authorization import allowed_tabs, assigned_company_ids, can, is_administrator
 from app.reports.import_parse import timer_department
@@ -328,11 +328,7 @@ def build_report(
             SELECT f.id AS firma_id, m.miesiac,
                    COALESCE(sm.sekundy_ksiegowosc, 0) AS sekundy_ksiegowosc,
                    COALESCE(sm.sekundy_kadry, 0) AS sekundy_kadry,
-                   -- Te same dane co w widoku miesięcznym: rzeczywiste dokumenty
-                   -- z tabeli dokumenty albo ręczna/importowana liczba miesięczna.
-                   -- Limit firmy wpływa wyłącznie na cenę, nigdy na tę liczbę.
-                   CASE WHEN di.firma_id IS NOT NULL THEN COALESCE(sm.ilosc_dok, 0)
-                        ELSE COALESCE(NULLIF(dc.dokumenty, 0), sm.ilosc_dok, 0) END AS dokumenty,
+                   COALESCE({effective_document_count_sql('dc.dokumenty')}, 0) AS dokumenty,
                    COALESCE(ex.extra, 0) AS extra,
                    COALESCE(ex.extra_kadry, 0) AS extra_kadry,
                    COALESCE(c.netto, c.cena_netto_ksiegowosc, 0) AS netto,
@@ -346,7 +342,6 @@ def build_report(
             CROSS JOIN selected_months m
             LEFT JOIN statusy_miesieczne sm
               ON sm.firma_id = f.id AND sm.miesiac = m.miesiac
-            LEFT JOIN monthly_document_imports di ON di.firma_id=f.id AND di.miesiac=m.miesiac
             LEFT JOIN doc_counts dc ON dc.firma_id = f.id AND dc.miesiac = m.miesiac
             LEFT JOIN extras ex ON ex.firma_id = f.id AND ex.miesiac = m.miesiac
             LEFT JOIN cenniki c ON c.klucz = f.glowny_cennik
@@ -406,9 +401,15 @@ def build_yearly_report(firma_id: int, year: int) -> Dict[str, Any]:
     return build_report([firma_id], months)[firma_id]
 
 
+def annual_document_limit_totals(monthly_limit: int, documents: int) -> tuple[int, int]:
+    """Return the calendar-year allowance and excess."""
+    annual_limit = max(0, monthly_limit) * 12
+    return annual_limit, max(0, documents - annual_limit) if annual_limit else 0
+
+
 @office_endpoint('app.reports.reports_logic.annual_document_limit_check')
 def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
-    """Annual monthly-limit overages, using the canonical accounting document counts."""
+    """Compare the full calendar-year document count with the annual allowance."""
     if 'Sprawdzanie' not in allowed_tabs(pracownik_id):
         raise PermissionError('Brak dostępu do sprawdzania.')
     if type(year) is not int or not 2000 <= year <= 2100:
@@ -437,24 +438,19 @@ def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
         company_id = company['id']
         limit = int(company['limit_dokumentow'] or 0)
         monthly = report.get(company_id, {})
-        over_limit_months = sum(
-            1 for month in months
-            if limit > 0 and int(monthly.get(month, {}).get('dokumenty', 0) or 0) > limit
-        )
-        over_limit_documents = sum(
-            max(0, int(monthly.get(month, {}).get('dokumenty', 0) or 0) - limit)
-            for month in months
-        ) if limit > 0 else 0
+        monthly_counts = [int(monthly.get(month, {}).get('dokumenty', 0) or 0) for month in months]
+        documents = sum(monthly_counts)
+        annual_limit, over_limit = annual_document_limit_totals(limit, documents)
         result.append({
             'id': company_id,
             'nazwa': company['nazwa'],
             'nip': company['nip'],
             'limit_dokumentow': limit,
-            'dokumenty': sum(
-                int(monthly.get(month, {}).get('dokumenty', 0) or 0) for month in months
-            ),
-            'miesiace_ponad_limit': over_limit_months,
-            'dokumenty_ponad_limit': over_limit_documents,
+            'limit_roczny': annual_limit,
+            'dokumenty': documents,
+            # Older desktop clients still read the monthly count column.
+            'miesiace_ponad_limit': sum(count > limit for count in monthly_counts) if limit > 0 else 0,
+            'dokumenty_ponad_limit': over_limit,
         })
     return {'year': year, 'companies': result}
 

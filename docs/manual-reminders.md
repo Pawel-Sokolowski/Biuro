@@ -7,7 +7,8 @@ aktualnego działu — księgowości albo kadr.
 
 W **Księgowość/Kadry → Widok miesięczny** wybierz miesiąc, zaznacz jedną firmę
 i kliknij **Przypomnij o dokumentach…**. Wiadomość dotyczy wskazanego miesiąca,
-także archiwalnego; termin wynika z ustawionego dnia w kolejnym miesiącu.
+także archiwalnego. Termin to dzień ustawiony w kartotece firmy, liczony
+w następnym miesiącu.
 Przycisku nie ma w widoku całego roku. Oznaczony komplet dokumentów zatrzymuje
 przypomnienie, również gdy status zmieni się podczas edycji wiadomości.
 
@@ -18,10 +19,10 @@ usunięte do kosza i w pełni zapłacone faktury nie są wysyłane. Jeśli dane 
 kwota lub adres klienta zmienią się po otwarciu wiadomości, otwórz ją ponownie.
 
 Oba przyciski otwierają zwykłe okno tworzenia wiadomości z zapisanym szablonem.
-Przypomnienie o dokumentach korzysta z adresu zapisanego w **Kontaktach** firmy,
-a gdy brak zapisanych kontaktów — ze starszego pola e-mail firmy. Kilka różnych
-adresów kontaktowych wymaga wyboru odbiorcy; wiadomość nie trafia automatycznie
-do wszystkich kontaktów. Przy braku adresu otwiera się edytor z pustym polem odbiorcy.
+Przypomnienie o dokumentach otwiera jedną wiadomość z poprawnymi adresami
+z **Kontaktów** firmy w polu **UDW**. Przy braku poprawnych Kontaktów używane
+jest starsze pole e-mail firmy. Gdy brakuje adresu, edytor otwiera się z pustym
+polem **UDW**.
 Przypomnienie o płatności preferuje aktualny **adres e-mail do wysyłki faktur** firmy,
 następnie adres z faktury, starszy kontakt firmy/kontrahenta lub jednoznaczny kontakt
 z tabeli kontaktów. Puste pola i same spacje nie przesłaniają dalszych adresów.

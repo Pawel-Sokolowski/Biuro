@@ -35,11 +35,14 @@ class ComposeDialog(QDialog):
         pracownik_id: Optional[int] = None,
         accounts: Optional[List[dict]] = None,
         account_id: Optional[int] = None,
+        bcc: str = "",
+        allow_bcc_only: bool = False,
     ):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(820, 640)
         self.pracownik_id = pracownik_id
+        self._allow_bcc_only = allow_bcc_only
 
         self.from_combo: Optional[QComboBox] = None
         if accounts and len(accounts) > 1:
@@ -58,7 +61,7 @@ class ComposeDialog(QDialog):
         self.to_edit = RecipientEdit(pracownik_id, to, self)
         self.to_edit.setPlaceholderText("adres1@domena.pl, adres2@domena.pl")
         self.cc_edit = RecipientEdit(pracownik_id, cc, self)
-        self.bcc_edit = RecipientEdit(pracownik_id, parent=self)
+        self.bcc_edit = RecipientEdit(pracownik_id, bcc, self)
         self.subject_edit = QLineEdit(subject)
 
         self.body_edit = QTextEdit()
@@ -208,7 +211,8 @@ class ComposeDialog(QDialog):
             self.attachments_list.takeItem(self.attachments_list.row(item))
 
     def _accept(self) -> None:
-        if not split_addresses(self.to_edit.text()):
+        if not split_addresses(self.to_edit.text()) and not (
+                self._allow_bcc_only and split_addresses(self.bcc_edit.text())):
             QMessageBox.warning(self, "Wiadomość", "Podaj co najmniej jednego odbiorcę.")
             return
         try:

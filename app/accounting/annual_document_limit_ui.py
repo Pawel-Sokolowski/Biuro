@@ -1,4 +1,4 @@
-"""Annual view of companies exceeding their monthly document limits."""
+"""Calendar-year document counts and allowances for companies."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app.companies.company_names import company_display_name
-from app.reports.reports_logic import annual_document_limit_check
+from app.reports.reports_logic import annual_document_limit_check, annual_document_limit_totals
 from app.utils.background import TaskRunner
 from app.utils.frozen_table import FrozenFirstColumnTable
 from app.utils.table_sorting import SortableItem, apply_header_sort
@@ -36,20 +36,14 @@ class AnnualDocumentLimitPanel(QWidget):
         filters.addStretch()
         layout.addLayout(filters)
 
-        note = QLabel(
-            'Limit jest miesięczny. Nadwyżka roczna to suma dokumentów ponad limit z poszczególnych '
-            'miesięcy; liczby dokumentów są zgodne z raportem księgowości.'
-        )
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        layout.addWidget(QLabel('Limit roczny to 12 × limit miesięczny.'))
         self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
         self.table = FrozenFirstColumnTable(0, 6)
         self.table.setHorizontalHeaderLabels([
-            'Firma', 'NIP', 'Limit miesięczny', 'Dokumenty w roku',
-            'Miesiące ponad limit', 'Nadwyżka roczna\n(suma miesięcznych nadwyżek)',
+            'Firma', 'NIP', 'Limit miesięczny', 'Limit roczny', 'Dokumenty w roku', 'Ponad limit roczny',
         ])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -87,27 +81,32 @@ class AnnualDocumentLimitPanel(QWidget):
             if not all(word in haystack for word in self.query):
                 continue
             limit = company['limit_dokumentow']
-            records.append((company, [
+            documents = company['dokumenty']
+            if 'limit_roczny' in company:
+                annual_limit, over_limit = company['limit_roczny'], company['dokumenty_ponad_limit']
+            else:
+                annual_limit, over_limit = annual_document_limit_totals(limit, documents)
+            records.append((company['id'], over_limit, [
                 name,
                 company.get('nip') or '—',
-                str(limit) if limit else 'Brak limitu',
-                str(company['dokumenty']),
-                str(company['miesiace_ponad_limit']),
-                str(company['dokumenty_ponad_limit']),
+                str(limit) if limit > 0 else 'Brak limitu',
+                str(annual_limit) if annual_limit else 'Brak limitu',
+                str(documents),
+                str(over_limit),
             ]))
 
         self.table.setRowCount(len(records))
-        for row, (company, values) in enumerate(records):
+        for row, (company_id, _, values) in enumerate(records):
             for column, value in enumerate(values):
                 item = SortableItem(value)
                 if column == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, company['id'])
+                    item.setData(Qt.ItemDataRole.UserRole, company_id)
                 self.table.setItem(row, column, item)
         self.table.resizeColumnsToContents()
         apply_header_sort(self.table)
-        over_limit = sum(bool(company['dokumenty_ponad_limit']) for company, _ in records)
+        over_limit = sum(excess > 0 for _, excess, _ in records)
         self.status.setText(
-            f"Rok {self.year.value()} · firmy: {len(records)} · ponad limit: {over_limit}."
+            f"Rok {self.year.value()} · firmy: {len(records)} · ponad limit roczny: {over_limit}."
         )
 
     def showEvent(self, event):

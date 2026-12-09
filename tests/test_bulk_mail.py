@@ -113,9 +113,9 @@ class BulkMailTests(DbTestCase):
 
     def test_client_addresses_are_not_exposed_in_the_message_headers(self):
         from app.email.email_actions import prepare_message
-        message = prepare_message('office@example.com', 'Biuro', ['office@example.com'],
+        message = prepare_message('office@example.com', 'Biuro', [],
                                    'Subject', 'Body', bcc=['private@example.com'])
-        self.assertEqual(message['To'], 'office@example.com')
+        self.assertFalse(str(message['To']))
         self.assertIsNone(message['Bcc'])
         self.assertNotIn('private@example.com', message.as_string())
 
@@ -273,7 +273,7 @@ class BulkMailTests(DbTestCase):
 
         overdue = self.make_company('Zaległa', status='Aktywne', adres_email='late@example.com')
         on_time = self.make_company('Inny termin', status='Aktywne',
-                                    adres_email='later@example.com', dzien_dostarczania_dokumentow=8)
+                                    adres_email='later@example.com', dzien_dostarczania_dokumentow=15)
         delivered = self.make_company('Komplet', status='Aktywne', adres_email='delivered@example.com')
         started_later = self.make_company('Nowa', status='Aktywne', adres_email='new@example.com',
                                          data_rozpoczecia_obslugi='2027-01-01')
@@ -302,6 +302,7 @@ class BulkMailTests(DbTestCase):
                 dialog._review_send()
             campaign = decode(encode(start.call_args.args[0]))
             self.assertEqual(campaign.document_month, '2026-12')
+            self.assertTrue(campaign.document_bcc)
             self.assertEqual(campaign.recipients, ('late@example.com',))
             self.assertNotIn('document_month', encode(plan())['fields'])
             with get_conn() as conn:
@@ -311,6 +312,40 @@ class BulkMailTests(DbTestCase):
                 result = send_bulk_batch(campaign, campaign.recipients)
             self.assertTrue(result['blocked'])
             smtp.assert_not_called()
+
+    def test_document_campaign_sends_one_bcc_message_across_companies_and_records_one_attempt(self):
+        import json
+        from app.db.dao_companies import save_contact
+        from app.services.bulk_mail_log import history, send_campaign_batch
+
+        first = self.make_company('Termin 7', adres_email='old@example.com')
+        second = self.make_company('Termin 15', adres_email='second@example.com', dzien_dostarczania_dokumentow=15)
+        for address in ('one@example.com', 'shared@example.com'):
+            save_contact(first, {'email': address})
+        save_contact(second, {'email': 'SHARED@example.com'})
+        save_contact(second, {'email': 'two@example.com'})
+        campaign = BulkMailPlan(1, 10, 'office@example.com', 'Dokumenty', 'Prosimy o dokumenty',
+                                ((first, ('one@example.com', 'shared@example.com')),
+                                 (second, ('SHARED@example.com', 'two@example.com'))),
+                                batch_size=1, document_month='2026-12', document_bcc=True)
+        sender = self.sender()
+        results = []
+        sender.finished.connect(results.append)
+        with mock.patch.object(bulk_mail, 'datetime') as clock, \
+                mock.patch.object(sender._jobs, 'submit', side_effect=lambda work, done, _fail: done(work())), \
+                mock.patch.object(bulk_mail, 'send_email_smtp', return_value=(True, 'OK')) as smtp:
+            clock.now.return_value = datetime(2027, 1, 16)
+            self.assertTrue(send_bulk_batch(campaign, campaign.recipients[:1])['blocked'])
+            sender.start(campaign)
+            run = history()[0]
+            self.assertTrue(send_campaign_batch(run['id'], campaign, 0, message_no=0)['ok'])
+        smtp.assert_called_once_with(10, [], campaign.subject, campaign.body,
+                                     bcc=['one@example.com', 'shared@example.com', 'two@example.com'],
+                                     save_copy=True, attachments=[])
+        self.assertEqual(run['remaining'], 0)
+        self.assertEqual(len(run['batches']), 1)
+        self.assertEqual(json.loads(run['batches'][0]['recipients']), list(campaign.recipients))
+        self.assertEqual(results[0]['entries'][0]['recipients'], campaign.recipients)
 
     def test_test_send_uses_only_the_confirmed_address_and_leaves_campaign_ready(self):
         dialog = self.dialog()

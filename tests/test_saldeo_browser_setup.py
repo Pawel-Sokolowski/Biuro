@@ -625,6 +625,14 @@ class SavedLoginTests(TestCase):
         self.assertEqual(config['next_selector'], OPERATIONS_NEXT)
         self.assertEqual(config['item_selector'], OPERATIONS_ROWS)
 
+    def test_standard_operations_list_restores_an_empty_paginator_setting(self):
+        from app.integrations.saldeo_web.settings import OPERATIONS_NEXT, OPERATIONS_ROWS, load
+        import json
+
+        with patch('app.integrations.saldeo_web.settings.get_setting',
+                   return_value=json.dumps({'item_selector': OPERATIONS_ROWS, 'next_selector': ''})):
+            self.assertEqual(load()['next_selector'], OPERATIONS_NEXT)
+
     def test_history_reauthenticates_once_and_reopens_the_history(self):
         from unittest.mock import call
         from app.integrations.saldeo_web.browser import open_authenticated_history

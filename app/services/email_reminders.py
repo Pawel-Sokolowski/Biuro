@@ -2,7 +2,6 @@
 from __future__ import annotations
 from app.remote.boundary import endpoint as office_endpoint
 
-import calendar
 from copy import deepcopy
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -15,7 +14,8 @@ from zoneinfo import ZoneInfo
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_conn import get_conn
 from app.invoices.invoice_delivery import parse_recipients
-from .reminder_recipients import select_recipient
+from app.utils.months import document_deadline
+from .reminder_recipients import document_recipients, select_payment_recipient
 
 logger = logging.getLogger(__name__)
 SETTINGS_KEY = 'automatic_email_reminders'
@@ -27,7 +27,7 @@ DEFAULTS = {
         {'name': 'Termin płatności', 'subject': 'Przypomnienie o płatności faktury {numer}',
          'body': 'Dzień dobry,\n\nPrzypominamy o płatności faktury {numer} dla {firma}. Termin płatności: {termin}. Pozostało do zapłaty: {pozostalo} PLN.\n\nDziękujemy.'},
     ],
-    'documents': {'enabled': False, 'template': 'Brak dokumentów', 'day': 10,
+    'documents': {'enabled': False, 'template': 'Brak dokumentów',
                   'offsets': [1], 'repeat': 3, 'time': '09:00', 'weekdays': [0, 1, 2, 3, 4], 'holidays': False},
     'payments': {'enabled': False, 'template': 'Termin płatności', 'offsets': [0, 2, 3],
                  'repeat': 3, 'time': '09:00', 'weekdays': [0, 1, 2, 3, 4], 'holidays': False},
@@ -73,8 +73,6 @@ def validate_settings(settings):
             raise ValueError('Odstępy muszą być liczbami dni od 0 do 365.')
         if type(rule['repeat']) is not int or not 0 <= rule['repeat'] <= 365:
             raise ValueError('Powtarzanie musi wynosić od 0 do 365 dni.')
-    if not 1 <= settings['documents']['day'] <= 31:
-        raise ValueError('Dzień terminu dokumentów musi wynosić od 1 do 31.')
 
 
 @office_endpoint('app.services.email_reminders.save_settings')
@@ -171,11 +169,10 @@ PAYMENT_TOTALS = """
 """
 
 
-def _document_period(now, rule):
+def _document_period(now):
     first = now.date().replace(day=1)
     previous = first - timedelta(days=1)
-    due = first.replace(day=min(rule['day'], calendar.monthrange(first.year, first.month)[1]))
-    return due, (previous.strftime('%Y-%m'), previous.isoformat(), first.isoformat())
+    return first, (previous.strftime('%Y-%m'), previous.isoformat(), first.isoformat())
 
 
 def _invoice_due(value):
@@ -186,29 +183,27 @@ def _invoice_due(value):
 
 
 def _unclaimed_targets(conn, kind, now, rule):
+    slots = []
+    by_due = {}
     if kind == 'documents':
-        due, period = _document_period(now, rule)
-        slot = scheduled_slot(due, rule, now)
-        if slot is None:
-            return []
-        slots = [(row['id'], f"{row['id']}:{period[0]}", slot)
-                 for row in conn.execute(f"SELECT f.id {DOCUMENT_SCOPE}", period)]
+        deadline_month, period = _document_period(now)
+        rows = conn.execute(f"SELECT f.id, f.dzien_dostarczania_dokumentow {DOCUMENT_SCOPE}", period)
+        targets = ((row['id'], f"{row['id']}:{period[0]}",
+                    document_deadline(deadline_month, row['dzien_dostarczania_dokumentow'])) for row in rows)
     else:
         rows = conn.execute(f"""
             SELECT i.id,i.termin_platnosci
             FROM faktury i {PAYMENT_TOTALS}
             {PAYMENT_SCOPE} AND NULLIF(i.termin_platnosci, '') IS NOT NULL
         """)
-        by_due = {}
-        slots = []
-        for row in rows:
-            raw_due = row['termin_platnosci']
-            if raw_due not in by_due:
-                due = _invoice_due(raw_due)
-                by_due[raw_due] = scheduled_slot(due, rule, now) if due else None
-            slot = by_due[raw_due]
-            if slot is not None:
-                slots.append((row['id'], str(row['id']), slot))
+        targets = ((row['id'], str(row['id']), _invoice_due(row['termin_platnosci'])) for row in rows)
+    for target_id, key, due in targets:
+        if due is None:
+            continue
+        if due not in by_due:
+            by_due[due] = scheduled_slot(due, rule, now)
+        if slot := by_due[due]:
+            slots.append((target_id, key, slot))
     if not slots:
         return []
     ids, targets, dates = map(list, zip(*slots))
@@ -228,15 +223,22 @@ def _unclaimed_targets(conn, kind, now, rule):
 def _candidates(conn, kind, now, rule, target_id=None):
     target = (target_id,) if target_id is not None else ()
     if kind == 'documents':
-        due, period = _document_period(now, rule)
+        deadline_month, period = _document_period(now)
         month = period[0]
         restriction = 'AND f.id=%s' if target else ''
         rows = conn.execute(f"""SELECT f.id, f.nazwa AS firma, f.adres_email AS email, f.forma_dzialalnosci,
+            f.dzien_dostarczania_dokumentow,
             ARRAY(SELECT c.email FROM company_contacts c WHERE c.firma_id=f.id ORDER BY c.id) AS contact_emails
             {DOCUMENT_SCOPE} {restriction}""", (*period, *target))
         for row in rows:
             row = _civil_recipient(conn, row, row['id'], 'email')
-            yield {'target': f"{row['id']}:{month}", **select_recipient(company_email=row['email'],contact_emails=row['contact_emails']), 'due': due,
+            try:
+                recipients = document_recipients(row['email'], row['contact_emails'])
+            except ValueError:
+                logger.warning('Przypomnienia: nieprawidłowy adres firmy %s', row['id'])
+                recipients = []
+            due = document_deadline(deadline_month, row['dzien_dostarczania_dokumentow'])
+            yield {'target': f"{row['id']}:{month}", 'email': ', '.join(recipients), 'recipients': recipients, 'due': due,
                    'firma': row['firma'], 'miesiac': month, 'numer': '', 'pozostalo': ''}
     else:
         restriction = 'AND i.id=%s' if target else ''
@@ -257,7 +259,7 @@ def _candidates(conn, kind, now, rule, target_id=None):
             if due is None:
                 continue
             row = _civil_recipient(conn, row, row['firma_id'], 'company_email')
-            yield {'target': str(row['id']), **select_recipient(payments=True,
+            yield {'target': str(row['id']), **select_payment_recipient(
                        company_email=row['company_email'],billing_email=row['billing_email'],
                        invoice_email=row['invoice_email'],contractor_email=row['contractor_email'],contact_emails=row['contact_emails']), 'due': due,
                    'firma': row['firma'], 'miesiac': row['miesiac'], 'numer': row['numer'] or '',
@@ -323,7 +325,7 @@ def run_reminder_batch(now=None, *, stop=None):
                     logger.debug('Przypomnienia: brak jednoznacznego adresu dla %s %s', kind, candidate['target'])
                     continue
                 try:
-                    recipients = parse_recipients(recipient)
+                    recipients = candidate['recipients'] if kind == 'documents' else parse_recipients(recipient)
                 except ValueError:
                     logger.warning('Przypomnienia: nieprawidłowy adres dla %s %s', kind, candidate['target'])
                     continue
@@ -353,7 +355,10 @@ def run_reminder_batch(now=None, *, stop=None):
                     conn.commit()
                     break
                 try:
-                    ok, error = send_email_smtp(account['id'], recipients, subject, body, save_copy=True)
+                    if kind == 'documents':
+                        ok, error = send_email_smtp(account['id'], [], subject, body, bcc=recipients, save_copy=True)
+                    else:
+                        ok, error = send_email_smtp(account['id'], recipients, subject, body, save_copy=True)
                 except Exception as exc:
                     ok, error = False, str(exc)
                 conn.execute("""UPDATE email_reminder_log SET status = %s, error = %s,

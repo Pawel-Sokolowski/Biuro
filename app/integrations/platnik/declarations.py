@@ -221,7 +221,7 @@ def normalize_for_import(rows, months, mapped, links, errors, *, annual=False):
     return records, ready, errors
 
 
-def payer_mapping(companies, company_ids=None, *, skip_invalid=False):
+def payer_mapping(companies, company_ids=None, *, skip_invalid=False, errors=None):
     from app.companies.identities import payer_nips, is_civil
     from app.db.dao_companies import get_partners_for_companies
 
@@ -231,31 +231,43 @@ def payer_mapping(companies, company_ids=None, *, skip_invalid=False):
         raise ValueError('Nieznana firma w odczycie formularzy ZUS.')
     partners = get_partners_for_companies([row['id'] for row in companies if is_civil(row)])
 
-    def identities(row):
-        return payer_nips(row, partners.get(row['id'], ()))
+    identities_by_company = {}
+    invalid_by_company = {}
+    companies_by_nip = {}
+    for row in companies:
+        company_id = row['id']
+        owners = partners.get(company_id, ())
+        try:
+            nips = payer_nips(row, owners)
+            identities_by_company[company_id] = nips
+        except ValueError as error:
+            invalid_by_company[company_id] = error
+            nips = []
+            # Keep valid claims from invalid configurations for conflict detection.
+            for payer in (row, *owners):
+                try:
+                    nips.append(normalize_nip(payer.get('nip')))
+                except ValueError:
+                    continue
+        for nip in nips:
+            companies_by_nip.setdefault(nip, set()).add(company_id)
 
     mapped = {}
     for row in selected:
-        try:
-            nips = identities(row)
-        except ValueError:
-            if selected_ids is not None and not skip_invalid:
-                raise
+        company_id = row['id']
+        nips = identities_by_company.get(company_id)
+        if not nips:
+            if errors is not None:
+                errors[company_id] = 'BiuroPayerInvalid'
+            elif selected_ids is not None and not skip_invalid:
+                raise invalid_by_company[company_id]
             continue
-        for nip in nips:
-            if nip in mapped and mapped[nip] != row['id']:
+        if any(len(companies_by_nip[nip]) > 1 for nip in nips):
+            if errors is None:
                 raise ValueError('Kilka firm Biuro ma ten sam NIP płatnika. Nie przypisano formularzy ZUS.')
-            mapped[nip] = row['id']
-    mapped_ids = set(mapped.values())
-    for row in companies:
-        if row['id'] in mapped_ids:
+            errors[company_id] = 'BiuroPayerAmbiguous'
             continue
-        try:
-            nips = identities(row)
-        except ValueError:
-            continue
-        if any(nip in mapped for nip in nips):
-            raise ValueError('NIP wybranej firmy jest przypisany także innej firmie Biuro.')
+        mapped.update(dict.fromkeys(nips, company_id))
     return mapped
 
 
@@ -280,11 +292,14 @@ def _import_periods(months, *, company_ids=None, actor_id=None, annual=False, pa
             return {'mode': 'busy'}
         with get_conn() as conn:
             companies = conn.execute('SELECT id,nip,forma_dzialalnosci FROM firmy').fetchall()
-        mapped = payer_mapping(companies, company_ids)
+        scope_errors = {}
+        mapped = payer_mapping(companies, company_ids, errors=scope_errors if company_ids is not None else None)
         if not mapped:
-            return {'mode': 'empty', 'companies': 0, 'months': months, 'documents': 0}
+            return {'mode': 'failed' if scope_errors else 'empty', 'companies': 0, 'months': months,
+                    'documents': 0, 'declaration_link_errors': scope_errors}
         from app.integrations.platnik.links import import_links
-        links, declaration_errors, source = import_links(config, mapped, annual=annual, payer_cache=payer_cache)
+        links, link_errors, source = import_links(config, mapped, annual=annual, payer_cache=payer_cache)
+        declaration_errors = {**scope_errors, **link_errors}
         from app.services.worker_activity import batch, record
         from app.companies.checking_obligations import add_imported_periods
         candidates = {nip: fid for nip, fid in mapped.items() if fid not in declaration_errors}

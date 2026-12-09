@@ -415,7 +415,10 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
         if checking_driver:
             if stop is not None and stop.is_set():
                 return _UpdateOutcome('Przerwano oczekiwanie na podpis certyfikatem.')
-            driver_message = driver_pin.advance(visible)
+            request = next((dialog for dialog in current if dialog.handle == authorization.request_handle), None)
+            owner_handle = (request.handle if request is not None and not request.is_enabled()
+                            and _is_data_request(request) else None)
+            driver_message = driver_pin.advance(visible, owner_handle=owner_handle)
             if driver_message is not None:
                 if driver_message:
                     if not wait_for_operator:

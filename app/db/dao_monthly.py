@@ -6,6 +6,24 @@ from app.db.dao_conn import get_conn
 from app.utils.months import month_bounds
 
 
+def recorded_document_count_sql(status):
+    return f"""(EXISTS (
+        SELECT 1 FROM monthly_document_imports d
+        WHERE d.firma_id = {status}.firma_id AND d.miesiac = {status}.miesiac
+    ) OR EXISTS (
+        SELECT 1 FROM app_settings a
+        WHERE a.klucz = 'manual_document_count_' || {status}.firma_id || '_' || {status}.miesiac
+    ))"""
+
+
+def effective_document_count_sql(raw_count, *, status='sm'):
+    """Use recorded overrides, older saved counts, then the document register."""
+    saved = f'{status}.ilosc_dok'
+    return f"""CASE WHEN {recorded_document_count_sql(status)} THEN COALESCE({saved}, 0)
+                    ELSE COALESCE(NULLIF({saved}, 0), NULLIF({raw_count}, 0), {saved})
+               END"""
+
+
 @office_endpoint('app.db.dao_monthly.get_month_status')
 def get_month_status(firma_id: int, miesiac: str) -> Optional[Dict[str, Any]]:
     conn = get_conn()

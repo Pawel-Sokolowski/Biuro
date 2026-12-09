@@ -335,8 +335,11 @@ class PlatnikDeclarationSnapshotTests(DbTestCase):
         with get_conn() as conn:
             conn.execute('UPDATE firmy SET nip=%s WHERE id=%s', (NIP, self.other))
             self.assertEqual(conn.execute('SELECT count(*) FROM firmy WHERE nip=%s', (NIP,)).fetchone()[0], 2)
-        with self.assertRaises(ValueError):
-            self.import_rows([ROW])
+        result = self.import_rows([ROW])
+        self.assertEqual(result['mode'], 'failed')
+        self.assertEqual(result['declaration_link_errors'][self.company], 'BiuroPayerAmbiguous')
+        with get_conn() as conn:
+            self.assertEqual(read_snapshot(conn, 'platnik_declarations', self.company, '2026-11'), before)
 
     def test_annual_reads_use_reporting_year_and_yearly_obligations_without_changing_office_filings(self):
         from app.db.dao_year_end import save_company_year_declarations

@@ -74,7 +74,7 @@ class ReminderDeliveryTests(DbTestCase):
 
     def test_documents_missing_status_are_reminded_once_and_complete_stops_followups(self):
         self.enable('documents')
-        self.assertEqual(run_reminders(at('2026-11-12')), 1)  # 11th holiday -> 12th
+        self.assertEqual(run_reminders(at('2026-11-12')), 1)
         self.assertEqual(run_reminders(at('2026-11-12', 10)), 0)
         with get_conn() as conn:
             conn.execute('INSERT INTO statusy_miesieczne (firma_id, miesiac, dokumenty_dostarczone) VALUES (%s, %s, 1)', (self.company, '2026-10'))
@@ -199,17 +199,28 @@ class ReminderDeliveryTests(DbTestCase):
         self.assertEqual(run_reminders(at('2026-11-09')), 0)
         self.sender.assert_not_called()
 
-    def test_worker_documents_use_contact_table_and_do_not_send_to_ambiguous_contacts(self):
+    def test_worker_documents_send_one_blind_copy_to_all_saved_contacts(self):
         from app.db.dao_companies import save_contact
-        with get_conn() as conn:
-            conn.execute("UPDATE firmy SET adres_email='' WHERE id=%s",(self.company,))
         save_contact(self.company,{'email':'current@example.com'})
+        save_contact(self.company,{'email':'other@example.com'})
         self.enable('documents')
         self.assertEqual(run_reminders(at('2026-11-12')),1)
-        self.assertEqual(self.sender.call_args.args[1],['current@example.com'])
-        save_contact(self.company,{'email':'other@example.com'})
-        self.assertEqual(run_reminders(at('2026-11-16')),0)
-        self.assertEqual(self.sender.call_count,1)
+        self.assertEqual(self.sender.call_args.args[1], [])
+        self.assertEqual(self.sender.call_args.kwargs['bcc'], ['current@example.com', 'other@example.com'])
+        self.sender.assert_called_once()
+
+    def test_worker_applies_each_company_deadline_to_eligibility_and_message(self):
+        self.make_company('Termin 15', adres_email='later@example.com',
+                          ksiegowa_id=1, dzien_dostarczania_dokumentow=15)
+        self.settings['documents'].update(repeat=0, day=10)
+        self.enable('documents')
+        self.assertEqual(run_reminders(at('2026-11-09')), 1)
+        self.assertEqual(self.sender.call_args.kwargs['bcc'], ['company@example.com'])
+        self.assertIn('2026-11-07', self.sender.call_args.args[3])
+        self.assertEqual(run_reminders(at('2026-11-13')), 0)
+        self.assertEqual(run_reminders(at('2026-11-16')), 1)
+        self.assertEqual(self.sender.call_args.kwargs['bcc'], ['later@example.com'])
+        self.assertIn('2026-11-15', self.sender.call_args.args[3])
 
     def test_unpaid_invoice_followups_use_selected_template(self):
         self.invoice()
@@ -282,14 +293,14 @@ class ReminderDeliveryTests(DbTestCase):
         self.make_company('Unassigned', adres_email='unassigned@example.com')
         self.enable('documents')
         self.assertEqual(run_reminders(at('2026-11-12')), 1)
-        self.assertEqual(self.sender.call_args.args[1], ['company@example.com'])
+        self.assertEqual(self.sender.call_args.kwargs['bcc'], ['company@example.com'])
 
     def test_accounting_and_payroll_client_still_receives_accounting_reminder(self):
         with get_conn() as conn:
             conn.execute('UPDATE firmy SET kadrowa_id=1 WHERE id=%s', (self.company,))
         self.enable('documents')
         self.assertEqual(run_reminders(at('2026-11-12')), 1)
-        self.assertEqual(self.sender.call_args.args[1], ['company@example.com'])
+        self.assertEqual(self.sender.call_args.kwargs['bcc'], ['company@example.com'])
 
     def test_payment_reminders_still_include_payroll_only_client_invoices(self):
         with get_conn() as conn:
@@ -303,7 +314,7 @@ class ReminderDeliveryTests(DbTestCase):
         self.enable('documents')
         def send(*args, **kwargs):
             with get_conn() as conn:
-                conn.execute('UPDATE firmy SET ksiegowa_id=NULL WHERE adres_email<>%s', (args[1][0],))
+                conn.execute('UPDATE firmy SET ksiegowa_id=NULL WHERE adres_email<>%s', (kwargs['bcc'][0],))
             return True, 'OK'
         self.sender.side_effect = send
         self.assertEqual(run_reminders(at('2026-11-12')), 1)

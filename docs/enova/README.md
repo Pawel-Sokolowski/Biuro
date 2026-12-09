@@ -361,6 +361,21 @@ reguł księgowych i ochrony ręcznych korekt. Stare konfiguracje JSON mogą wł
 odczyt przez `checking_enabled=true`; ustawienia zapisane w aplikacji mają ten
 odczyt włączony razem z integracją Enova.
 
+### Wakacje składkowe
+
+**Pobierz przychody z Enovy** odczytuje kwoty dla NIP-u właściciela lub każdego
+wspólnika osobno. Jeśli w bazie Enovy brakuje kwoty z rocznego PIT za dany rok,
+Biuro sięga do rocznych przychodów właściciela w `PrzychodyZDzial`. Kwota
+z ewidencji jest materiałem do weryfikacji zakresu działalności. Brak zapisu
+albo niejednoznaczne dopasowanie oznacza brak podstaw do przyjęcia kwoty.
+
+Jeśli instalacja prowadzi te dane w innym rejestrze, administrator może wskazać
+plik **Wakacje składkowe — ewidencja przychodów** w ustawieniach połączenia.
+Zapytanie tylko do odczytu przyjmuje dwie daty (początek włącznie, koniec wyłącznie)
+i zwraca maksymalnie jeden wiersz `nip, tax_year, revenue` dla każdej osoby
+i roku. `revenue` to roczna kwota przychodu z działalności w PLN. Zestawienie
+ignoruje niepasujące NIP-y, a powielone kwoty wymagają weryfikacji.
+
 ### Własny certyfikat SQL Server
 
 W **Enova — połączenie** zaznacz **Ufaj certyfikatowi serwera (własny certyfikat)**,

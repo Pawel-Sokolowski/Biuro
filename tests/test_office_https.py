@@ -319,6 +319,40 @@ class OfficeHttpsTests(DbTestCase):
         with self.assertRaises(PermissionError):
             self.client.call(operation, (company, employee, 'mail_choices'), {'account_id': 10})
 
+    def test_overdue_document_campaign_sends_one_private_message_through_https(self):
+        from app.db.dao_conn import get_conn
+        from app.email.bulk_mail import BulkMailPlan
+
+        self.client.login('admin@biuro.pl', 'Admin12345')
+        self.assertIn('document_reminders_bcc', self.client.server_features)
+        addresses = ('client@example.test', 'other@example.test')
+        company = self.make_company('Dokumenty HTTPS', adres_email=', '.join(addresses), dzien_dostarczania_dokumentow=15)
+        with get_conn() as conn:
+            conn.execute("INSERT INTO konta_email(id,email) VALUES (10,'office@example.test')")
+            conn.execute('INSERT INTO pracownik_konto_email(pracownik_id,konto_id) VALUES (1,10)')
+        plan = BulkMailPlan(1, 10, 'office@example.test', 'Dokumenty', 'Prosimy o dokumenty',
+                            ((company, addresses),), document_month='2026-11', document_bcc=True, batch_size=1)
+        with (
+            mock.patch('app.email.bulk_mail.datetime') as clock,
+            mock.patch('app.email.email_actions.open_smtp') as smtp,
+            mock.patch('app.email.sent_copies.stage_copy', return_value=11) as stage,
+            mock.patch('app.email.sent_copies.confirm_copy'),
+            mock.patch('app.email.sent_copies.flush_copy', return_value=True),
+        ):
+            clock.now.return_value = datetime(2026, 12, 16)
+            transmit = smtp.return_value.__enter__.return_value.send_message
+            transmit.return_value = {}
+            run = self.client.call('app.services.bulk_mail_log.start_run', (plan,))
+            operation = 'app.services.bulk_mail_log.send_campaign_batch'
+            self.assertTrue(self.client.call(operation, (run, plan, 0))['ok'])
+            self.assertTrue(self.client.call(operation, (run, plan, 0))['ok'])
+        transmit.assert_called_once()
+        self.assertEqual(transmit.call_args.kwargs['to_addrs'], list(addresses))
+        wire = transmit.call_args.args[0]
+        self.assertIsNone(wire['Bcc'])
+        self.assertFalse(str(wire['To']))
+        self.assertEqual(str(stage.call_args.args[1]['Bcc']), ', '.join(addresses))
+
     def test_bulk_campaign_history_and_idempotent_smtp_through_https(self):
         from app.db.dao_conn import get_conn
         from app.email.bulk_mail import BulkMailPlan, BulkMailSender

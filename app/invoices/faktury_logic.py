@@ -18,8 +18,8 @@ from app.db.dao_invoices import (
     create_or_update_invoice,
     generate_extra_services_invoice,
 )
-from app.db.dao_monthly import count_documents_for_month, get_month_contracts
-from app.utils.months import previous_month
+from app.db.dao_monthly import effective_document_count_sql, get_month_contracts, recorded_document_count_sql
+from app.utils.months import month_bounds, previous_month
 from app.utils.month_names import MONTHS_PL
 from app.services.payroll_names import payroll_invoice_service_name
 
@@ -40,14 +40,8 @@ class FakturyLogic:
     def _get_month_status(self, firma_id: int, miesiac: str) -> Optional[dict]:
         conn = get_conn()
         cur = conn.cursor()
-        cur.execute("""
-            SELECT s.*, EXISTS (
-                SELECT 1 FROM monthly_document_imports d
-                WHERE d.firma_id = s.firma_id AND d.miesiac = s.miesiac
-            ) OR EXISTS (
-                SELECT 1 FROM app_settings a
-                WHERE a.klucz = 'manual_document_count_' || s.firma_id || '_' || s.miesiac
-            ) AS document_count_recorded
+        cur.execute(f"""
+            SELECT s.*, {recorded_document_count_sql('s')} AS document_count_recorded
             FROM statusy_miesieczne s
             WHERE s.firma_id = %s AND s.miesiac = %s
         """, (firma_id, miesiac))
@@ -57,15 +51,16 @@ class FakturyLogic:
 
     def _get_document_count_for_invoice(self, firma_id: int, miesiac: str, fallback: int) -> int:
         document_month = previous_month(miesiac)
-        previous_status = self._get_month_status(firma_id, document_month)
-        if previous_status and (previous_status.get("document_count_recorded") or previous_status.get("ilosc_dok")):
-            return int(previous_status.get("ilosc_dok") or 0)
-        imported_count = count_documents_for_month(firma_id, document_month)
-        if imported_count:
-            return imported_count
-        if previous_status and previous_status.get("ilosc_dok") is not None:
-            return int(previous_status.get("ilosc_dok") or 0)
-        return int(fallback or 0)
+        start, end = month_bounds(document_month)
+        raw_count = """(SELECT COUNT(*) FROM dokumenty d WHERE d.firma_id = scope.firma_id
+                        AND d.data_wyst >= scope.date_from AND d.data_wyst < scope.date_to)"""
+        with get_conn() as conn:
+            row = conn.execute(f"""
+                SELECT {effective_document_count_sql(raw_count)} AS documents
+                FROM (VALUES (%s::integer, %s::text, %s::text, %s::text)) scope(firma_id, miesiac, date_from, date_to)
+                LEFT JOIN statusy_miesieczne sm ON sm.firma_id = scope.firma_id AND sm.miesiac = scope.miesiac
+            """, (firma_id, document_month, start, end)).fetchone()
+        return int(row['documents'] if row['documents'] is not None else fallback or 0)
 
     # ---------------- USŁUGI DODATKOWE ----------------
     def _get_extra_services(self, firma_id: int, miesiac: str) -> List[dict]:

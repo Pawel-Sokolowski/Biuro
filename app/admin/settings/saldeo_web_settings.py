@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QFormLayout, QLineEdit, QChec
 from app.utils.background import TaskRunner
 from app.db.dao_app_settings import get_setting
 from app.integrations.saldeo_web.settings import load, save
-from app.integrations.saldeo_web.history import list_history
+from app.integrations.saldeo_web.history import list_history, parse
 
 LABELS = {'pending':'Oczekuje', 'applied':'Zapisano komplet', 'needs_mapping':'Do przypisania',
           'ignored':'Inne powiadomienie', 'ok':'Historia sprawdzona', 'partial':'Historia niepełna — sprawdź stronicowanie',
@@ -62,9 +62,19 @@ def event_result_label(row):
             return 'Zapisano — potwierdzono w Saldeo'
         if basis == 'inferred_previous_month':
             return 'Zapisano lokalnie — wnioskowanie; Saldeo bez zmian'
-        if basis == 'legacy':
+        if basis in (None, 'legacy'):
             return 'Zapisano historycznie — bez bieżącej weryfikacji'
     return LABELS.get(row['state'], row['state'])
+
+
+def event_source_period(row):
+    if source := row.get('source_period'):
+        return source, 'Miesiąc sprawdzony na liście dokumentów w Saldeo.'
+    if row.get('completion_basis') in (None, 'legacy'):
+        reported = parse(row.get('body') or '')
+        if reported and reported[1] == row.get('miesiac'):
+            return reported[1], 'Miesiąc z zapisanego powiadomienia Saldeo. Stan listy dokumentów nie był zapisany.'
+    return None, 'W historii nie zapisano miesiąca źródłowego Saldeo.'
 
 
 class SaldeoHistory(QWidget):
@@ -80,7 +90,7 @@ class SaldeoHistory(QWidget):
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels([
             'Odebrano w Biuro', 'Data źródłowa', 'Firma Saldeo', 'Miesiąc Biuro',
-            'Miesiąc zaznaczony w Saldeo', 'Wynik', 'Treść'])
+            'Miesiąc Saldeo', 'Wynik', 'Treść'])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         layout.addWidget(self.table)
@@ -114,10 +124,12 @@ class SaldeoHistory(QWidget):
                             f'\nHistoria Saldeo — ostatnie {len(rows)} zdarzeń. Dopasowanie używa nazwy skróconej firmy Saldeo, takiej samej jak automatyzacja e-maili; wpisy „Do przypisania” są ponawiane po poprawieniu mapowania.')
         self.table.setRowCount(len(rows))
         for r, row in enumerate(rows):
+            period, period_tip = event_source_period(row)
             values = [row['detected_at'], row['source_time'], row['company_name'], row['miesiac'],
-                      row.get('source_period'), event_result_label(row), row['body']]
+                      period, event_result_label(row), row['body']]
             for c, value in enumerate(values):
                 self.table.setItem(r, c, QTableWidgetItem(str(value or '—')))
+            self.table.item(r, 4).setToolTip(period_tip)
         self.table.resizeColumnsToContents()
         self.table.setColumnWidth(6, 450)
 

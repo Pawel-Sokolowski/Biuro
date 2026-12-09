@@ -158,6 +158,18 @@ def _result_state(results):
     return 'failed'
 
 
+def _validate_request_id(request_id):
+    if not isinstance(request_id, str) or len(request_id) != 32:
+        raise ValueError('Nieprawidłowy identyfikator odczytu.')
+    try:
+        parsed = uuid.UUID(hex=request_id)
+    except ValueError:
+        raise ValueError('Nieprawidłowy identyfikator odczytu.') from None
+    if parsed.hex != request_id:
+        raise ValueError('Nieprawidłowy identyfikator odczytu.')
+    return request_id
+
+
 def _needs_retry(state):
     """Ponawiamy tylko stan, w którym nic nie zostało zapisane."""
     return state in ('failed', 'queued')
@@ -207,6 +219,8 @@ def run_now(
     company_ids,
     period,
     sources=None,
+    *,
+    request_id=None,
 ):
     value = _request(
         actor_id,
@@ -214,6 +228,8 @@ def run_now(
         company_ids,
         period,
     )
+    if request_id is not None:
+        value['id'] = _validate_request_id(request_id)
 
     if sources is not None:
         if (
@@ -244,6 +260,16 @@ def run_now(
                 'Poczekaj na jego zakończenie '
                 'i spróbuj ponownie.'
             )
+
+        if request_id is not None:
+            with get_conn() as conn:
+                row = conn.execute('SELECT payload FROM checking_requests WHERE id=%s', (request_id,)).fetchone()
+            if row:
+                previous = row['payload']
+                if all(previous.get(field) == value.get(field)
+                       for field in ('actor_id', 'kind', 'company_ids', 'period', 'sources')):
+                    return previous
+                raise ValueError('Identyfikator odczytu został już użyty.')
 
         value.update(
             state='running',
@@ -329,13 +355,17 @@ def enqueue(
 @office_endpoint(
     'app.services.checking_refresh.latest'
 )
-def latest(actor_id):
+def latest(actor_id, *, request_id=None):
     require_access(actor_id)
 
     with get_conn() as conn:
-        row = conn.execute("""
-            SELECT payload FROM checking_requests WHERE actor_id=%s ORDER BY created_at DESC,id DESC LIMIT 1
-        """, (actor_id,)).fetchone()
+        if request_id is None:
+            row = conn.execute("""
+                SELECT payload FROM checking_requests WHERE actor_id=%s ORDER BY created_at DESC,id DESC LIMIT 1
+            """, (actor_id,)).fetchone()
+        else:
+            row = conn.execute('SELECT payload FROM checking_requests WHERE actor_id=%s AND id=%s',
+                               (actor_id, _validate_request_id(request_id))).fetchone()
         if row and row['payload']['state'] == 'running' and _try_recover_interrupted(conn):
             row = conn.execute('SELECT payload FROM checking_requests WHERE id=%s',
                                (row['payload']['id'],)).fetchone()
@@ -514,6 +544,7 @@ def _execute(
         from app.integrations.platnik.holidays import (
             import_year,
         )
+        from app.integrations.platnik.links import company_declaration_error
 
         result = import_year(
             value['period'],
@@ -523,14 +554,14 @@ def _execute(
         if result.get('mode') == 'busy':
             return None
 
-        return [
-            {
-                'company_id': row['id'],
-                'ok': True,
-                'year': value['period'],
-            }
-            for row in companies
-        ]
+        results = []
+        for company in companies:
+            error = company_declaration_error(result, company['id'])
+            entry = {'company_id': company['id'], 'ok': not error, 'year': value['period']}
+            if error:
+                entry['error'] = error
+            results.append(entry)
+        return results
 
     from app.integrations.enova.connection_settings import (
         load_connection,

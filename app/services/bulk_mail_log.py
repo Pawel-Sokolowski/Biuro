@@ -25,7 +25,7 @@ def _plan_json(plan):
     values = asdict(plan)
     values.pop('attachments')
     # Starsze kampanie zapisywały tu numer partii UDW, a nie pozycję odbiorcy.
-    values['delivery'] = 'individual'
+    values['delivery'] = 'document_bcc' if values.pop('document_bcc') else 'individual'
     for key in ('html_body', 'document_month'):
         if values.get(key) is None:
             values.pop(key, None)
@@ -50,7 +50,7 @@ def start_run(plan, attachment_names=()) -> int:
         ).fetchone()[0]
 
 
-def _claim_message(run_id, plan, message_no, address):
+def _claim_message(run_id, plan, message_no, recipients):
     with get_conn() as conn:
         run = conn.execute(f'SELECT plan_json, finished_at, attachments FROM {_TABLE} WHERE id=%s AND actor_id=%s FOR UPDATE',
                            (run_id, plan.actor_id)).fetchone()
@@ -69,16 +69,16 @@ def _claim_message(run_id, plan, message_no, address):
                 (run_id, message_no - 1)).fetchone()):
             raise ValueError('Kampania jest zakończona albo poprzednia wiadomość nie została wysłana.')
         conn.execute(f"INSERT INTO {_BATCHES}(run_id, batch_no, recipients, status, created_at) VALUES (%s,%s,%s,'sending',%s)",
-                     (run_id, message_no, json.dumps([address], ensure_ascii=False), _stamp()))
+                     (run_id, message_no, json.dumps(recipients, ensure_ascii=False), _stamp()))
 
 
-def _send_campaign_message(run_id, plan, message_no, address):
+def _send_campaign_message(run_id, plan, message_no, recipients):
     from app.email.bulk_mail import send_bulk_batch
-    previous = _claim_message(run_id, plan, message_no, address)
+    previous = _claim_message(run_id, plan, message_no, recipients)
     if previous is not None:
         return previous
     try:
-        result = send_bulk_batch(plan, (address,))
+        result = send_bulk_batch(plan, recipients)
     except Exception:
         result = {'ok': False, 'blocked': False, 'info': 'Nie udało się potwierdzić wyniku wysyłki.'}
     state = 'sent' if result['ok'] else 'blocked' if result['blocked'] else 'uncertain'
@@ -91,6 +91,11 @@ def _send_campaign_message(run_id, plan, message_no, address):
 @office_endpoint('app.services.bulk_mail_log.send_campaign_batch')
 def send_campaign_batch(run_id, plan, batch_no, *, message_no=None):
     recipients = plan.recipients
+    if plan.document_bcc:
+        if type(batch_no) is not int or batch_no != 0 or (
+                message_no is not None and (type(message_no) is not int or message_no != 0)):
+            raise ValueError('Przypomnienie UDW jest wysyłane jako jedna wiadomość.')
+        return _send_campaign_message(run_id, plan, 0, recipients)
     if type(batch_no) is not int or not 0 <= batch_no < (len(recipients) + plan.batch_size - 1) // plan.batch_size:
         raise ValueError('Nieprawidłowy numer partii.')
     offset = batch_no * plan.batch_size
@@ -98,11 +103,11 @@ def send_campaign_batch(run_id, plan, batch_no, *, message_no=None):
     if message_no is not None:
         if type(message_no) is not int or not offset <= message_no < end:
             raise ValueError('Nieprawidłowy numer wiadomości w partii.')
-        return _send_campaign_message(run_id, plan, message_no, recipients[message_no])
+        return _send_campaign_message(run_id, plan, message_no, (recipients[message_no],))
 
     # Starsze klienty wysyłają całą partię jednym wywołaniem.
     for index in range(offset, end):
-        result = _send_campaign_message(run_id, plan, index, recipients[index])
+        result = _send_campaign_message(run_id, plan, index, (recipients[index],))
         if not result['ok']:
             if index > offset:
                 # Starszy klient zna jeden zbiorczy wynik i nie może uznać

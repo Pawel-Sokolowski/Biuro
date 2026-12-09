@@ -232,10 +232,18 @@ def grid_rows(window, config, *, nip):
     yield from payer_rows(cell_text, columns, row_count, nip)
 
 
-def select_sent_set(window, view, set_id, receipt):
+def receipt_time_left(deadline, limit):
+    remaining = limit if deadline is None else min(limit, deadline - monotonic())
+    if remaining <= 0:
+        raise ReadError('Timeout')
+    return remaining
+
+
+def select_sent_set(window, view, set_id, receipt, *, deadline=None):
     grid, row_count, columns, read = register(window, view)
 
     def matches_set(index):
+        receipt_time_left(deadline, 1)
         return (read(index, columns['set_id']).strip() == set_id
                 and ('receipt' not in columns or read(index, columns['receipt']).strip() == receipt))
 
@@ -250,6 +258,7 @@ def select_sent_set(window, view, set_id, receipt):
         item = grid.get_item(index)
         if grid.get_selected_count() > int(item.is_selected()):
             for candidate in range(row_count):
+                receipt_time_left(deadline, 1)
                 if candidate != index:
                     previous = grid.get_item(candidate)
                     if previous.is_selected():
@@ -375,7 +384,7 @@ def advance_wizard(app, step, button, *, message=None, timeout=15, press=None, e
     return wrapper.handle
 
 
-def download_confirmation(window, view, set_id, receipt):
+def download_confirmation(window, view, set_id, receipt, *, deadline=None):
     from pywinauto import Application
     from pywinauto.timings import TimeoutError
     from pywinauto.win32defines import WM_CLOSE
@@ -386,7 +395,7 @@ def download_confirmation(window, view, set_id, receipt):
     opened_set = started_wizard = False
     try:
         main = window.wrapper_object()
-        app = Application(backend='win32').connect(process=main.process_id(), timeout=5)
+        app = Application(backend='win32').connect(process=main.process_id(), timeout=receipt_time_left(deadline, 5))
         # Use native menus even when the grids are read via UIA. A posted
         # command lets the agent continue when Płatnik opens a modal wizard.
         root = app.window(handle=main.handle)
@@ -394,28 +403,33 @@ def download_confirmation(window, view, set_id, receipt):
         wizard = app.window(title_re=WIZARD.format(step='[1-5]'))
         if details.exists(timeout=0) or wizard.exists(timeout=0):
             raise ReadError('ScreenUnavailable')
-        select_sent_set(window, view, set_id, receipt)
+        select_sent_set(window, view, set_id, receipt, deadline=deadline)
+        receipt_time_left(deadline, 1)
         post_menu(root.wrapper_object(), 'Program', 'Otwórz')
         opened_set = True
-        details.wait('exists visible enabled', timeout=5)
+        details.wait('exists visible enabled', timeout=receipt_time_left(deadline, 5))
         opened = details.wrapper_object()
         title = re.fullmatch(SET_WINDOW, opened.window_text())
         if not title or int(title[1]) != int(set_id):
             raise ReadError('ProfileMismatch')
+        receipt_time_left(deadline, 1)
         post_menu(opened, 'Narzędzia', 'Pobierz i rejestruj potwierdzenie')
         started_wizard = True
-        handle = advance_wizard(app, 1, 'Dalej >', press=press_button)
-        deadline = monotonic() + 65
-        _, step = wait_for_confirmation_step(app, '[35]', timeout=65, expected_handle=handle)
+        handle = advance_wizard(app, 1, 'Dalej >', timeout=receipt_time_left(deadline, 15), press=press_button)
+        verification_deadline = monotonic() + 65
+        if deadline is not None:
+            verification_deadline = min(deadline, verification_deadline)
+        _, step = wait_for_confirmation_step(app, '[35]', timeout=receipt_time_left(verification_deadline, 65),
+                                            expected_handle=handle)
         if step == 3:
             advance_wizard(app, 3, 'Dalej >', message='podpis złożony na potwierdzeniu został zweryfikowany poprawnie',
-                           press=press_button, expected_handle=handle)
+                           timeout=receipt_time_left(verification_deadline, 15), press=press_button, expected_handle=handle)
         advance_wizard(app, 5, 'Zakończ', message='potwierdzenie zostało zarejestrowane',
-                       timeout=max(0, deadline - monotonic()), press=press_button, expected_handle=handle)
-        wizard.wait_not('exists', timeout=5)
+                       timeout=receipt_time_left(verification_deadline, 65), press=press_button, expected_handle=handle)
+        wizard.wait_not('exists', timeout=receipt_time_left(deadline, 5))
         started_wizard = False
         opened.post_message(WM_CLOSE)
-        details.wait_not('exists', timeout=5)
+        details.wait_not('exists', timeout=receipt_time_left(deadline, 5))
         opened_set = False
     except TimeoutError:
         raise ReadError('Timeout') from None
@@ -427,10 +441,12 @@ def download_confirmation(window, view, set_id, receipt):
         # Close only windows opened by this job. Leave unexpected prompts
         # for the operator so the agent never confirms an unrelated dialog.
         if opened_set and interactive_desktop():
+            if started_wizard:
+                with suppress(Exception):
+                    if wizard.exists(timeout=0):
+                        wizard.wrapper_object().post_message(WM_CLOSE)
+                        wizard.wait_not('exists', timeout=3)
             with suppress(Exception):
-                if started_wizard and wizard.exists(timeout=0):
-                    wizard.wrapper_object().post_message(WM_CLOSE)
-                    wizard.wait_not('exists', timeout=3)
                 if details.exists(timeout=0):
                     details.wrapper_object().post_message(WM_CLOSE)
 

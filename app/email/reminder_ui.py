@@ -17,6 +17,13 @@ class ManualReminderController(QObject):
     def open(self,kind,target_id,month=None):
         if self.busy:
             return
+        from app.remote.state import client
+
+        connection = client()
+        if kind == 'documents' and connection is not None and 'document_reminders_bcc' not in connection.server_features:
+            QMessageBox.information(self.owner, 'Przypomnienie',
+                'Zaktualizuj serwer Biura i zaloguj się ponownie, aby używać terminów firm i wysyłki UDW.')
+            return
         self.busy = True
         self.button.setEnabled(False)
         def load():
@@ -37,7 +44,10 @@ class ManualReminderController(QObject):
                 self.finish()
                 return
             recipients = [address]
-        dialog = ComposeDialog(self.owner,to=', '.join(recipients),
+        document_reminder = plan['kind'] == 'documents'
+        dialog = ComposeDialog(self.owner,to='' if document_reminder else ', '.join(recipients),
+                               bcc=', '.join(recipients) if document_reminder else '',
+                               allow_bcc_only=document_reminder,
                                subject=plan['subject'],body=plan['body'],
                                title='Przypomnienie — sprawdź i wyślij' if recipients else 'Przypomnienie — uzupełnij odbiorcę i wyślij',
                                pracownik_id=self.actor_id,accounts=accounts,

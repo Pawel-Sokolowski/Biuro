@@ -13,6 +13,10 @@ class OfficeRequestRejected(ValueError):
     """The office returned a definitive HTTP rejection."""
 
 
+class OfficeConnectionLost(ValueError):
+    """The client could not confirm the result of an HTTPS request."""
+
+
 class OfficePermissionDenied(PermissionError):
     """The office refused a session or operation."""
 
@@ -127,7 +131,9 @@ class OfficeClient:
         except requests.exceptions.SSLError:
             raise ValueError('Nie można potwierdzić certyfikatu serwera biura. Sprawdź adres i zaufany certyfikat HTTPS.') from None
         except requests.RequestException:
-            raise ValueError('Brak połączenia z serwerem biura.') from None
+            raise OfficeConnectionLost('Brak połączenia z serwerem biura.') from None
+        if response.status_code in (502, 503, 504):
+            raise OfficeConnectionLost('Nie udało się potwierdzić odpowiedzi serwera biura.')
         if 300<=response.status_code<400:
             raise ValueError('Serwer nie może przekierowywać logowania ani sesji.')
         try:

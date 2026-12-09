@@ -196,9 +196,11 @@ oraz etykietę jego przycisku zatwierdzającego.
 ```
 
 Biuro używa PIN-u zapisanego w Menedżerze poświadczeń Windows podczas wysyłki
-zestawów lub podpisywania żądania aktualizacji. Okno musi mieć jedno dostępne,
-maskowane pole PIN i jedno pasujące zatwierdzenie. Przy ponownej prośbie
-o PIN lub nierozpoznanym układzie dokończ operację ręcznie. PIN nie należy
+zestawów lub podpisywania żądania aktualizacji. Windows musi wskazać otwarte
+okno podpisu Płatnika jako właściciela okna sterownika lub jego okna nadrzędnego.
+Okno musi mieć jedno dostępne, maskowane pole PIN i jedno pasujące zatwierdzenie.
+Przy braku tego powiązania, ponownej prośbie o PIN lub nierozpoznanym układzie
+dokończ operację ręcznie. PIN nie należy
 do pliku JSON. Rejestr diagnostyczny kreatora obejmuje okna procesu Płatnika.
 
 UIA używa `GridPattern` i `TablePattern`; opcjonalne `tabs` to kolejność

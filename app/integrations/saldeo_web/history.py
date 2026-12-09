@@ -88,6 +88,18 @@ def apply_pending(verified_keys=None):
         return 0
     applied = 0
     with get_conn() as conn:
+        if isinstance(verified_keys, dict):
+            confirmed = [(key, evidence['source_period']) for key, evidence in verified_keys.items()
+                         if evidence.get('basis') == 'verified' and evidence.get('source_period')]
+            if confirmed:
+                keys, periods = map(list, zip(*confirmed))
+                # Refresh history evidence without reapplying the monthly status.
+                conn.execute("""UPDATE saldeo_web_events AS event
+                    SET source_period=evidence.period, completion_basis='verified'
+                    FROM unnest(%s::text[], %s::text[]) AS evidence(key, period)
+                    WHERE event.event_key=evidence.key AND event.state='applied'
+                      AND (event.completion_basis IS DISTINCT FROM 'verified' OR NULLIF(event.source_period, '') IS NULL)
+                """, (keys, periods))
         companies = conn.execute("SELECT id,nazwa_saldeo_firmy FROM firmy WHERE NULLIF(trim(nazwa_saldeo_firmy),'') IS NOT NULL").fetchall()
         by_name = {}
         for company in companies:

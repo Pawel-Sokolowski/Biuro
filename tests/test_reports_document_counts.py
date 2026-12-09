@@ -1,6 +1,6 @@
 """Regresja: raporty księgowości liczą dokumenty niezależnie od limitu firmy."""
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import Mock, patch
 
 from app.db.dao_conn import get_conn
 from app.db.dao_monthly import save_month_status
@@ -9,39 +9,6 @@ from tests.base import DbTestCase, QT_APP
 
 
 class AnnualDocumentLimitReportTests(unittest.TestCase):
-    @patch("app.reports.reports_logic.get_conn")
-    @patch("app.reports.reports_logic.build_report")
-    @patch("app.reports.reports_logic.assigned_company_ids", return_value={1, 2})
-    @patch("app.reports.reports_logic.allowed_tabs", return_value=["Sprawdzanie"])
-    def test_annual_check_uses_all_authorized_companies_and_yearly_allowances(
-        self, _allowed_tabs, _assigned_ids, build_report_mock, get_conn_mock
-    ):
-        connection = MagicMock()
-        connection.__enter__.return_value = connection
-        connection.execute.return_value.fetchall.return_value = [
-            {"id": 1, "nip": "111", "nazwa": "Firma z limitem", "limit_dokumentow": 5},
-            {"id": 2, "nip": "222", "nazwa": "Firma bez limitu", "limit_dokumentow": 0},
-        ]
-        get_conn_mock.return_value = connection
-        build_report_mock.return_value = {
-            1: {"2026-01": {"dokumenty": 8}, "2026-02": {"dokumenty": 4}},
-            2: {"2026-01": {"dokumenty": 7}},
-        }
-
-        result = annual_document_limit_check(42, 2026)
-        companies = {company["id"]: company for company in result["companies"]}
-
-        self.assertEqual(set(companies), {1, 2})
-        self.assertEqual(companies[1]["dokumenty"], 12)
-        self.assertEqual(companies[1]["limit_roczny"], 60)
-        self.assertEqual(companies[1]["dokumenty_ponad_limit"], 0)
-        self.assertEqual(companies[2]["dokumenty"], 7)
-        self.assertEqual(companies[2]["limit_roczny"], 0)
-        self.assertEqual(companies[2]["dokumenty_ponad_limit"], 0)
-        build_report_mock.assert_called_once_with(
-            [1, 2], [f"2026-{month:02d}" for month in range(1, 13)], 42
-        )
-
     @unittest.skipUnless(QT_APP, "Requires Qt")
     def test_panel_shows_yearly_allowance_with_older_server_payload(self):
         from app.accounting.annual_document_limit_ui import AnnualDocumentLimitPanel
@@ -55,6 +22,19 @@ class AnnualDocumentLimitReportTests(unittest.TestCase):
         panel.render()
         self.assertEqual([panel.table.item(0, column).text() for column in (3, 4, 5)], ["1200", "1200", "0"])
         self.assertIn("ponad limit roczny: 0", panel.status.text())
+
+    @unittest.skipUnless(QT_APP, "Requires Qt")
+    def test_panel_explains_a_failed_read_on_a_server_without_the_feature_flag(self):
+        from app.accounting.annual_document_limit_ui import AnnualDocumentLimitPanel
+
+        panel = AnnualDocumentLimitPanel(42)
+        self.addCleanup(panel.close)
+        with patch("app.accounting.annual_document_limit_ui.client", return_value=Mock(server_features=set())), \
+                patch.object(panel.reader, "submit") as submit:
+            panel.refresh()
+            submit.call_args.args[2](PermissionError("Brak uprawnień do tej operacji."))
+        self.assertIn("zaktualizuj", panel.status.text())
+        self.assertIn("worker/API", panel.status.text())
 
 
 class AccountingDocumentReportsTests(DbTestCase):

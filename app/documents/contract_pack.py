@@ -9,6 +9,7 @@ from app.remote.boundary import endpoint as office_endpoint
 import base64
 import binascii
 import json
+import locale
 import os
 from pathlib import Path
 import shutil
@@ -21,6 +22,7 @@ from docx.oxml.ns import qn
 from docx.image.exceptions import UnrecognizedImageError
 from docx.shared import Inches, Pt
 from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PyPdfError
 
 TEMPLATES = Path(__file__).with_name('templates')
 STATIC_PDFS = {}
@@ -233,30 +235,69 @@ def fill_template(key, data, destination):
 
 WORD_EXPORT = r'''
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Console]::OutputEncoding
+
+function Test-WordDisconnect($errorRecord) {
+    for ($cause = $errorRecord.Exception; $null -ne $cause; $cause = $cause.InnerException) {
+        if ($cause.HResult -eq -2147417848) { return $true }
+    }
+    return $false
+}
+
+function Release-WordObject($object) {
+    try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($object) }
+    catch { Write-Warning $_.Exception.Message }
+}
+
+function Stop-Word($word) {
+    if ($null -eq $word) { return }
+    try { $word.Quit() }
+    catch {
+        if (!(Test-WordDisconnect $_)) { Write-Warning $_.Exception.Message }
+    } finally { Release-WordObject $word }
+}
+
 $jobs = Get-Content -LiteralPath $args[0] -Raw -Encoding UTF8 | ConvertFrom-Json
 $word = $null
 try {
-    $word = New-Object -ComObject Word.Application
-    $word.Visible = $false
-    $word.DisplayAlerts = 0
-    $word.AutomationSecurity = 3
-    $word.Options.UpdateLinksAtOpen = $false
-    $word.Options.SaveNormalPrompt = $false
     foreach ($job in $jobs) {
-        $doc = $null
-        try {
-            $doc = $word.Documents.Open([string]$job.source, $false, $true, $false)
-            $doc.ExportAsFixedFormat([string]$job.target, 17)
-        } finally {
-            if ($null -ne $doc) {
-                try { $doc.Close(0) } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($doc) }
+        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+            $doc = $null
+            $disconnected = $false
+            try {
+                if ($null -eq $word) {
+                    $word = New-Object -ComObject Word.Application
+                    $word.Visible = $false
+                    $word.DisplayAlerts = 0
+                    $word.AutomationSecurity = 3
+                    $word.Options.UpdateLinksAtOpen = $false
+                    $word.Options.SaveNormalPrompt = $false
+                }
+                $doc = $word.Documents.Open([string]$job.source, $false, $true, $false)
+                $doc.ExportAsFixedFormat([string]$job.target, 17)
+                break
+            } catch {
+                $disconnected = Test-WordDisconnect $_
+                if (!$disconnected -or $attempt -gt 0) { throw }
+                Remove-Item -LiteralPath ([string]$job.target) -ErrorAction SilentlyContinue
+            } finally {
+                if ($null -ne $doc) {
+                    try { $doc.Close(0) }
+                    catch {
+                        if (Test-WordDisconnect $_) { $disconnected = $true }
+                        else { Write-Warning $_.Exception.Message }
+                    } finally { Release-WordObject $doc }
+                }
+                if ($disconnected) {
+                    Stop-Word $word
+                    $word = $null
+                }
             }
         }
     }
 } finally {
-    if ($null -ne $word) {
-        try { $word.Quit() } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($word) }
-    }
+    Stop-Word $word
 }
 '''
 
@@ -282,21 +323,23 @@ def convert_to_pdf(paths, output_dir):
             subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'RemoteSigned',
                             '-File', str(script), str(manifest)], check=True, capture_output=True, timeout=240,
                            creationflags=subprocess.CREATE_NO_WINDOW)
-        except (OSError, subprocess.SubprocessError) as error:
+            return _verify_pdfs(paths, output_dir)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as error:
             if not office:
                 details = getattr(error, 'stderr', None) or getattr(error, 'stdout', None) or str(error)
                 if isinstance(details, bytes):
-                    details = details.decode('utf-8', errors='replace')
+                    try:
+                        details = details.decode('utf-8-sig')
+                    except UnicodeDecodeError:
+                        details = details.decode(locale.getencoding(), errors='replace')
                 details = '\n'.join(line.strip() for line in str(details).splitlines() if line.strip())[:1200]
                 message = 'Konwersja dokumentów w Wordzie nie powiodła się. Zapisz komplet DOCX lub sprawdź komunikat błędu.'
                 if details:
                     message += '\nSzczegóły: ' + details
                 raise RuntimeError(message) from None
             # Word might have exported only a prefix before failing.
-            for path in output_dir.glob('*.pdf'):
-                path.unlink()
-        else:
-            return _verify_pdfs(paths, output_dir)
+            for path in paths:
+                (output_dir / (Path(path).stem + '.pdf')).unlink(missing_ok=True)
     if not office:
         raise RuntimeError('Do zachowania układu dokumentów potrzebny jest Word (Windows) lub LibreOffice. Możesz też zapisać komplet DOCX.')
     profile = (output_dir / 'lo-profile').resolve().as_uri()
@@ -312,8 +355,13 @@ def convert_to_pdf(paths, output_dir):
 def _verify_pdfs(paths, output_dir):
     result = [output_dir / (Path(p).stem + '.pdf') for p in paths]
     for path in result:
-        if not path.is_file() or not PdfReader(path).pages:
-            raise RuntimeError('Nie powstał poprawny PDF dokumentu: ' + path.stem)
+        try:
+            with path.open('rb') as stream:
+                if len(PdfReader(stream).pages) > 0:
+                    continue
+        except (OSError, PyPdfError):
+            pass
+        raise RuntimeError('Nie powstał poprawny PDF dokumentu: ' + path.stem)
     return result
 
 

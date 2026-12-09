@@ -53,6 +53,8 @@ class EnovaConnectionSettings(QWidget):
         self.hr_events_query.setPlaceholderText('Automatycznie — opcjonalny zamiennik SQL pracowników, umów, badań i BHP')
         self.holiday_ledger_query = QLineEdit(config.get('holiday_ledger_query', ''))
         self.holiday_ledger_query.setPlaceholderText('Automatycznie — opcjonalny plik SQL rocznych przychodów według NIP')
+        self.company_registers_query = QLineEdit(config.get('company_registers_query', ''))
+        self.company_registers_query.setPlaceholderText('Automatycznie lub własne zapytanie SQL z procentami odliczeń')
         self.jpk_query = QLineEdit(config.get('jpk_query', ''))
         self.jpk_query.setPlaceholderText('Automatycznie — opcjonalny zamiennik SQL JPK VAT')
         self.enabled = QCheckBox('Włącz odczyt po zmianie etapu firmy')
@@ -71,6 +73,7 @@ class EnovaConnectionSettings(QWidget):
                               ('Limit zapytania — wyszukiwanie baz', self.discovery_timeout),
                               ('Deklaracje i UPO', self.declarations_query), ('Dokumenty kadrowe — zamiennik SQL (opcjonalnie)', self.payroll_query), ('Umowy, badania i BHP', self.hr_events_query), ('Zapytanie statusu JPK', self.jpk_query),
                               ('Wakacje składkowe — ewidencja przychodów', self.holiday_ledger_query),
+                              ('Kartoteki klientów', self.company_registers_query),
                               ('Liczba miesięcy wstecz', self.months),
                               ('Import', self.enabled)]:
             form.addRow(label, widget)
@@ -295,6 +298,7 @@ class EnovaConnectionSettings(QWidget):
                           trust_server_certificate=self.trust_certificate.isChecked(),
                           hr_events_query=self.hr_events_query.text().strip(),
                           holiday_ledger_query=self.holiday_ledger_query.text().strip(),
+                          company_registers_query=self.company_registers_query.text().strip(),
                           declarations_query=self.declarations_query.text().strip(), payroll_query=self.payroll_query.text().strip(),
                           jpk_query=self.jpk_query.text().strip(), enabled=self.enabled.isChecked(), months_back=self.months.value(), sources=[])
         for row, company in enumerate(self.companies):
@@ -322,7 +326,8 @@ class EnovaConnectionSettings(QWidget):
         for field,key in ((self.server,'server'),(self.database,'database'),(self.username,'username'),
                           (self.declarations_query,'declarations_query'),(self.payroll_query,'payroll_query'),
                           (self.hr_events_query,'hr_events_query'),(self.jpk_query,'jpk_query'),
-                          (self.holiday_ledger_query,'holiday_ledger_query')):
+                          (self.holiday_ledger_query,'holiday_ledger_query'),
+                          (self.company_registers_query,'company_registers_query')):
             field.setText(config.get(key,''))
         self.driver.setCurrentIndex(max(0,self.driver.findData(config['driver'])))
         self.trust_certificate.setChecked(config['trust_server_certificate'])

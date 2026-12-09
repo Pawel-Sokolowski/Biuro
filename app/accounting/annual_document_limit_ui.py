@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app.companies.company_names import company_display_name
+from app.remote.state import client
 from app.reports.reports_logic import annual_document_limit_check, annual_document_limit_totals
 from app.utils.background import TaskRunner
 from app.utils.frozen_table import FrozenFirstColumnTable
@@ -59,14 +60,20 @@ class AnnualDocumentLimitPanel(QWidget):
         year = self.year.value()
         self.rows = []
         self.table.setRowCount(0)
+        connection = client()
         self.status.setText(f'Wczytywanie danych za {year}…')
 
         def loaded(payload):
             self.rows = payload['companies']
             self.render()
 
-        def failed(_):
-            self.status.setText('Nie udało się odczytać rocznego sprawdzenia limitu dokumentów.')
+        def failed(error):
+            message = 'Nie udało się odczytać rocznego sprawdzenia limitu dokumentów.'
+            if isinstance(error, (ValueError, PermissionError)) and str(error):
+                message += f' {error}'
+            if connection is not None and 'annual_document_limit_check' not in connection.server_features:
+                message += ' Jeśli serwer działa na starszej wersji, zaktualizuj usługę Biuro (worker/API) i zaloguj się ponownie.'
+            self.status.setText(message)
 
         self.reader.submit(
             lambda: annual_document_limit_check(self.actor_id, year),

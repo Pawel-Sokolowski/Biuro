@@ -28,7 +28,8 @@ from app.utils.nip import normalize_nip as normalize_nip
 
 _active_reads = ContextVar('enova_source_reads', default=None)
 _bundled_queries = {DOCUMENTS_QUERY, 'kpir.sql', 'kh.sql', 'ryczalt.sql', 'checking.sql',
-                    'jpk.sql', 'declarations.sql', 'payroll.sql', 'hr_events.sql', 'holiday-revenue.sql', 'holiday-ledger.sql'}
+                    'jpk.sql', 'declarations.sql', 'payroll.sql', 'hr_events.sql', 'holiday-revenue.sql',
+                    'holiday-ledger.sql', 'company-registers.sql'}
 logger = logging.getLogger(__name__)
 
 
@@ -389,7 +390,7 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
         cursor = connection.cursor()
         from app.integrations.enova.discovery import query_timeout
         connection.timeout = query_timeout(config)
-        if (bundled or result_kind == 'holiday_ledger') and fresh:
+        if (bundled or result_kind in ('holiday_ledger', 'company_registers')) and fresh:
             _bind_company_identity(cursor,source)
         if bundled and query_path.name == DOCUMENTS_QUERY:
             cursor.execute("EXEC sys.sp_set_session_context @key=N'biuro_accounting_type', @value=?", source['accounting_type'])
@@ -407,11 +408,16 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
             'holiday_revenue': {'source_id', 'tax_year', 'declaration_xml', 'accepted_at', 'accepted'},
             'holiday_ledger': {'nip', 'tax_year', 'revenue'},
             'hr_events': {'nip', 'event_id', 'employee_id', 'employee_name', 'event_type', 'due_date', 'status'},
+            'company_registers': {'kind', 'source_id'},
         }
         required = contracts[result_kind]
         optional = ({'rodzaje', 'pozycje_kasowe', 'pozycje_rkew', 'sprzedaz', 'zakup'} if result_kind == 'counts' else
                     {'employee_id', 'employee_name', 'source_system', 'raw_status', 'form_variant', 'created_at', 'source_id', 'document_number'} if result_kind == 'declarations' else
                     {'document_number', 'detail', 'employment_end'} if result_kind == 'hr_events' else
+                    {'registration', 'vin', 'vat_percent', 'cost_percent', 'name', 'address', 'area_m2', 'cost_share',
+                     'inventory_number', 'start_date', 'annual_rate', 'method', 'deductible_percent',
+                     'remaining_amount', 'notes'}
+                    if result_kind == 'company_registers' else
                     {'raw_status', 'form_variant', 'sent_at', 'upo_at'} if result_kind == 'jpk' else set())
         if not required <= set(columns) or set(columns) - required - optional or len(columns) != len(set(columns)):
             raise ValueError('Nieprawidłowe kolumny zapytania: ' + ', '.join(sorted(required)))

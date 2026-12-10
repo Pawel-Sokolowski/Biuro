@@ -5,7 +5,6 @@ Selectors are configured against the actual Saldeo UI. No guessed endpoint or se
 import hashlib
 import re
 import time
-import unicodedata
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
@@ -13,6 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 from app.db.dao_conn import get_coordination_conn
 from app.config import get_data_dir
+from app.utils.saldeo_names import name_key as _normalized_context, notification_company_name
 from .executable import resolve as resolve_browser
 
 
@@ -107,6 +107,7 @@ def read_history(config, stop=None, progress=None):
     seen_operations = set()
     seen_completions = set()
     summary = None
+    company_names = config.get('verification_company_names', {})
 
     def result(state, *, reason=None):
         return {'state': state, 'items': items[:5000], 'pages': pages,
@@ -185,7 +186,7 @@ def read_history(config, stop=None, progress=None):
                             return result('interrupted', reason='stopped')
                         if index and index % 10 == 0:
                             report('verifying_operations')
-                        company = _notification_company_name(config, operation.get('company'))
+                        company = notification_company_name(operation.get('company'), company_names)
                         period = str(operation.get('period') or '').strip()
                         if not company or not period:
                             unverified['operation_context_missing'] += 1
@@ -250,23 +251,6 @@ def read_history(config, stop=None, progress=None):
             return result('partial', reason='page_limit')
         finally:
             context.close()
-
-
-def _normalized_context(value):
-    return ' '.join(unicodedata.normalize('NFKC', str(value or '')).split()).casefold()
-
-
-def _notification_company_name(config, value):
-    """Use the registered abbreviation of a matched 'full name (abbreviation)' label."""
-    name = str(value or '').strip()
-    registered = config.get('verification_company_names', {})
-    if _normalized_context(name) not in registered:
-        parts = re.fullmatch(r'(.+?)\s*\(([^()]+)\)', name)
-        if parts:
-            full, short = parts.groups()
-            if _normalized_context(full) in registered.get(_normalized_context(short), ()):
-                return short.strip()
-    return name
 
 
 def _history_page_marker(page, config):
@@ -350,9 +334,10 @@ def _inspect_document_list(page, config, operation):
         clone.querySelectorAll('mat-icon').forEach(icon => icon.remove());
         return clone.textContent.trim();
     }''')
-    expected_name = _normalized_context(_notification_company_name(config, operation['company']))
-    actual_name = _normalized_context(_notification_company_name(config, company_field.input_value()))
-    known_names = config.get('verification_company_names', {}).get(expected_name, ())
+    company_names = config.get('verification_company_names', {})
+    expected_name = _normalized_context(notification_company_name(operation['company'], company_names))
+    actual_name = _normalized_context(notification_company_name(company_field.input_value(), company_names))
+    known_names = company_names.get(expected_name, ())
     if actual_name != expected_name and actual_name not in known_names:
         return 'unverified', 'destination_company_mismatch'
     if _normalized_context(period) != _normalized_context(operation['period']):

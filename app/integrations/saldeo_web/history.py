@@ -1,14 +1,14 @@
 """Idempotent inbox: persist first, apply atomically, retry unresolved entries."""
 from app.remote.boundary import endpoint as office_endpoint
-from collections import defaultdict
 import hashlib
 import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from app.db.dao_conn import get_conn
+from app.utils.saldeo_names import load_company_name_index, matching_companies
 from app.utils.saldeo_status import MONTHS
 
-COMPLETE = re.compile(r'(?:Klient\s*\((?P<wrapped>[^)]+)\)|(?P<plain>[^\n]+?))\s+informuje\s+o\s+dostarczeniu\s+(?:kompletu\s+)?dokument\w*\s+za\s+(?P<month>\d{1,2})\s*[/.-]\s*(?P<year>\d{4})', re.I)
+COMPLETE = re.compile(r'(?:Klient\s*\((?P<wrapped>[^\n]+?)\)|(?P<plain>[^\n]+?))\s+informuje\s+o\s+dostarczeniu\s+(?:kompletu\s+)?dokument\w*\s+za\s+(?P<month>\d{1,2})\s*[/.-]\s*(?P<year>\d{4})', re.I)
 
 
 def fold(text):
@@ -16,24 +16,9 @@ def fold(text):
 
 
 def verification_company_names():
-    """Use full and short names only when the names identify one Biuro client."""
-    from .browser import _normalized_context
-
     with get_conn() as conn:
-        rows = conn.execute('SELECT id,nazwa_saldeo_firmy,nazwa,nazwa_skrocona FROM firmy').fetchall()
-    owners = defaultdict(set)
-    names = {}
-    for row in rows:
-        company_id, saldeo, full, short = row
-        labels = {normalized for label in (saldeo, full, short) if (normalized := _normalized_context(label))}
-        names[company_id] = labels
-        for label in labels:
-            owners[label].add(company_id)
-    return {
-        key: {label for label in names[company_id] if owners[label] == {company_id}}
-        for company_id, saldeo, _, _ in rows
-        if (key := _normalized_context(saldeo)) and owners[key] == {company_id}
-    }
+        _, aliases = load_company_name_index(conn)
+    return aliases
 
 
 def parse(text):
@@ -122,10 +107,7 @@ def apply_pending(verified_keys=None):
                     WHERE event.event_key=evidence.key AND event.state='applied'
                       AND (event.completion_basis IS DISTINCT FROM 'verified' OR NULLIF(event.source_period, '') IS NULL)
                 """, (keys, periods))
-        companies = conn.execute("SELECT id,nazwa_saldeo_firmy FROM firmy WHERE NULLIF(trim(nazwa_saldeo_firmy),'') IS NOT NULL").fetchall()
-        by_name = {}
-        for company in companies:
-            by_name.setdefault(fold(company[1]), []).append(company[0])
+        registered, aliases = load_company_name_index(conn)
         query = """SELECT event_key,company_name,miesiac FROM saldeo_web_events
             WHERE state IN ('pending','needs_mapping')"""
         params = ()
@@ -136,24 +118,25 @@ def apply_pending(verified_keys=None):
             FOR UPDATE SKIP LOCKED"""
         events = conn.execute(query, params).fetchall()
         for key, name, month in events:
-            ids = by_name.get(fold(name), [])
-            if len(ids) != 1:
+            matches = matching_companies(name, registered, aliases)
+            if len(matches) != 1:
                 conn.execute("UPDATE saldeo_web_events SET state='needs_mapping',attempts=attempts+1 WHERE event_key=%s", (key,))
                 continue
+            company_id = matches[0]['id']
             today = datetime.now(ZoneInfo('Europe/Warsaw')).date().isoformat()
             conn.execute('''INSERT INTO statusy_miesieczne(firma_id,miesiac,dokumenty_dostarczone,data_dostarczenia)
                 VALUES (%s,%s,1,%s) ON CONFLICT(firma_id,miesiac) DO UPDATE SET
                 dokumenty_dostarczone=1,data_dostarczenia=EXCLUDED.data_dostarczenia
-                WHERE COALESCE(statusy_miesieczne.dokumenty_dostarczone,0)=0''', (ids[0], month, today))
+                WHERE COALESCE(statusy_miesieczne.dokumenty_dostarczone,0)=0''', (company_id, month, today))
             if verified_keys is None:
-                conn.execute("UPDATE saldeo_web_events SET state='applied',firma_id=%s,applied_at=now(),attempts=attempts+1 WHERE event_key=%s", (ids[0], key))
+                conn.execute("UPDATE saldeo_web_events SET state='applied',firma_id=%s,applied_at=now(),attempts=attempts+1 WHERE event_key=%s", (company_id, key))
             else:
                 verification = verified_keys.get(key, {}) if isinstance(verified_keys, dict) else {}
                 basis = verification.get('basis', 'verified')
                 source_period = verification.get('source_period')
                 conn.execute("""UPDATE saldeo_web_events SET state='applied',firma_id=%s,completion_basis=%s,
                     source_period=COALESCE(%s,source_period),applied_at=now(),attempts=attempts+1
-                    WHERE event_key=%s""", (ids[0], basis, source_period, key))
+                    WHERE event_key=%s""", (company_id, basis, source_period, key))
             applied += 1
     return applied
 

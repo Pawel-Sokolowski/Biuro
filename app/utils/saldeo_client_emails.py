@@ -1,5 +1,4 @@
 """Import company contact addresses from Saldeo settlement emails."""
-from collections import defaultdict
 from email.utils import getaddresses
 
 from app.companies.company_names import company_display_name
@@ -8,7 +7,8 @@ from app.email.email_sync import fetch_message_from_imap
 from app.invoices.invoice_delivery import parse_recipients
 from app.remote.boundary import endpoint as office_endpoint
 from app.security.authorization import is_administrator
-from app.utils.saldeo_status import _fold, parse_subject
+from app.utils.saldeo_names import index_company_names, matching_companies
+from app.utils.saldeo_status import parse_subject
 
 SALDEO_SENDER = "biuro@saldeo.pl"
 
@@ -31,7 +31,7 @@ def preview_client_emails(actor_id, *, on_progress=None):
     with get_conn() as conn:
         companies = conn.execute("""
             SELECT id, nazwa, nazwa_skrocona, nazwa_saldeo_firmy, adres_email
-            FROM firmy WHERE COALESCE(TRIM(nazwa_saldeo_firmy), '') <> ''
+            FROM firmy
         """).fetchall()
 
         office_addresses = {address.casefold() for address in _addresses([
@@ -51,11 +51,7 @@ def preview_client_emails(actor_id, *, on_progress=None):
 
 
 def collect_client_emails(company_rows, office_addresses, messages, load_message, *, on_progress=None):
-    companies = defaultdict(list)
-    for company in company_rows:
-        name = _fold(company.get("nazwa_saldeo_firmy"))
-        if name:
-            companies[name].append(company)
+    registered, aliases = index_company_names(company_rows)
     suggestions = {}
     unreadable = 0
     for index, row in enumerate(messages, start=1):
@@ -64,7 +60,7 @@ def collect_client_emails(company_rows, office_addresses, messages, load_message
         parsed = parse_subject(row["temat"] or "")
         if not parsed or {address.casefold() for address in _addresses([row["nadawca"]])} != {SALDEO_SENDER}:
             continue
-        matches = companies.get(_fold(parsed[0]), [])
+        matches = matching_companies(parsed[0], registered, aliases)
         if len(matches) != 1 or (matches[0]["adres_email"] or "").strip():
             continue
         company = matches[0]
@@ -75,7 +71,8 @@ def collect_client_emails(company_rows, office_addresses, messages, load_message
         if {address.casefold() for address in _addresses(message.get_all("From", []))} != {SALDEO_SENDER}:
             continue
         source_subject = parse_subject(str(message.get("Subject", "")))
-        if not source_subject or _fold(source_subject[0]) != _fold(parsed[0]):
+        source_matches = matching_companies(source_subject[0], registered, aliases) if source_subject else ()
+        if len(source_matches) != 1 or source_matches[0]["id"] != company["id"]:
             continue
         addresses = {
             address for address in _addresses(message.get_all("To", []))

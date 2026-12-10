@@ -57,6 +57,9 @@ do pełnej nazwy wyświetlanej w dokumentach. Obie nazwy muszą jednoznacznie ws
 tę samą kartotekę Biuro. Dla zapisu „Nazwa firmy (skrót Saldeo)” Biuro zapisuje
 sprawdzony skrót, zachowując jego interpunkcję. Panel Saldeo pokazuje liczbę niepotwierdzonych wpisów
 według powodów, między innymi niezgodność firmy, miesiąca lub brak widoku dokumentów.
+Ten sam zapis z nawiasem działa w e-mailach z wynikami, podglądzie adresów z tych
+e-maili i powiadomieniach Windows. Import skrótów z CSV lub XLSX pomija konflikty,
+gdy jeden skrót wskazuje kilka różnych firm.
 
 Każdy wpis ma trwały klucz. Duplikaty są pomijane; nieudana transakcja pozostawia
 zdarzenia do ponowienia. Status kompletu i potwierdzenie obsługi zapisują się

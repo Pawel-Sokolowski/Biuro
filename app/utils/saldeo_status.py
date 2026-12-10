@@ -9,14 +9,13 @@ from app.remote.boundary import endpoint as office_endpoint
 
 import logging
 import re
-from collections import defaultdict
 from datetime import date
 from typing import Dict, Optional, Tuple
 
 from app.db.dao_conn import get_conn
 from app.db.mail_automation_schema import ACTIVE_MAIL, SALDEO_SUBJECT
 from app.utils.months import previous_month
-from app.utils.parsing import normalize_text_key as _fold
+from app.utils.saldeo_names import load_company_name_index, matching_companies
 
 logger = logging.getLogger(__name__)
 
@@ -84,13 +83,7 @@ def _scan(months, *, pending):
             legacy = cur.fetchone()
             if legacy and (legacy[0] or "").isdigit():
                 legacy_id = int(legacy[0])
-        cur.execute(
-            "SELECT id, nazwa_saldeo_firmy AS nazwa FROM firmy "
-            "WHERE COALESCE(TRIM(nazwa_saldeo_firmy), '') <> ''"
-        )
-        companies = defaultdict(list)
-        for row in cur.fetchall():
-            companies[_fold(row["nazwa"])].append(row["id"])
+        registered, aliases = load_company_name_index(conn)
         pending_filter = "AND saldeo_przetworzona = 0" if pending else ""
         cur.execute(
             f"SELECT id, temat FROM wiadomosci_email WHERE {ACTIVE_MAIL} "
@@ -109,14 +102,14 @@ def _scan(months, *, pending):
                     handled.append(row["id"])
                 continue
             result["checked"] += 1
-            matches = companies.get(_fold(parsed[0]), ())
+            matches = matching_companies(parsed[0], registered, aliases)
             if not matches:
                 result["unknown_company"] += 1
                 continue
             if len(matches) > 1:
                 result["ambiguous_company"] += 1
                 continue
-            firma_id = matches[0]
+            firma_id = matches[0]["id"]
             result["matched"] += 1
             for column in parsed[2].split(","):
                 cur.execute(

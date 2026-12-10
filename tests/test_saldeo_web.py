@@ -117,6 +117,8 @@ class ParserTests(TestCase):
     def test_plain_and_wrapped_company_names_and_invalid_month(self):
         self.assertEqual(parse('MERIT. informuje o dostarczeniu dokumentów za 10/2026'), ('MERIT.', '2026-10'))
         self.assertEqual(parse('Klient (MERIT.) informuje o dostarczeniu kompletu dokumentów za 10/2026'), ('MERIT.', '2026-10'))
+        self.assertEqual(parse('Klient (Firma Testowa (MERIT.)) informuje o dostarczeniu kompletu dokumentów za 10/2026'),
+                         ('Firma Testowa (MERIT.)', '2026-10'))
         self.assertIsNone(parse('MERIT. informuje o dostarczeniu dokumentów za 13/2026'))
 
     def test_only_confirmed_or_explicitly_inferred_completion_items_can_be_applied(self):
@@ -155,6 +157,12 @@ class HistoryTests(DbTestCase):
                          {'merit.', 'firma testowa sp. z o.o.', 'firma testowa'})
         self.make_company('Inna firma', nazwa_skrocona='Firma Testowa')
         self.assertEqual(verification_company_names()['merit.'], {'merit.', 'firma testowa sp. z o.o.'})
+
+    def test_pending_event_with_nested_company_label_resolves_to_existing_mapping(self):
+        item = {'text': 'Klient (Firma Testowa (MERIT.)) informuje o dostarczeniu kompletu dokumentów za 10/2026'}
+        self.assertEqual(ingest([item], 'source'), 1)
+        self.assertEqual(apply_pending(), 1)
+        self.assertEqual(list_history(self.admin)[0]['firma_id'], self.company)
 
     def test_restart_replays_without_duplicates_or_changing_delivery_date(self):
         self.assertEqual(ingest(self.items,'https://example.test/history'),1)

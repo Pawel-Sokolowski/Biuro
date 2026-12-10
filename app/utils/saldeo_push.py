@@ -1,7 +1,7 @@
 """Odczyt powiadomień push Saldeo (toasty Windows z Chrome) i oznaczanie "Dokumenty dostarczone".
 
 Treść powiadomienia: "Klient (Rajch) informuje o dostarczeniu kompletu dokumentów za 10/2026",
-gdzie "Rajch" to nazwa skrócona z Saldeo (pole firmy `nazwa_saldeo`).
+gdzie "Rajch" to nazwa skrócona firmy w Saldeo (pole `nazwa_saldeo_firmy`).
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 from app.db.dao_conn import get_conn
-from app.utils.parsing import normalize_text_key as _fold
+from app.utils.saldeo_names import load_company_name_index, matching_companies
 
 logger = logging.getLogger(__name__)
 
@@ -43,13 +43,11 @@ def mark_documents_complete(name: str, month: str, today: Optional[datetime.date
     conn = get_conn()
     try:
         cur = conn.cursor()
-        cur.execute(
-            "SELECT id, nazwa_saldeo_firmy AS nazwa_saldeo FROM firmy WHERE COALESCE(TRIM(nazwa_saldeo_firmy), '') <> ''"
-        )
-        matches = [r["id"] for r in cur.fetchall() if _fold(r["nazwa_saldeo"]) == _fold(name)]
-        firma_id = matches[0] if len(matches) == 1 else None
-        if firma_id is None:
+        registered, aliases = load_company_name_index(conn)
+        matches = matching_companies(name, registered, aliases)
+        if len(matches) != 1:
             return "brak_firmy"
+        firma_id = matches[0]["id"]
         cur.execute(
             """
             INSERT INTO statusy_miesieczne (firma_id, miesiac, dokumenty_dostarczone, data_dostarczenia)

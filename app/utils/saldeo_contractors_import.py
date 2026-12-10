@@ -6,11 +6,13 @@ import csv
 import io
 import re
 import unicodedata
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 from app.db.dao_conn import get_conn
 from app.security.authorization import is_administrator
+from app.utils.saldeo_names import name_key
 
 
 def _header(value: Any) -> str:
@@ -263,9 +265,10 @@ def import_saldeo_company_names(path: str, actor_id: int) -> dict[str, Any]:
     result: dict[str, Any] = {"total": len(records), "updated": 0, "unchanged": 0,
                               "invalid_login": 0, "missing_company": 0, "ambiguous": 0,
                               "empty_name": 0, "warnings": []}
-    by_nip: dict[str, set[str]] = {}
+    by_nip: dict[str, dict[str, str]] = {}
+    file_name_nips = defaultdict(set)
     for entry in records:
-        match = re.search(r"(\d{10})\s*$", re.sub(r"[\s-]", "", entry["login"]))
+        match = re.search(r"(?<![0-9])([0-9]{10})$", re.sub(r"[\s-]", "", entry["login"]))
         nip = match.group(1) if match else ""
         if not nip:
             result["invalid_login"] += 1
@@ -273,17 +276,23 @@ def import_saldeo_company_names(path: str, actor_id: int) -> dict[str, Any]:
         elif not entry["short_name"]:
             result["empty_name"] += 1
         else:
-            by_nip.setdefault(nip, set()).add(entry["short_name"])
+            key = name_key(entry["short_name"])
+            by_nip.setdefault(nip, {}).setdefault(key, entry["short_name"])
+            file_name_nips[key].add(nip)
 
     conn = get_conn()
     try:
         rows = conn.execute("SELECT id, nip, nazwa_saldeo_firmy FROM firmy").fetchall()
         db_by_nip: dict[str, list[dict[str, Any]]] = {}
+        saved_name_ids = defaultdict(set)
         for row in rows:
             company = dict(row)
             nip = _nip(company["nip"])
             if nip:
                 db_by_nip.setdefault(nip, []).append(company)
+            saved_key = name_key(company["nazwa_saldeo_firmy"])
+            if saved_key:
+                saved_name_ids[saved_key].add(company["id"])
         for nip, names in by_nip.items():
             candidates = db_by_nip.get(nip, [])
             if len(names) != 1 or len(candidates) > 1:
@@ -293,12 +302,17 @@ def import_saldeo_company_names(path: str, actor_id: int) -> dict[str, Any]:
             if not candidates:
                 result["missing_company"] += 1
                 continue
-            name = next(iter(names))
-            if name == (candidates[0]["nazwa_saldeo_firmy"] or "").strip():
+            company = candidates[0]
+            key, name = next(iter(names.items()))
+            if len(file_name_nips[key]) > 1 or saved_name_ids[key] - {company["id"]}:
+                result["ambiguous"] += 1
+                result["warnings"].append("NIP {}: skrót Saldeo jest przypisany do kilku firm.".format(nip))
+                continue
+            if key == name_key(company["nazwa_saldeo_firmy"]):
                 result["unchanged"] += 1
                 continue
             conn.execute("UPDATE firmy SET nazwa_saldeo_firmy = %s WHERE id = %s",
-                         (name, candidates[0]["id"]))
+                         (name, company["id"]))
             result["updated"] += 1
         conn.commit()
     except Exception:

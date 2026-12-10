@@ -233,10 +233,11 @@ def _write_backup_dates(conn, status):
         written = conn.execute("""
             UPDATE firmy f
             SET data_ostatniej_kopii = kopia.dzien, zapis_ostatniej_kopii = kopia.zapis
-            FROM unnest(%s::integer[], %s::text[], %s::text[]) AS kopia(id, dzien, zapis)
+            FROM unnest(%s::integer[], %s::date[], %s::timestamp[]) AS kopia(id, dzien, zapis)
             WHERE f.id = kopia.id AND (kopia.dzien, kopia.zapis) >
-                (COALESCE(f.data_ostatniej_kopii, ''), COALESCE(f.zapis_ostatniej_kopii, ''))
-        """, (ids, [best[i][0].isoformat() for i in ids], [best[i][1].strftime("%Y-%m-%d %H:%M") for i in ids])).rowcount
+                (COALESCE(f.data_ostatniej_kopii, '-infinity'::date),
+                 COALESCE(f.zapis_ostatniej_kopii, '-infinity'::timestamp))
+        """, (ids, [best[i][0] for i in ids], [best[i][1] for i in ids])).rowcount
     return {"zapisano": written, "bez_firmy": unmatched}
 
 
@@ -247,7 +248,8 @@ def stored_backup_dates() -> Dict[int, tuple]:
     conn = get_conn()
     try:
         rows = conn.execute(
-            "SELECT id, data_ostatniej_kopii, zapis_ostatniej_kopii FROM firmy "
+            "SELECT id, to_char(data_ostatniej_kopii, 'YYYY-MM-DD') AS data_ostatniej_kopii, "
+            "to_char(zapis_ostatniej_kopii, 'YYYY-MM-DD HH24:MI') AS zapis_ostatniej_kopii FROM firmy "
             "WHERE data_ostatniej_kopii IS NOT NULL"
         ).fetchall()
         return {r["id"]: (r["data_ostatniej_kopii"], r["zapis_ostatniej_kopii"]) for r in rows}

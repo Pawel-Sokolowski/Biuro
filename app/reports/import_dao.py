@@ -21,6 +21,7 @@ from app.reports.import_parse import (
     timer_department,
 )
 from app.reports.reports_logic import _authorized_company_ids
+from app.utils.months import month_bounds
 
 
 def read_sheet_rows(path: str) -> Iterator[tuple]:
@@ -537,16 +538,18 @@ def build_profitability_report(
         ).fetchall()]
         work += _live_work(conn, firma_ids, months, {(w["firma_id"], w["miesiac"]) for w in work})
         invoices += _live_invoices(conn, firma_ids, months, {(i["firma_id"], i["miesiac"]) for i in invoices})
+        start, end = month_bounds(min(months))[0], month_bounds(max(months))[1]
         counts: Dict[tuple, int] = {
             ("ksiegowosc", r["firma_id"], r["miesiac"]): int(r["ile"])
             for r in conn.execute(
                 f"""
-                SELECT firma_id, substr(data_wyst, 1, 7) AS miesiac, COUNT(*) AS ile
+                SELECT firma_id, to_char(data_wyst, 'YYYY-MM') AS miesiac, COUNT(*) AS ile
                 FROM dokumenty
-                WHERE firma_id IN ({ph_f}) AND substr(data_wyst, 1, 7) IN ({ph_m})
-                GROUP BY firma_id, substr(data_wyst, 1, 7)
+                WHERE firma_id IN ({ph_f}) AND data_wyst >= %s AND data_wyst < %s
+                  AND to_char(data_wyst, 'YYYY-MM') IN ({ph_m})
+                GROUP BY 1, 2
                 """,
-                [*firma_ids, *months],
+                [*firma_ids, start, end, *months],
             ).fetchall()
         }
         for r in conn.execute(

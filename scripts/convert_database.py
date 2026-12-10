@@ -27,6 +27,8 @@ def main(argv=None):
             parser.error('Podany plik konfiguracji nie zawiera DB_URL.')
 
     import psycopg
+    from alembic.util.exc import CommandError
+    from sqlalchemy.exc import DBAPIError
     from app.config import set_schema
     from app.db.dao_conn import get_conn
     from app.db.schema import schema_is_current, upgrade_database
@@ -60,7 +62,15 @@ def main(argv=None):
             raise RuntimeError('Migracja nie osiągnęła docelowej wersji schematu.')
         print('Baza ma aktualny schemat.')
         return 0
-    except (ValueError, RuntimeError, psycopg.Error) as error:
+    except (DBAPIError, psycopg.Error) as error:
+        original = getattr(error, 'orig', error)
+        if getattr(original, 'sqlstate', None) == '55P03':
+            message = 'Tabele są zajęte. Zatrzymaj worker i usługę Biuro przed ponowieniem migracji.'
+        else:
+            message = getattr(getattr(original, 'diag', None), 'message_primary', None) or str(original)
+        print(f'Konwersję przerwano. {message}', file=sys.stderr)
+        return 1
+    except (ValueError, RuntimeError, CommandError) as error:
         print(f'Konwersję przerwano. {error}', file=sys.stderr)
         return 1
 

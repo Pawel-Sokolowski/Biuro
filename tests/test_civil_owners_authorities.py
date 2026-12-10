@@ -1,13 +1,14 @@
 import tempfile
+import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 from pypdf import PdfWriter
 from tests.base import DbTestCase
 from app.db.checking_storage import read_snapshot
 from app.db.dao_conn import get_conn
 from app.db.dao_app_settings import set_setting
-from app.db.dao_companies import save_partner, get_partners, get_company, list_mailing_companies
+from app.db.dao_companies import save_company, save_partner, get_partners, get_company, list_mailing_companies
 from app.companies.identities import payer_nips, company_recipients
 from app.employees.authority_profiles import save, load
 
@@ -50,6 +51,45 @@ class CivilOwnersAuthorityTests(DbTestCase):
             self.assertEqual(updated[field], person[field])
         with self.assertRaises(ValueError):
             save_partner(self.make_company(nip='9999999999'), {'id': person['id']})
+
+    def test_ceidg_refresh_saves_only_linked_owners_and_keeps_existing_contact(self):
+        from app.companies.civil_partners import refresh_civil_partners
+        from app.integrations.platnik.holiday_tracking import read_tracking_year
+
+        company = self.make_company('Rejestrowa S. C.', nip='4445556667', forma_dzialalnosci='S. C.')
+        save_partner(company, {'imie_pierwsze': 'Iga', 'nazwisko': 'Test', 'email': 'iga@example.test'})
+        previous_id = get_partners(company)[0]['id']
+
+        def registry_row(first, nip, civil_nip='4445556667', status='AKTYWNY'):
+            return {'wlasciciel': {'imie': first, 'nazwisko': 'Test', 'nip': nip},
+                    'spolki': [{'nip': civil_nip}], 'status': status}
+
+        response = Mock(status_code=200)
+        response.json.return_value = {'firmy': [
+            registry_row('Iga', '5556667778'), registry_row('Marek', '6667778889'),
+            registry_row('Obcy', '7778889990', '1112223344'), registry_row('Dawny', '8889990001', status='WYKREŚLONY'),
+            registry_row('Błędny NIP', '4445556667'),
+        ]}
+        with patch.dict(os.environ, {'CEIDG_API_KEY': 'fixture'}), \
+             patch('app.companies.ceidg_api.requests.get', return_value=response) as request:
+            self.assertEqual(refresh_civil_partners([company]), 2)
+            self.assertEqual(refresh_civil_partners([company]), 0)
+        self.assertEqual(request.call_args.kwargs['params']['nip_sc'], '4445556667')
+        people = {partner['nip']: partner for partner in get_partners(company)}
+        self.assertEqual(set(people), {'5556667778', '6667778889'})
+        self.assertEqual(people['5556667778']['id'], previous_id)
+        self.assertEqual(people['5556667778']['email'], 'iga@example.test')
+        self.assertEqual(get_company(company)['nip'], '4445556667')
+        worksheet = read_tracking_year(self.actor, 2026, '2026-11', split_partners=True)
+        self.assertEqual({row['firma'] for row in worksheet['rows'] if row['firma_id'] == company},
+                         {'Rejestrowa S. C. — Iga Test', 'Rejestrowa S. C. — Marek Test'})
+
+    def test_saving_company_card_can_add_registry_members_once(self):
+        payload = {'nazwa': 'Nowa spółka s.c.', 'nip': '4445556667', 'forma_dzialalnosci': 'Sp. cywilna',
+                   'wspolnicy_ceidg': [{'imie': 'Marek', 'nazwisko': 'Test', 'nip': '6667778889'}]}
+        company = save_company(payload, self.actor)
+        save_company({**payload, 'id': company}, self.actor)
+        self.assertEqual([row['nip'] for row in get_partners(company)], ['6667778889'])
 
     def test_employee_profiles_are_encrypted_permission_checked_and_autofilled(self):
         employee = self.make_employee('employee@example.test', 'Ewa', 'Testowa')

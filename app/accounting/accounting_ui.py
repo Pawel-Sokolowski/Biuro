@@ -231,6 +231,7 @@ class AccountingPage(QWidget):
                 filters = QHBoxLayout()
                 filters.addWidget(QLabel('Zakres'))
                 self.contribution_scope = QComboBox()
+                self.contribution_scope.addItem('Firma i wspólnicy spółki cywilnej', 'all')
                 self.contribution_scope.addItem('Cała firma (DRA)', 'company')
                 self.contribution_scope.addItem('Właściciel lub wspólnik', 'owner')
                 self.contribution_scope.currentIndexChanged.connect(self.filter_rows)
@@ -585,11 +586,12 @@ class AccountingPage(QWidget):
             return
         words = self.search.text().casefold().split()
         selected = self.tax_filter.currentData()
+        payer_search = department == 'payroll' and (report == 'declarations' or report.startswith('form:'))
         rows = []
         for row in self.rows:
             if selected and (company_accounting_type(row) or 'OTHER') != selected:
                 continue
-            if words and report != 'contributions':
+            if words and report != 'contributions' and not payer_search:
                 haystack = _search_haystack(row)
                 if not all(word in haystack for word in words):
                     continue
@@ -650,19 +652,21 @@ class AccountingPage(QWidget):
                 company_nip = normalize_nip(company.get('nip'))
             except ValueError:
                 company_nip = ''
-            payers = [(company_nip, '')]
-            if scope == 'owner' and is_civil(company):
-                payers = [(person['nip'], person['name']) for person in company.get('contribution_partners', [])]
-                known_nips = {nip for nip, _ in payers}
-                payers.extend((nip, 'Wspólnik') for nip in breakdown if nip != company_nip and nip not in known_nips)
-                if not payers:
-                    payers = [('', 'Wspólnik')]
+            civil = is_civil(company)
+            payers = []
+            if scope != 'owner' or not civil:
+                payers.append((company_nip, '', 'owner' if scope == 'owner' else 'company'))
+            if scope != 'company' and civil:
+                partners = [(person['nip'], person['name']) for person in company.get('contribution_partners', [])]
+                known_nips = {nip for nip, _ in partners}
+                partners.extend((nip, 'Wspólnik') for nip in breakdown if nip != company_nip and nip not in known_nips)
+                payers.extend((nip, name, 'owner') for nip, name in (partners or [('', 'Brak wspólników w kartotece')]))
             company_name = company_display_name(company)
             search_text = _search_haystack(company)
-            for nip, partner in payers:
+            for nip, partner, payer_scope in payers:
                 if all(word in f'{search_text} {partner.casefold()} {nip}' for word in words):
                     rows.append((company, nip, company_partner_label(company_name, partner),
-                                 breakdown.get(nip, {}).get(scope) or {}))
+                                 breakdown.get(nip, {}).get(payer_scope) or {}))
         table.setRowCount(len(rows))
         for index, (company, nip, label, report) in enumerate(rows):
             name = _item(label)
@@ -971,8 +975,17 @@ class AccountingPage(QWidget):
         table = self.declaration_tables[department]
         form = self._selected_form(department)
         selected = self.declaration_filters[department].currentData()
+        words = self.search.text().casefold().split() if department == 'payroll' else []
         records, receipts = [], []
         for row in rows:
+            company_name = company_display_name(row)
+            search_text = _search_haystack(row) if words else ''
+            partners = {person['nip']: person['name'] for person in row.get('contribution_partners', []) if person['nip']}
+            civil = department == 'payroll' and is_civil(row)
+            try:
+                company_nip = normalize_nip(row.get('nip')) if civil else ''
+            except ValueError:
+                company_nip = ''
             entries = monthly_declaration_entries(row, department)
             apply_not_sent = _not_sent_entry(row, department, form)
             if form:
@@ -980,10 +993,10 @@ class AccountingPage(QWidget):
                 if apply_not_sent:
                     entries = entries + [apply_not_sent]
             owner = row.get('kadrowa' if department == 'payroll' else 'ksiegowa') or '—'
-            if not entries and not selected:
+            if not entries and not selected and all(word in search_text for word in words):
                 # Nazwa formularza wg firmy (PIT-5/PIT-5L), nie wg podpisu zakładki.
                 empty_name = self._declaration_name(apply_not_sent or {'form': form}, row) if form else '—'
-                records.append([company_display_name(row), owner, '—', empty_name,
+                records.append([company_name, owner, '—', empty_name,
                                 'Brak danych' if decoded(row.get('checking')).get('declarations') is not None else 'Nie sprawdzono',
                                 '—', '—', '—', '—', 'Brak danych źródłowych', '—', '', False, row['id']])
                 receipts.append('')
@@ -996,13 +1009,19 @@ class AccountingPage(QWidget):
                            'rejected': status in ('rejected', 'failed')}
                 if selected and not matches[selected]:
                     continue
+                payer_nip = entry.get('payer_nip') or ''
+                label = company_name
+                if civil and entry.get('source_system') == 'platnik' and payer_nip and payer_nip != company_nip:
+                    label = company_partner_label(company_name, partners.get(payer_nip) or f'Wspólnik ({payer_nip})')
+                if not all(word in f'{search_text} {label.casefold()} {payer_nip}' for word in words):
+                    continue
                 name = self._declaration_name(entry, row)
                 employee = f"{entry['employee_name']} ({entry['employee_id']})" if entry.get('employee_name') else '—'
                 # PIT-y nie są wysyłane przez program, więc brak wysyłki nie jest zarzutem.
                 issue = 'Nie wysyłane przez program' if form_key(entry['form']) in NOT_SENT_FORMS else declaration_issue(entry)
                 # Uwaga: kolejność kolumn = nagłówki w _fill; ostatnia kolumna to stan
                 # „bez żółtego” (PIT-y, których dziś nie wysyłamy).
-                records.append([company_display_name(row), owner, employee, name,
+                records.append([label, owner, employee, name,
                                 entry.get('status_text') or STATUSES.get(entry.get('status'), 'Nie sprawdzono'),
                                 _date(entry.get('sent_at')),
                                 'Tak' if (entry.get('upo') or entry.get('upo_confirmed_at')) else '—',

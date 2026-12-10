@@ -233,6 +233,7 @@ class CompaniesSettings(QWidget):
             f"Sprawdzono: {result['processed']} / {result['total']}",
             f"Uzupełniono firm: {result['updated']}",
             f"Uzupełniono pól: {result['updated_fields']}",
+            f"Uzupełniono wspólników: {result.get('updated_partners', 0)}",
             f"Bez zmian: {result['unchanged']}",
             f"Pominięto (brak poprawnego NIP): {result['skipped']}",
             f"Błędy: {len(result['errors'])}",

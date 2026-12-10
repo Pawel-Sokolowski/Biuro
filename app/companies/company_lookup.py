@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Optional
 from app.companies.biala_lista_api import get_biala_lista_by_nip
 from app.companies.ceidg_api import get_ceidg_firma_by_nip
 from app.companies.gus_api import get_gus_firma_by_nip
+from app.companies.identities import is_civil
 from app.companies.krs_api import get_krs_firma_by_krs
 from app.utils.parsing import normalize_identifier as _digits
 
@@ -25,7 +26,7 @@ def _kind(forma_dzialalnosci: Optional[str]) -> str:
     forma = forma_dzialalnosci.strip().casefold()
     if forma == "jdg" or forma.startswith("osoba fizyczna") or "jednoosob" in forma:
         return "jdg"
-    if "spółka cywilna" in forma or "spolka cywilna" in forma or "sp. cywilna" in forma:
+    if is_civil({'forma_dzialalnosci': forma}) or "spółka cywilna" in forma or "spolka cywilna" in forma:
         return "civil"
     if (
         forma.startswith("spółka") or forma.startswith("spolka")
@@ -70,6 +71,7 @@ def lookup_company_by_nip(
 
     gus_data: Dict[str, Any] = {}
     diagnostics = []
+    partners = []
     if kind in ("civil", "krs", "auto"):
         gus_data = gus(nip) or {}
         if _ok(gus_data) and not _matches_nip(gus_data, nip):
@@ -80,22 +82,20 @@ def lookup_company_by_nip(
     if kind == "jdg":
         registry = ceidg(nip)
     elif kind == "civil":
-        registry = gus_data
+        registry = dict(gus_data)
+        if civil_partners is None:
+            from app.companies.ceidg_api import get_ceidg_civil_partners
+            civil_partners = get_ceidg_civil_partners
+        try:
+            partners = civil_partners(nip) or []
+        except ValueError as error:
+            diagnostics.append("Wspólnicy z CEIDG: " + str(error))
+        except Exception:
+            diagnostics.append("Wspólnicy z CEIDG: nie udało się odczytać danych.")
         if _ok(registry):
-            registry = dict(registry)
             # Spółka cywilna ma własny NIP i REGON, lecz nie ma numeru KRS.
             registry.pop("krs", None)
-            if civil_partners is None:
-                from app.companies.ceidg_api import get_ceidg_civil_partners
-                civil_partners = get_ceidg_civil_partners
-            try:
-                registry["wspolnicy_ceidg"] = civil_partners(nip)
-            except ValueError as error:
-                registry["wspolnicy_ceidg"] = []
-                diagnostics.append("Wspólnicy z CEIDG: " + str(error))
-            except Exception:
-                registry["wspolnicy_ceidg"] = []
-                diagnostics.append("Wspólnicy z CEIDG: nie udało się odczytać danych.")
+            registry["wspolnicy_ceidg"] = partners
     else:
         if kind == "auto" and (
             not _ok(gus_data) or str(gus_data.get("typ") or "").upper() == "F"
@@ -144,8 +144,10 @@ def lookup_company_by_nip(
 
     # Nie zwracaj nazwy ani adresów z Białej Listy zamiast rejestru.
     # Gdy VAT jest dostępny, zwracamy go WRAZ z ostrzeżeniem o braku danych.
-    if _ok(wl_data):
+    if _ok(wl_data) or partners:
         result = _merge({"nip": nip}, wl_data)
+        if partners:
+            result["wspolnicy_ceidg"] = partners
         message = diagnostics or [str((registry or {}).get("message") or
                                       "Nie udało się pobrać danych firmy z właściwego rejestru.")]
         result["_registry_warning"] = "\n".join(message)

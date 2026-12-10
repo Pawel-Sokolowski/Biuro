@@ -1319,6 +1319,14 @@ class CompanyForm(QDialog):
             payload["roczne_deklaracje"] = json.dumps(selected, ensure_ascii=False)
             payload["rozliczenie_roczne"] = next((c for c in selected if c in ROZLICZENIE_ROCZNE), "")
             payload["deklaracje_dodatkowe"] = ", ".join(c for c in selected if c != payload["rozliczenie_roczne"])
+        registry = getattr(self, "_last_ceidg_raw", {})
+        if registry.get("wspolnicy_ceidg"):
+            from app.utils.nip import normalize_nip
+            try:
+                if normalize_nip(payload.get("nip")) == normalize_nip(registry["nip"]):
+                    payload["wspolnicy_ceidg"] = registry["wspolnicy_ceidg"]
+            except ValueError:
+                pass
         return payload
 
     def _add_declaration_checkbox(self, code, row=None, column=0):

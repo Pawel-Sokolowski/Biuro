@@ -570,6 +570,8 @@ def save_company(payload: Dict[str, Any], actor_id: Optional[int] = None) -> int
             nip = mapped.get("nip")
             existing = _find_company_by_nip(nip) if nip else None
             if existing:
+                if actor_id and not is_administrator(actor_id) and existing not in assigned_company_ids(actor_id):
+                    raise PermissionError("Brak dostępu do tej firmy.")
                 firma_id = existing
                 if data:
                     set_clause = ", ".join([f"{col} = %s" for col in data.keys()])
@@ -585,6 +587,14 @@ def save_company(payload: Dict[str, Any], actor_id: Optional[int] = None) -> int
 
         if any(k in mapped for k in ASSIGNEE_FIELDS):
             _sync_assignees(cur, firma_id)
+
+        if isinstance(mapped.get('wspolnicy_ceidg'), list) and mapped['wspolnicy_ceidg']:
+            from app.companies.civil_partners import save_registry_partners
+            from app.utils.nip import normalize_nip
+
+            company = cur.execute('SELECT id,nip,forma_dzialalnosci FROM firmy WHERE id=%s FOR UPDATE',
+                                  (firma_id,)).fetchone()
+            save_registry_partners(cur, company, normalize_nip(mapped.get('nip')), mapped['wspolnicy_ceidg'])
 
         conn.commit()
     except Exception:

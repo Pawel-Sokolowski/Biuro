@@ -193,10 +193,11 @@ def saldeo_job(stop=None):
     return run(stop)
 
 
-def platnik_job():
+def platnik_job(stop=None):
+    from app.companies.civil_partners import refresh_civil_partners
     from app.integrations.platnik.holidays import worker_job as holidays_job, PlatnikSqlError
     from app.integrations.platnik.declarations import worker_job as declarations_job
-    results, failed = {}, []
+    results, failed = {'updated_partners': refresh_civil_partners(stop=stop)}, []
     for name, job in (('holidays', holidays_job), ('declarations', declarations_job)):
         try:
             results[name] = job()
@@ -227,7 +228,8 @@ def run_job(name, stop=None):
     with request_scope():
         return {'mail': lambda: mail_job(stop), 'reminders': lambda: reminders_job(stop),
                 'invoices': invoices_job, 'enova': lambda: enova_job(stop), 'enova_weekly': lambda: enova_weekly_job(stop),
-                'ezla': lambda: ezla_job(stop), 'ksef_import': ksef_import_job, 'saldeo': lambda: saldeo_job(stop), 'platnik': platnik_job,
+                'ezla': lambda: ezla_job(stop), 'ksef_import': ksef_import_job, 'saldeo': lambda: saldeo_job(stop),
+                'platnik': lambda: platnik_job(stop),
                 'checking_refresh': lambda: checking_refresh_job(stop)}[name]()
 
 

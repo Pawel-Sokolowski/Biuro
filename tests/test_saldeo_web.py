@@ -100,6 +100,7 @@ class SaldeoStatusDisplayTests(TestCase):
             'state': 'error', 'stage': 'rows_not_found', 'reason': 'rows_not_found',
             'error_type': 'RuntimeError', 'pages': 1, 'rows_seen': 0,
             'operations': 3, 'verified': 1, 'inferred': 1, 'incomplete': 2, 'unverified': 1,
+            'unverified_reasons': {'destination_period_mismatch': 1},
             'checked_at': '2026-12-07T15:00:00+01:00',
         }, 'Nie udało się sprawdzić Saldeo.')
 
@@ -109,6 +110,7 @@ class SaldeoStatusDisplayTests(TestCase):
         self.assertIn('strony: 1; wpisy: 0', summary)
         self.assertIn('komplety w historii: 3; potwierdzone kompletne: 1; wnioskowane lokalnie: 1; niekompletne: 2; niepotwierdzone: 1', summary)
         self.assertIn('Błąd: RuntimeError', summary)
+        self.assertIn('1 — otwarto inny miesiąc', summary)
 
 
 class ParserTests(TestCase):
@@ -142,6 +144,17 @@ class HistoryTests(DbTestCase):
             self.admin = conn.execute('SELECT id FROM pracownicy WHERE is_admin=1').fetchone()[0]
             conn.execute('UPDATE firmy SET nazwa_saldeo_firmy=%s WHERE id=%s', ('MERIT.',self.company))
         self.items = [{'text':'MERIT. informuje o dostarczeniu dokumentów za 10/2026', 'id':'1'}]
+
+    def test_verification_names_exclude_aliases_shared_with_another_company(self):
+        from app.integrations.saldeo_web.history import verification_company_names
+
+        with get_conn() as conn:
+            conn.execute('UPDATE firmy SET nazwa=%s,nazwa_skrocona=%s WHERE id=%s',
+                         ('Firma Testowa sp. z o.o.', 'Firma Testowa', self.company))
+        self.assertEqual(verification_company_names()['merit.'],
+                         {'merit.', 'firma testowa sp. z o.o.', 'firma testowa'})
+        self.make_company('Inna firma', nazwa_skrocona='Firma Testowa')
+        self.assertEqual(verification_company_names()['merit.'], {'merit.', 'firma testowa sp. z o.o.'})
 
     def test_restart_replays_without_duplicates_or_changing_delivery_date(self):
         self.assertEqual(ingest(self.items,'https://example.test/history'),1)

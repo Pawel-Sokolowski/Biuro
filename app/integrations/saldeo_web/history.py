@@ -1,5 +1,6 @@
 """Idempotent inbox: persist first, apply atomically, retry unresolved entries."""
 from app.remote.boundary import endpoint as office_endpoint
+from collections import defaultdict
 import hashlib
 import re
 from datetime import datetime
@@ -12,6 +13,27 @@ COMPLETE = re.compile(r'(?:Klient\s*\((?P<wrapped>[^)]+)\)|(?P<plain>[^\n]+?))\s
 
 def fold(text):
     return re.sub(r'\s+', ' ', text.strip()).casefold()
+
+
+def verification_company_names():
+    """Use full and short names only when the names identify one Biuro client."""
+    from .browser import _normalized_context
+
+    with get_conn() as conn:
+        rows = conn.execute('SELECT id,nazwa_saldeo_firmy,nazwa,nazwa_skrocona FROM firmy').fetchall()
+    owners = defaultdict(set)
+    names = {}
+    for row in rows:
+        company_id, saldeo, full, short = row
+        labels = {normalized for label in (saldeo, full, short) if (normalized := _normalized_context(label))}
+        names[company_id] = labels
+        for label in labels:
+            owners[label].add(company_id)
+    return {
+        key: {label for label in names[company_id] if owners[label] == {company_id}}
+        for company_id, saldeo, _, _ in rows
+        if (key := _normalized_context(saldeo)) and owners[key] == {company_id}
+    }
 
 
 def parse(text):

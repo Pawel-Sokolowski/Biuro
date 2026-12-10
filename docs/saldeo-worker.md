@@ -52,6 +52,11 @@ w wielkości liter i odstępach; kropki są zachowane. Obsługiwane przykłady:
 informuje o dostarczeniu kompletu dokumentów za 10/2026”. Brak lub powielona
 nazwa oznacza „Do przypisania”; po poprawieniu mapowania worker ponawia wpis.
 
+Przy sprawdzaniu zaznaczenia kompletu Biuro może dopasować nazwę z Listy operacji
+do pełnej nazwy wyświetlanej w dokumentach. Obie nazwy muszą jednoznacznie wskazywać
+tę samą kartotekę Biuro. Panel Saldeo pokazuje liczbę niepotwierdzonych wpisów
+według powodów, między innymi niezgodność firmy, miesiąca lub brak widoku dokumentów.
+
 Każdy wpis ma trwały klucz. Duplikaty są pomijane; nieudana transakcja pozostawia
 zdarzenia do ponowienia. Status kompletu i potwierdzenie obsługi zapisują się
 atomowo. Nie są zmieniane ręczne liczniki ani etap „Wysłane wyniki”. Data dostarczenia

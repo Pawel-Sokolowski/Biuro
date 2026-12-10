@@ -2,9 +2,9 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from app.db.dao_app_settings import get_setting, set_setting
-from .settings import load
+from .settings import OPERATIONS_ROWS, load
 from .browser import browser_lock, read_history
-from .history import ingest, apply_pending, parse, verified_event_keys
+from .history import ingest, apply_pending, parse, verified_event_keys, verification_company_names
 
 
 def run(stop=None):
@@ -28,7 +28,10 @@ def run(stop=None):
             'state': 'running', 'stage': stage, 'checked_at': started,
         }))
         try:
-            result = read_history(config, stop, progress=update_progress)
+            reader_config = config
+            if config.get('item_selector') == OPERATIONS_ROWS:
+                reader_config = {**config, 'verification_company_names': verification_company_names()}
+            result = read_history(reader_config, stop, progress=update_progress)
             items_to_ingest = []
             recognized = inferred = suppressed_unverified = 0
             for item in result['items']:
@@ -56,6 +59,8 @@ def run(stop=None):
                       'checked_at': datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()}
             if 'settlement_summary' in result:
                 status['settlement_summary'] = result['settlement_summary']
+            if result.get('unverified_reasons'):
+                status['unverified_reasons'] = result['unverified_reasons']
             set_setting('saldeo_web_status', json.dumps(status))
             if result['state'] == 'login_required':
                 raise RuntimeError('Saldeo wymaga logowania lub dokończenia weryfikacji.')

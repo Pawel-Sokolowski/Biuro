@@ -6,6 +6,7 @@ import hashlib
 import re
 import time
 import unicodedata
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -100,7 +101,8 @@ def read_history(config, stop=None, progress=None):
     validate(config)
     items = []
     pages = rows_seen = 0
-    operations = verified = inferred = incomplete = unverified = 0
+    operations = verified = inferred = incomplete = 0
+    unverified = Counter()
     seen_pages = set()
     seen_operations = set()
     seen_completions = set()
@@ -109,7 +111,8 @@ def read_history(config, stop=None, progress=None):
     def result(state, *, reason=None):
         return {'state': state, 'items': items[:5000], 'pages': pages,
                 'rows_seen': rows_seen, 'operations': operations, 'verified': verified,
-                'inferred': inferred, 'incomplete': incomplete, 'unverified': unverified,
+                'inferred': inferred, 'incomplete': incomplete, 'unverified': unverified.total(),
+                **({'unverified_reasons': dict(unverified)} if unverified else {}),
                 'reason': reason, **({'settlement_summary': summary} if summary is not None else {})}
 
     def report(stage):
@@ -117,7 +120,8 @@ def read_history(config, stop=None, progress=None):
             progress(stage, {'pages': pages, 'rows_seen': rows_seen, 'items': len(items),
                              'operations': operations, 'verified': verified,
                              'inferred': inferred, 'incomplete': incomplete,
-                             'unverified': unverified})
+                             'unverified': unverified.total(),
+                             **({'unverified_reasons': dict(unverified)} if unverified else {})})
 
     with sync_playwright() as pw:
         context = pw.chromium.launch_persistent_context(profile_path(), executable_path=resolve_browser(config), headless=True,
@@ -175,28 +179,34 @@ def read_history(config, stop=None, progress=None):
                 if config['item_selector'] == OPERATIONS_ROWS:
                     batch = rows.evaluate_all(OPERATIONS_EXTRACT)
                     operations += len(batch)
-                    for operation in batch:
+                    for index, operation in enumerate(batch):
+                        if stop is not None and stop.is_set():
+                            report('interrupted')
+                            return result('interrupted', reason='stopped')
+                        if index and index % 10 == 0:
+                            report('verifying_operations')
                         company = str(operation.get('company') or '').strip()
                         period = str(operation.get('period') or '').strip()
                         if not company or not period:
-                            unverified += 1
+                            unverified['operation_context_missing'] += 1
                             continue
                         key = (_normalized_context(company), _normalized_context(period))
                         if key in seen_operations:
                             continue
                         seen_operations.add(key)
                         if operation.get('action_count') != 1:
-                            unverified += 1
+                            unverified['action_ambiguous'] += 1
                             continue
                         completions, verification_reason, restored = _verify_operation(page, config, operation)
                         if not restored:
+                            unverified[verification_reason or 'history_restore_failed'] += 1
                             report('history_restore_failed')
                             return result('partial', reason='history_restore_failed')
                         if not completions:
                             if verification_reason == 'completion_unchecked':
                                 incomplete += 1
                             else:
-                                unverified += 1
+                                unverified[verification_reason or 'completion_not_confirmed'] += 1
                         for completion in completions:
                             key = (_normalized_context(completion['company']),
                                    _normalized_context(completion['period']))
@@ -325,9 +335,13 @@ def _inspect_document_list(page, config, operation):
         clone.querySelectorAll('mat-icon').forEach(icon => icon.remove());
         return clone.textContent.trim();
     }''')
-    if (_normalized_context(company_field.input_value()) != _normalized_context(operation['company'])
-            or _normalized_context(period) != _normalized_context(operation['period'])):
-        return 'unverified', 'destination_context_mismatch'
+    expected_name = _normalized_context(operation['company'])
+    actual_name = _normalized_context(company_field.input_value())
+    known_names = config.get('verification_company_names', {}).get(expected_name, ())
+    if actual_name != expected_name and actual_name not in known_names:
+        return 'unverified', 'destination_company_mismatch'
+    if _normalized_context(period) != _normalized_context(operation['period']):
+        return 'unverified', 'destination_period_mismatch'
     period_parts = _period_parts(operation['period'])
     query = parse_qsl(urlsplit(page.url).query)
     if (not period_parts
@@ -341,7 +355,7 @@ def _inspect_document_list(page, config, operation):
     except ValueError:
         return 'unverified', 'destination_context_mismatch'
     if query_period != period_parts:
-        return 'unverified', 'destination_context_mismatch'
+        return 'unverified', 'destination_period_mismatch'
 
     markers = page.locator('[qa-id="document-completed-info-id"]')
     if markers.count() != 1:

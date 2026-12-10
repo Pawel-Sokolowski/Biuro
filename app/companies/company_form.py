@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
     QCheckBox, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView,
     QScrollArea, QMessageBox, QGridLayout, QSizePolicy, QGroupBox
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import QCompleter
 
 from app.db.dao_companies import (

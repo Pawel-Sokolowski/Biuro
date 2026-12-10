@@ -1,12 +1,16 @@
 """Read financial settlement completeness from the authenticated Saldeo table."""
 import re
+from datetime import datetime
 from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo
 
 
 SUMMARY_PATH = '/biuro/podsumowanie/wyniki-finansowe-podsumowanie.hta'
 TABLE = '[qa-id="financial-settlement-table"]'
 ROWS = f'{TABLE} .ds-table__rows > .ds-table__row'
-PERIOD = '[qa-id="period"] [qa-id="ds-period-filter-dropdown-btn"]'
+PERIOD_FILTER = '[qa-id="period"]'
+PERIOD = f'{PERIOD_FILTER} [qa-id="ds-period-filter-dropdown-btn"]'
+PREVIOUS_PERIOD = f'{PERIOD_FILTER} [qa-id="ds-period-filter-prev-button"]:not(.ds-icon-btn--disabled)'
 PAGINATOR = 'financial-settlement-summary-table ds-paginator'
 RANGE = f'{PAGINATOR} .ds-paginator-wrapper__range-label'
 PAGE_SIZE = f'{PAGINATOR} [qa-id="ds-select-id"]'
@@ -58,13 +62,32 @@ def summarize(period, bounds, rows):
             **{key: sum(row[key] for row in rows) for key in _COUNTS}}
 
 
-def read_summary(page, config):
+def read_summary(page, config, *, today=None):
     from playwright.sync_api import TimeoutError
-    from .browser import same_origin
+    from .browser import _calendar_month_pair, _period_parts, same_origin
 
     page.goto(urljoin(config['login_url'], SUMMARY_PATH), wait_until='domcontentloaded', timeout=45000)
     if not same_origin(page, config) or urlsplit(page.url).path != SUMMARY_PATH:
         return {'state': 'unavailable'}
+
+    today = today or datetime.now(ZoneInfo('Europe/Warsaw')).date()
+    current, previous = _calendar_month_pair(today)
+    target = _period_parts(previous)
+    period = page.locator(PERIOD)
+    selected = _period_parts(period.inner_text())
+    if selected == _period_parts(current):
+        # Saldeo disables the period filter while it refreshes the table.
+        ready = page.locator(f'{PERIOD}:not(.ds-btn--disabled)').filter(
+            has_text=re.compile(r'^\s*' + r'\s+'.join(map(re.escape, previous.split())) + r'\s*$', re.IGNORECASE),
+        )
+        try:
+            page.locator(PREVIOUS_PERIOD).click(timeout=15000)
+            ready.wait_for(state='visible')
+        except TimeoutError:
+            return {'state': 'period_unverified'}
+    elif selected != target:
+        return {'state': 'period_unverified'}
+
     table = page.locator(TABLE)
     table.wait_for(state='visible')
     range_label = page.locator(RANGE)
@@ -89,4 +112,8 @@ def read_summary(page, config):
             )
         except TimeoutError:
             pass
-    return summarize(page.locator(PERIOD).inner_text(), bounds, page.locator(ROWS).evaluate_all(EXTRACT_STATES))
+    rows = page.locator(ROWS).evaluate_all(EXTRACT_STATES)
+    confirmed_period = period.inner_text()
+    if _period_parts(confirmed_period) != target:
+        return {'state': 'period_unverified'}
+    return summarize(confirmed_period, bounds, rows)

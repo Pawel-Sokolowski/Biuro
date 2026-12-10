@@ -120,7 +120,9 @@ nie zamieniamy na wymyśloną pełną datę źródłową.
 ### Zbiorcze rozliczenie firm
 
 Opcja **Odczytuj też zbiorcze rozliczenie firm** korzysta z tej samej sesji Chrome
-lub Edge. Sprawdza okres widoczny w Saldeo i pokazuje liczbę firm z kompletnym
-rozliczeniem księgowym, kompletnym rozliczeniem kadrowym i dostarczonymi dokumentami.
+lub Edge. Odczytuje poprzedni miesiąc według czasu polskiego. Jeśli Saldeo otworzy
+bieżący miesiąc, worker używa lewej strzałki i czeka na potwierdzenie okresu.
+Biuro pokazuje liczbę firm z kompletnym rozliczeniem księgowym, kompletnym
+rozliczeniem kadrowym i dostarczonymi dokumentami.
 Przy częściowej tabeli Biuro pokazuje liczbę odczytanych wierszy. Ustawienie
 etapu **Wysłane wyniki** nadal opiera się na informacji o wysłaniu wyników.

@@ -64,6 +64,8 @@ def status_summary(status, fallback):
             )
         elif settlement.get('state') == 'partial':
             summary += f"\nZbiorcze rozliczenie odczytano częściowo ({settlement['visible']} z {settlement['total']} firm)."
+        elif settlement.get('state') == 'period_unverified':
+            summary += '\nNie udało się potwierdzić poprzedniego miesiąca w zbiorczym rozliczeniu Saldeo.'
         else:
             summary += '\nZbiorcze rozliczenie wymaga sprawdzenia widoku lub zalogowania w Saldeo.'
     return summary
@@ -176,7 +178,7 @@ class SaldeoWebSettings(QWidget):
         layout.addWidget(self.enabled)
         self.settlement_summary = QCheckBox('Odczytuj też zbiorcze rozliczenie firm')
         self.settlement_summary.setChecked(config.get('summary_enabled', False))
-        self.settlement_summary.setToolTip('Pokaż dane o kompletności rozliczeń i dostarczeniu dokumentów za okres wyświetlony w Saldeo.')
+        self.settlement_summary.setToolTip('Pokaż dane o kompletności rozliczeń i dostarczeniu dokumentów za poprzedni miesiąc.')
         layout.addWidget(self.settlement_summary)
         form = QFormLayout()
         self.fields = {}

@@ -276,6 +276,27 @@ class TimerExclusivityTests(DbTestCase):
         self.assertEqual(self.logic.aktywna_firma_stoper_kadry, self.firma)
         self.assertEqual(self._count("ogolne"), 1)
 
+    def test_company_header_labels_need_no_database_on_the_desktop(self):
+        self.logic.toggle_stoper(self.firma, 'ksiegowosc', {'task_title': 'Rozliczenie'})
+        with mock.patch('app.monthly_view.monthly_view_logic.get_conn', side_effect=PermissionError):
+            details, = self.logic.get_active_timer_details()
+        self.assertEqual((details['company'], details['task'], details['department']),
+                         ('Gama', 'Rozliczenie', 'Księgowość'))
+        self.assertTrue(details['elapsed'])
+
+    def test_recovering_old_company_timer_loads_the_header_label(self):
+        from datetime import datetime
+        from app.db.dao_active_timers import start
+
+        with get_conn() as conn:
+            timer = start(conn, self.emp, self.firma, '2026-11', 'kadry', {}, datetime.now())
+            conn.execute("UPDATE active_timer_sessions SET checkpoint_at=now() - interval '100 seconds' "
+                         "WHERE session_id=%s", (timer.session_id,))
+        self.logic.resume_timer(timer.session_id)
+        with mock.patch('app.monthly_view.monthly_view_logic.get_conn', side_effect=PermissionError):
+            details, = self.logic.get_active_timer_details()
+        self.assertEqual((details['company'], details['department']), ('Gama', 'Kadry'))
+
 
 if __name__ == "__main__":
     unittest.main()

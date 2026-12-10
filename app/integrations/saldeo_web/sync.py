@@ -54,6 +54,8 @@ def run(stop=None):
                       'recognized': recognized, 'new': inserted, 'applied': applied,
                       'reason': result.get('reason'),
                       'checked_at': datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()}
+            if 'settlement_summary' in result:
+                status['settlement_summary'] = result['settlement_summary']
             set_setting('saldeo_web_status', json.dumps(status))
             if result['state'] == 'login_required':
                 raise RuntimeError('Saldeo wymaga logowania lub dokończenia weryfikacji.')

@@ -38,6 +38,8 @@ class WorkerRunTests(TestCase):
         from app.integrations.saldeo_web.sync import run
         item = {'title': 'DEMOCO - Komplet dokumentów', 'period': 'Listopad 2026',
                 'text': 'DEMOCO - Komplet dokumentów\nListopad 2026'}
+        summary = {'state': 'ok', 'period': '2026-11', 'companies': 1,
+                   'accounting': 1, 'payroll': 1, 'documents': 1}
         lock = MagicMock()
         lock.return_value.__enter__.return_value = True
         with patch('app.integrations.saldeo_web.sync.load',
@@ -45,7 +47,8 @@ class WorkerRunTests(TestCase):
              patch('app.integrations.saldeo_web.sync.browser_lock', lock), \
              patch('app.integrations.saldeo_web.sync.read_history',
                    return_value={'state': 'ok', 'items': [item], 'pages': 1, 'rows_seen': 1,
-                                 'operations': 1, 'verified': 0, 'unverified': 1}), \
+                                 'operations': 1, 'verified': 0, 'unverified': 1,
+                                 'settlement_summary': summary}), \
              patch('app.integrations.saldeo_web.sync.ingest', return_value=0) as ingest, \
              patch('app.integrations.saldeo_web.sync.apply_pending', return_value=0) as apply, \
              patch('app.integrations.saldeo_web.sync.set_setting'):
@@ -54,6 +57,7 @@ class WorkerRunTests(TestCase):
         ingest.assert_called_once_with([], 'https://saldeo.test/history')
         apply.assert_called_once_with({})
         self.assertEqual((result['recognized'], result['unverified'], result['applied']), (0, 1, 0))
+        self.assertEqual(result['settlement_summary'], summary)
 
     def test_inferred_completion_is_applied_and_reported_separately(self):
         from app.integrations.saldeo_web.sync import run

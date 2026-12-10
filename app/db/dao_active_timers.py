@@ -26,6 +26,19 @@ class ActiveTimer:
         return self.session_id, self.owner, self.elapsed()
 
 
+def company_activity(conn, company_id, activity):
+    """Resolve the header labels while the timer is still on the server."""
+    data = dict(activity or {})
+    company = conn.execute(f'SELECT {company_label_sql("f")} FROM firmy f WHERE f.id = %s',
+                           (company_id,)).fetchone()
+    data['company_name'] = company[0] if company and company[0] else f'Firma #{company_id}'
+    if not data.get('task_title') and data.get('task_id'):
+        task = conn.execute('SELECT tytul FROM zadania WHERE id = %s', (data['task_id'],)).fetchone()
+        if task:
+            data['task_title'] = task[0]
+    return data
+
+
 def start(conn, employee, company, month, kind, activity, started_at):
     session = ActiveTimer(str(uuid4()), str(uuid4()), started_at, month=month)
     conn.execute('''INSERT INTO active_timer_sessions
@@ -71,7 +84,9 @@ def claim(employee, session_id):
             RETURNING *''', (owner, session_id, employee)).fetchone()
         if row is None:
             raise ValueError('Stoper jest aktywny albo został już odzyskany na innym komputerze.')
-    row = dict(row)
+        row = dict(row)
+        if row['firma_id'] is not None:
+            row['activity'] = company_activity(conn, row['firma_id'], row['activity'])
     started = row['started_at'].astimezone().replace(tzinfo=None)
     session = ActiveTimer(str(row['session_id']), owner, started, row['elapsed_seconds'], month=row['miesiac'])
     return row, session

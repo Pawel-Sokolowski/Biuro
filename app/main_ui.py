@@ -1,7 +1,7 @@
 import os
 
 from PyQt6.QtWidgets import QApplication, QCheckBox, QFileDialog, QStyledItemDelegate, QSystemTrayIcon
-from PyQt6.QtCore import QSettings, QRectF
+from PyQt6.QtCore import QSettings, QRectF, QSignalBlocker
 from PyQt6.QtGui import QColor, QPainter, QPen
 
 from app.email.email_storage import get_visible_unread_counts, mail_notification_snapshot
@@ -22,6 +22,7 @@ from app.tasks.tasks_ui import TasksPage
 from app.notifications import NotificationCenter
 from app.kalendarz.calendar_ui import CalendarPage
 from app.dashboard.dashboard_ui import DashboardPage
+from app.utils.workspace_tabs import WorkspaceTabs
 
 from PyQt6.QtCore import QTimer, QSize
 from typing import Optional
@@ -420,7 +421,6 @@ class OfficeManagerApp(QMainWindow):
         for row in range(self.sidebar.count()):
             item = self.sidebar.item(row)
             item.setData(Qt.ItemDataRole.UserRole, item.text())
-        self.sidebar.currentRowChanged.connect(self.zmien_zakladke)
         self.sidebar_collapsed = False
         self.sidebar_panel = QWidget()
         self.sidebar_panel.setFixedWidth(240)
@@ -501,8 +501,11 @@ class OfficeManagerApp(QMainWindow):
 
         content_layout.addWidget(header)
 
+        self.workspace_tabs = WorkspaceTabs(content)
+        self.workspace_tabs.view_selected.connect(self._select_workspace_view)
+        content_layout.addWidget(self.workspace_tabs)
         self.pages = ShrinkableStack()
-        content_layout.addWidget(self.pages)
+        content_layout.addWidget(self.pages, 1)
         main_layout.addWidget(content)
 
         self.page_monthly = MonthlyViewPage(self.pracownik_id)
@@ -531,8 +534,7 @@ class OfficeManagerApp(QMainWindow):
         for row in range(11):
             self.pages.addWidget(eager[row] if row in eager else QWidget())
 
-        self.sidebar.setCurrentRow(0)
-        self.pages.setCurrentIndex(0)
+        self.sidebar.currentRowChanged.connect(self.zmien_zakladke)
         self.pages.currentChanged.connect(self._refresh_current_page)
         self._apply_tab_permissions()
 
@@ -678,8 +680,7 @@ class OfficeManagerApp(QMainWindow):
         self.showNormal() if self.isMinimized() else self.show()
         self.raise_()
         self.activateWindow()
-        self.sidebar.setCurrentRow(row)
-        self.pages.setCurrentIndex(row)
+        self.zmien_zakladke(row)
         if 'conversation_id' not in target:
             return True
         return self.page_chat.open_message_notification(target)
@@ -694,7 +695,7 @@ class OfficeManagerApp(QMainWindow):
             item = self.sidebar.item(index)
             if item.isHidden() or item.data(Qt.ItemDataRole.UserRole) != caption:
                 continue
-            self.sidebar.setCurrentRow(index)
+            self.zmien_zakladke(index)
             if section == 'invoices':
                 self.page_faktury.focus_issued_invoice(month, entry['number'])
             else:
@@ -708,8 +709,7 @@ class OfficeManagerApp(QMainWindow):
         self.activateWindow()
         for row in range(self.sidebar.count()):
             if self.sidebar.item(row).data(Qt.ItemDataRole.UserRole) == "E-mail" and not self.sidebar.item(row).isHidden():
-                self.sidebar.setCurrentRow(row)
-                self.pages.setCurrentIndex(row)
+                self.zmien_zakladke(row)
                 if target is not None:
                     self.page_email.open_message_notification(target)
                 break
@@ -731,8 +731,7 @@ class OfficeManagerApp(QMainWindow):
             if visible and first_visible < 0:
                 first_visible = row
         if first_visible >= 0:
-            self.sidebar.setCurrentRow(first_visible)
-            self.pages.setCurrentIndex(first_visible)
+            self.zmien_zakladke(first_visible)
 
     def _open_assignment_notification(self, target):
         from app.security.authorization import allowed_tabs
@@ -745,8 +744,7 @@ class OfficeManagerApp(QMainWindow):
                     if self.sidebar.item(row).data(Qt.ItemDataRole.UserRole) == tab_name), -1)
         if row < 0:
             return False
-        self.sidebar.setCurrentRow(row)
-        self.pages.setCurrentIndex(row)
+        self.zmien_zakladke(row)
         if kind == "email":
             return self.page_email.open_assignment_notification(target)
         return self.page_tasks.show_assignment_notification(target["task_id"])
@@ -952,7 +950,14 @@ class OfficeManagerApp(QMainWindow):
 
     def zmien_zakladke(self, index):
         if 0 <= index < self.pages.count():
-            self.pages.setCurrentIndex(index)
+            item = self.sidebar.item(index)
+            if not item.isHidden():
+                self.workspace_tabs.open_view(index, item.data(Qt.ItemDataRole.UserRole))
+
+    def _select_workspace_view(self, index):
+        with QSignalBlocker(self.sidebar):
+            self.sidebar.setCurrentRow(index)
+        self.pages.setCurrentIndex(index)
 
     def restore_window_state(self):
         settings = QSettings("Biuro", "OfficeManager")

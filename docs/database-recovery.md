@@ -59,3 +59,30 @@ wersję Biuro oraz identyfikator wydania.
    poprawności danych, połączeń do właściwych systemów i stanu kolejki wysyłek.
 
 [Konfiguracja workera](worker-configuration.md) · [Serwer HTTPS](office-server.md)
+
+## Konwersja dat i pozycji faktur
+
+Migracja `20261210_02` zmienia daty dokumentów i kopii na `DATE`, a czas zapisu
+kopii na `TIMESTAMP WITHOUT TIME ZONE` zgodny z lokalną godziną w logu. Ilości,
+ceny i wartości pozycji faktur przechodzą na `NUMERIC` bez wymuszania skali.
+Kwoty nagłówków wystawionych faktur pozostają zapisane w dotychczasowej wysokości.
+
+Uruchom sprawdzenie z katalogu repozytorium na odtworzonej kopii bazy.
+Podaj plik konfiguracyjny z adresem tej kopii albo ustaw `DB_URL`:
+
+```powershell
+python scripts/convert_database.py --env-file .\worker-copy.env
+python scripts/convert_database.py --env-file .\worker-copy.env --apply
+```
+
+Sprawdzenie bez `--apply` działa w transakcji tylko do odczytu. Jeżeli źródło
+zawiera np. datę `2026-02`, znacznik czasu w polu daty dokumentu albo nieskończoną
+kwotę, skrypt wskazuje przykładowe identyfikatory rekordów do sprawdzenia.
+Puste daty zamieniane są na `NULL`. Godziny kopii zachowują lokalny czas logu.
+
+Przy wdrożeniu zamknij działające instancje Biuro i zatrzymaj worker na czas
+migracji. W wydaniu Windows tę samą, zweryfikowaną migrację wykonuje
+`Biuro.exe --worker-migrate`. Migracja zakłada blokady na modyfikowanych tabelach
+i zapisuje zmiany atomowo. W razie konieczności powrotu do wcześniejszego
+wydania użyj kopii przygotowanej przed migracją. Daty maili wymagają osobnego
+sprawdzenia formatów i stref czasowych.

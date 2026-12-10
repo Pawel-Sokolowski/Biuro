@@ -18,6 +18,7 @@ import openpyxl
 import psycopg
 
 from app.db.dao_conn import get_conn, Row
+from app.utils.money import decimal_amount
 from app.utils.importers import build_pricing_key
 from app.db.dao_companies import list_companies
 from app.db.dao_employees import (
@@ -968,15 +969,15 @@ class GlobalSettingsLogic:
             (
                 invoice_id,
                 opis,
-                ilosc,
+                decimal_amount(ilosc),
                 jednostka,
-                cena_netto,
-                cena_brutto,
+                decimal_amount(cena_netto),
+                decimal_amount(cena_brutto),
                 stawka_vat,
                 pkwiu,
                 gtu,
-                wartosc_netto,
-                wartosc_brutto,
+                decimal_amount(wartosc_netto),
+                decimal_amount(wartosc_brutto),
             ),
         )
         _new_id = cur.fetchone()[0]
@@ -996,12 +997,13 @@ class GlobalSettingsLogic:
             "pkwiu",
             "gtu",
         }
+        numbers = {"ilosc", "cena_netto", "cena_brutto"}
         updates = []
         params = []
         for k, v in fields.items():
             if k in allowed:
                 updates.append(f"{k} = %s")
-                params.append(v)
+                params.append(decimal_amount(v) if k in numbers and v is not None else v)
         if not updates:
             return
         params.append(position_id)

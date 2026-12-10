@@ -7,6 +7,7 @@ from typing import Optional, Dict, Any, List, Tuple
 
 from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn, Row
+from app.utils.money import decimal_amount
 from app.utils.payment_terms import default_due_date
 from app.invoices.positions import decode_positions, normalize_position, reverse_positions, totals
 from app.security.authorization import is_administrator, can_manage_invoices
@@ -467,9 +468,9 @@ def add_invoice_item_for_service(
                 invoice_id,
                 usluga_id,
                 nazwa,
-                ilosc_rounded,
-                round(cena_netto, 2),
-                position["netto"],
+                decimal_amount(ilosc_rounded),
+                decimal_amount(round(cena_netto, 2)),
+                decimal_amount(position["netto"]),
                 str(stawka_vat),
                 _now_datetime(),
             ),
@@ -527,7 +528,8 @@ def add_custom_invoice_item(
                 invoice_id, usluga_id, nazwa, ilosc, cena_netto, wartosc_netto, stawka_vat, created_at
             ) VALUES (%s, NULL, %s, %s, %s, %s, %s, %s) RETURNING id
             """,
-            (invoice_id, opis, ilosc_r, cena_r, wart_net, str(stawka_vat), _now_datetime()),
+            (invoice_id, opis, decimal_amount(ilosc_r), decimal_amount(cena_r),
+             decimal_amount(wart_net), str(stawka_vat), _now_datetime()),
         )
         _new_id = cur.fetchone()[0]
         _recalculate_invoice_totals(conn, invoice_id)
@@ -1512,8 +1514,14 @@ def restore_trashed_invoice(trash_id: int, actor_id: int) -> int:
                         NULL::faktury, '{"invoice_email_attempts": 0}'::jsonb || %s::jsonb)""",
                     (json.dumps(entry["faktura_json"]),))
                 conn.execute(
-                    "INSERT INTO faktury_pozycje SELECT * FROM jsonb_populate_recordset(NULL::faktury_pozycje, %s::jsonb)",
-                    (json.dumps(entry["pozycje_json"] or []),))
+                    """INSERT INTO faktury_pozycje
+                       SELECT position.*
+                       FROM faktury_kosz k
+                       CROSS JOIN LATERAL jsonb_populate_recordset(
+                           NULL::faktury_pozycje, COALESCE(NULLIF(k.pozycje_json, 'null'::jsonb), '[]'::jsonb)
+                       ) position
+                       WHERE k.id = %s""",
+                    (trash_id,))
         except psycopg.errors.UniqueViolation:
             raise InvoiceLockedError(
                 "Nie można przywrócić: istnieje już faktura o tym numerze lub robocza dla tej firmy i miesiąca.")

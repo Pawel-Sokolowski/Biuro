@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from decimal import Decimal
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -56,6 +57,18 @@ class InvoiceTrashTests(DbTestCase):
         self.assertEqual(restored["invoice_email_attempts"], 0)
         self.assertIsNone(restored["invoice_email_next_attempt_at"])
         self.assertEqual(list_trashed_invoices(1), [])
+
+    def test_restore_preserves_exact_decimal_position_values(self):
+        price = Decimal('0.1234567890123456789012345')
+        with get_conn() as conn:
+            conn.execute('INSERT INTO faktury_pozycje(invoice_id, cena_netto) VALUES (%s, %s)',
+                         (self.invoice_id, price))
+        trash_invoice(self.invoice_id, 1)
+        restore_trashed_invoice(list_trashed_invoices(1)[0]['id'], 1)
+        with get_conn() as conn:
+            value = conn.execute('SELECT cena_netto FROM faktury_pozycje WHERE invoice_id=%s',
+                                 (self.invoice_id,)).fetchone()[0]
+        self.assertEqual(value, price)
 
     def test_only_administrator_can_trash(self):
         with self.assertRaises(PermissionError):

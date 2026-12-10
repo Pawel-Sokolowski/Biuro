@@ -118,10 +118,9 @@ def build_daily_report(employee_ids: List[int], start: str, end: str,
         if company_ids and months:
             range_end = month_bounds(months[-1])[1]
             documents = {(row['firma_id'], row['miesiac']): int(row['ilosc'] or 0) for row in conn.execute(
-                "SELECT firma_id, substr(data_wyst, 1, 7) AS miesiac, COUNT(*) AS ilosc FROM dokumenty "
+                "SELECT firma_id, to_char(data_wyst, 'YYYY-MM') AS miesiac, COUNT(*) AS ilosc FROM dokumenty "
                 "WHERE firma_id = ANY(%s) AND data_wyst < %s "
-                "AND data_wyst ~ '^[0-9]{4}-(0[1-9]|1[0-2])-' "
-                "GROUP BY firma_id, substr(data_wyst, 1, 7)", (company_ids, range_end),
+                "GROUP BY 1, 2", (company_ids, range_end),
             ).fetchall()}
             monthly_documents = {(row['firma_id'], row['miesiac']): int(row['ilosc_dok'] or 0) for row in conn.execute(
                 "SELECT firma_id, miesiac, ilosc_dok FROM statusy_miesieczne "
@@ -308,11 +307,11 @@ def build_report(
                 SELECT %s {" UNION ALL SELECT %s" * (len(months) - 1)}
             ),
             doc_counts AS (
-                SELECT firma_id, substr(data_wyst, 1, 7) AS miesiac, COUNT(*) AS dokumenty
+                SELECT firma_id, to_char(data_wyst, 'YYYY-MM') AS miesiac, COUNT(*) AS dokumenty
                 FROM dokumenty
                 WHERE firma_id IN ({placeholders_firm})
                   AND data_wyst >= %s AND data_wyst < %s
-                GROUP BY firma_id, substr(data_wyst, 1, 7)
+                GROUP BY 1, 2
             ),
             extras AS (
                 SELECT uf.firma_id, uf.miesiac, SUM(uf.ilosc * uf.cena_netto) AS extra,
@@ -427,10 +426,10 @@ def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
         companies = conn.execute(
             f"""
             WITH doc_counts AS (
-                SELECT firma_id, substr(data_wyst, 1, 7) AS miesiac, COUNT(*) AS dokumenty
+                SELECT firma_id, to_char(data_wyst, 'YYYY-MM') AS miesiac, COUNT(*) AS dokumenty
                 FROM dokumenty
                 WHERE firma_id = ANY(%s) AND data_wyst >= %s AND data_wyst < %s
-                GROUP BY firma_id, substr(data_wyst, 1, 7)
+                GROUP BY 1, 2
             ),
             monthly AS (
                 SELECT f.id,

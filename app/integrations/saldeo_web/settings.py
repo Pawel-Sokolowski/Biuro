@@ -36,12 +36,22 @@ def load():
         value['login_url'] = DEFAULTS['login_url']
     if value['login_url'] == DEFAULTS['login_url'] and value['submit_selector'] in ('', 'button:has-text("Zaloguj")'):
         value['submit_selector'] = LOGIN_SELECTORS['submit_selector']
+    old_preset = (saved.get('item_selector') in (None, '', LEGACY_ITEM_SELECTOR)
+                  and saved.get('open_selector') in (None, '', SESSION_SELECTOR)
+                  and not saved.get('next_selector') and not saved.get('empty_selector'))
+    history = value['history_url']
+    if (old_preset and saved.get('item_selector') == LEGACY_ITEM_SELECTOR
+            and saved.get('open_selector') == SESSION_SELECTOR
+            and saved.get('logged_in_selector') in (None, '', SESSION_SELECTOR)
+            and isinstance(history, str)
+            and (history == SALDEO_ORIGIN or history.startswith(SALDEO_ORIGIN + '/'))):
+        # The stock bell shows a short list without pagination on every Saldeo page.
+        value['history_url'] = OPERATIONS_URL
+        if value['max_pages'] == 1:
+            value['max_pages'] = DEFAULTS['max_pages']
     if value['history_url'] == OPERATIONS_URL:
         if not value['logged_in_selector']:
             value['logged_in_selector'] = SESSION_SELECTOR
-        old_preset = (saved.get('item_selector') in (None, '', LEGACY_ITEM_SELECTOR)
-                      and saved.get('open_selector') in (None, '', SESSION_SELECTOR)
-                      and not saved.get('next_selector') and not saved.get('empty_selector'))
         # Installations saved with the removed navigation-next selector are moved to the
         # page-number input; without this the preset would keep returning partial forever.
         if saved.get('next_selector') == OPERATIONS_NEXT_LEGACY:

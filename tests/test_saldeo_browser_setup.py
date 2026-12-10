@@ -613,6 +613,29 @@ class SavedLoginTests(TestCase):
         self.assertEqual(config['item_selector'], LEGACY_ITEM_SELECTOR)
         self.assertEqual(config['next_selector'], '#custom-next')
 
+    def test_bell_on_another_saldeo_page_moves_to_full_history_and_uses_pagination(self):
+        import json
+        from app.integrations.saldeo_web.settings import (
+            LEGACY_ITEM_SELECTOR, OPERATIONS_NEXT, OPERATIONS_ROWS, OPERATIONS_URL, SALDEO_ORIGIN,
+            SESSION_SELECTOR, load,
+        )
+
+        saved = {**DEFAULTS, 'history_url': SALDEO_ORIGIN + '/biuro/dokumenty/lista-dokumentow.hta',
+                 'item_selector': LEGACY_ITEM_SELECTOR, 'open_selector': SESSION_SELECTOR,
+                 'next_selector': '', 'max_pages': 1, 'pause_seconds': 60, 'summary_enabled': True}
+        with patch('app.integrations.saldeo_web.settings.get_setting', return_value=json.dumps(saved)):
+            config = load()
+        self.assertEqual(config['history_url'], OPERATIONS_URL)
+        self.assertEqual((config['item_selector'], config['next_selector'], config['open_selector']),
+                         (OPERATIONS_ROWS, OPERATIONS_NEXT, ''))
+        self.assertEqual(config['max_pages'], DEFAULTS['max_pages'])
+        self.assertEqual(config['pause_seconds'], 60)
+        self.assertTrue(config['summary_enabled'])
+
+        custom = {**saved, 'next_selector': '#custom-next'}
+        with patch('app.integrations.saldeo_web.settings.get_setting', return_value=json.dumps(custom)):
+            self.assertEqual(load(), custom)
+
     def test_saved_navigation_next_selector_moves_to_the_page_number_input(self):
         from app.integrations.saldeo_web.settings import (OPERATIONS_NEXT, OPERATIONS_NEXT_LEGACY, OPERATIONS_ROWS,
                                                           load)

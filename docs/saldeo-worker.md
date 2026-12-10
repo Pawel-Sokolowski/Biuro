@@ -107,8 +107,9 @@ Historia Biuro pokazuje miesiąc sprawdzony w Saldeo. W starszych wpisach
 może pokazać miesiąc z zapisanego powiadomienia z odpowiednią podpowiedzią.
 Ponowne potwierdzenie tego samego zdarzenia uzupełnia historię miesiąca.
 
-Starsze domyślne ustawienia dzwonka na standardowym adresie są aktualizowane
-przy odczycie ustawień. Własne selektory użytkownika są zachowane. Własny
+Starsze domyślne ustawienia dzwonka na stronach Saldeo przechodzą na pełną Listę
+operacji. Przy tej zmianie limit jednej strony wraca do domyślnego limitu Listy
+operacji. Własne selektory użytkownika są zachowane. Własny
 widok dzwonka może nadal używać `div[qa-id^="row-bo-id-"]` jako selektora karty.
 
 Numer row-bo-id-0 opisuje pozycję, a nie tożsamość zdarzenia. Etykieta godziny

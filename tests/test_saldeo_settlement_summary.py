@@ -5,7 +5,7 @@ from unittest.mock import Mock
 from playwright.sync_api import TimeoutError
 
 from app.integrations.saldeo_web.settlement_summary import (
-    PERIOD, PREVIOUS_PERIOD, RANGE, ROWS, SUMMARY_PATH, _range_parts, read_summary, summarize,
+    PERIOD, PREVIOUS_PERIOD, RANGE, ROWS, SUMMARY_PATH, TABLE_REFRESHED, _range_parts, read_summary, summarize,
 )
 
 
@@ -35,7 +35,7 @@ class SettlementSummaryPeriodTests(TestCase):
         self.page.locator.side_effect = lambda selector: self.locators.setdefault(selector, Mock())
         self.period = self.page.locator(PERIOD)
         self.previous = self.page.locator(PREVIOUS_PERIOD)
-        self.ready = self.page.locator(f'{PERIOD}:not(.ds-btn--disabled)').filter.return_value
+        self.expected = self.period.filter.return_value
         self.page.locator(RANGE).inner_text.return_value = '1–1 z 1'
         self.rows = self.page.locator(ROWS).evaluate_all
         self.rows.return_value = [{'id': '1', 'accounting': True, 'payroll': False, 'documents': True}]
@@ -46,7 +46,12 @@ class SettlementSummaryPeriodTests(TestCase):
         result = read_summary(self.page, self.config, today=date(2027, 1, 2))
 
         self.previous.click.assert_called_once()
-        self.ready.wait_for.assert_called_once_with(state='visible')
+        self.expected.wait_for.assert_called_once_with(state='visible')
+        snapshot = self.page.evaluate_handle.return_value
+        self.page.wait_for_function.assert_any_call(
+            TABLE_REFRESHED, arg={'selector': ROWS, 'before': snapshot}, timeout=15000,
+        )
+        snapshot.dispose.assert_called_once()
         self.assertEqual((result['state'], result['period']), ('ok', '2026-12'))
 
     def test_reads_an_already_selected_previous_month_without_clicking(self):
@@ -59,12 +64,34 @@ class SettlementSummaryPeriodTests(TestCase):
 
     def test_does_not_read_current_month_if_change_cannot_be_confirmed(self):
         self.period.inner_text.return_value = 'Grudzień 2026'
-        self.ready.wait_for.side_effect = TimeoutError('period did not change')
+        self.expected.wait_for.side_effect = TimeoutError('period did not change')
 
         result = read_summary(self.page, self.config, today=date(2026, 12, 10))
 
         self.assertEqual(result, {'state': 'period_unverified'})
         self.rows.assert_not_called()
+
+    def test_does_not_count_stale_rows_after_the_month_label_changes(self):
+        self.period.inner_text.side_effect = ['Grudzień 2026', 'Listopad 2026']
+        self.page.wait_for_function.side_effect = TimeoutError('table did not refresh')
+
+        result = read_summary(self.page, self.config, today=date(2026, 12, 10))
+
+        self.assertEqual(result, {'state': 'period_unverified'})
+        self.rows.assert_not_called()
+
+    def test_keeps_the_page_size_when_all_companies_fit_on_one_page(self):
+        self.period.inner_text.return_value = 'Listopad 2026'
+        self.page.locator(RANGE).inner_text.return_value = '1–120 z 120'
+        self.rows.return_value = [
+            {'id': str(number), 'accounting': True, 'payroll': False, 'documents': True}
+            for number in range(1, 121)
+        ]
+
+        result = read_summary(self.page, self.config, today=date(2026, 12, 10))
+
+        self.assertEqual((result['state'], result['companies']), ('ok', 120))
+        self.page.get_by_role.assert_not_called()
 
     def test_rejects_an_unexpected_month_without_clicking(self):
         self.period.inner_text.return_value = 'Październik 2026'

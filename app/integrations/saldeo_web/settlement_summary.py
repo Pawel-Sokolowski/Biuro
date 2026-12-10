@@ -38,6 +38,17 @@ EXTRACT_STATES = r"""rows => rows.map(row => {
 
 _COUNTS = ('accounting', 'payroll', 'documents')
 
+TABLE_SNAPSHOT = f"""selector => {{
+    const rows = Array.from(document.querySelectorAll(selector));
+    return {{rows, states: JSON.stringify(({EXTRACT_STATES})(rows))}};
+}}"""
+
+TABLE_REFRESHED = f"""({{selector, before}}) => {{
+    const after = ({TABLE_SNAPSHOT})(selector);
+    return after.rows.length > 0 && (after.rows.length !== before.rows.length ||
+        after.rows.some((row, index) => row !== before.rows[index]) || after.states !== before.states);
+}}"""
+
 
 def _range_parts(value):
     normalized = str(value or '').replace('\u00a0', '').replace('\u202f', '').strip()
@@ -76,15 +87,19 @@ def read_summary(page, config, *, today=None):
     period = page.locator(PERIOD)
     selected = _period_parts(period.inner_text())
     if selected == _period_parts(current):
-        # Saldeo disables the period filter while it refreshes the table.
-        ready = page.locator(f'{PERIOD}:not(.ds-btn--disabled)').filter(
+        expected = period.filter(
             has_text=re.compile(r'^\s*' + r'\s+'.join(map(re.escape, previous.split())) + r'\s*$', re.IGNORECASE),
         )
+        before = page.evaluate_handle(TABLE_SNAPSHOT, ROWS)
         try:
             page.locator(PREVIOUS_PERIOD).click(timeout=15000)
-            ready.wait_for(state='visible')
+            expected.wait_for(state='visible')
+            # The month label can change before Saldeo renders the new rows.
+            page.wait_for_function(TABLE_REFRESHED, arg={'selector': ROWS, 'before': before}, timeout=15000)
         except TimeoutError:
             return {'state': 'period_unverified'}
+        finally:
+            before.dispose()
     elif selected != target:
         return {'state': 'period_unverified'}
 

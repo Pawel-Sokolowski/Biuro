@@ -121,8 +121,10 @@ nie zamieniamy na wymyśloną pełną datę źródłową.
 
 Opcja **Odczytuj też zbiorcze rozliczenie firm** korzysta z tej samej sesji Chrome
 lub Edge. Odczytuje poprzedni miesiąc według czasu polskiego. Jeśli Saldeo otworzy
-bieżący miesiąc, worker używa lewej strzałki i czeka na potwierdzenie okresu.
+bieżący miesiąc, worker używa lewej strzałki i czeka na zmianę okresu oraz tabeli.
 Biuro pokazuje liczbę firm z kompletnym rozliczeniem księgowym, kompletnym
 rozliczeniem kadrowym i dostarczonymi dokumentami.
+Gdy firmy mieszczą się na jednej stronie, worker korzysta z jej bieżącego rozmiaru.
+W razie potrzeby wybiera 300 wierszy na stronę.
 Przy częściowej tabeli Biuro pokazuje liczbę odczytanych wierszy. Ustawienie
 etapu **Wysłane wyniki** nadal opiera się na informacji o wysłaniu wyników.

@@ -52,7 +52,6 @@ class MonthlyViewLogic:
 
         self.czas_start_general: Optional[datetime.datetime] = None
         self.general_activity: Optional[Dict[str, Any]] = None
-        self._timer_label_cache = {}
         self._durable_timers = {}
 
         self._auto_check_suspension()
@@ -421,30 +420,18 @@ class MonthlyViewLogic:
 
     def get_active_timer_details(self) -> List[Dict[str, str]]:
         details = []
-        active_keys = set()
         for typ, label in (("ksiegowosc", "Księgowość"), ("kadry", "Kadry")):
             fields = self._TIMER_FIELDS[typ]
             firma_id = getattr(self, fields[0])
-            if firma_id is None:
+            if firma_id is None or getattr(self, fields[1]) is None:
                 continue
             activity = getattr(self, fields[2]) or {}
-            key = (typ, firma_id, getattr(self, fields[1]), activity.get("task_id"), activity.get("task_title"))
-            active_keys.add(key)
-            cached = self._timer_label_cache.get(key)
-            if cached is None:
-                with get_conn() as conn:
-                    company = conn.execute(
-                        f"SELECT {company_label_sql('f')} AS nazwa FROM firmy f WHERE f.id = %s",
-                        (firma_id,),
-                    ).fetchone()
-                    task_name = activity.get("task_title")
-                    if not task_name and activity.get("task_id"):
-                        task = conn.execute("SELECT tytul FROM zadania WHERE id = %s", (activity["task_id"],)).fetchone()
-                        task_name = task["tytul"] if task else None
-                cached = {"task": task_name or label, "company": company["nazwa"] if company else "Nieznana firma", "department": label}
-                self._timer_label_cache[key] = cached
-            details.append({**cached, "elapsed": self.format_seconds(self.get_running_seconds(typ))})
-        self._timer_label_cache = {key: value for key, value in self._timer_label_cache.items() if key in active_keys}
+            details.append({
+                "task": activity.get("task_title") or label,
+                "company": activity.get("company_name") or f"Firma #{firma_id}",
+                "department": label,
+                "elapsed": self.format_seconds(self.get_running_seconds(typ)),
+            })
         general = self.get_general_timer_detail()
         if general:
             details.append(general)
@@ -620,7 +607,8 @@ class MonthlyViewLogic:
                 self._finish_timer(typ, now, cur)
 
             # Start timer for selected company
-            task_id = (activity_payload or {}).get("task_id")
+            activity = dao_active_timers.company_activity(cur, firma_id, activity_payload)
+            task_id = activity.get("task_id")
             if task_id:
                 cur.execute(
                     """
@@ -635,9 +623,9 @@ class MonthlyViewLogic:
 
             setattr(self, fields[0], firma_id)
             setattr(self, fields[1], now)
-            setattr(self, fields[2], activity_payload)
+            setattr(self, fields[2], activity)
             self._durable_timers[typ] = dao_active_timers.start(cur, self.pracownik_id, firma_id,
-                work_month, typ, activity_payload, now)
+                work_month, typ, activity, now)
 
             conn.commit()
 

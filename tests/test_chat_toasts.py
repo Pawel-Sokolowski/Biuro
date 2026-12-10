@@ -87,8 +87,11 @@ class ChatToastTests(DbTestCase):
     def test_notification_click_restores_window_and_selects_conversation(self):
         from app.main_ui import OfficeManagerApp
         from app.chat.chat_ui import ChatPage
+        from app.utils.workspace_tabs import WorkspaceTabs
         window = OfficeManagerApp.__new__(OfficeManagerApp)
         QMainWindow.__init__(window)
+        # This test builds only the parts of the window used for chat navigation.
+        window.closeEvent = lambda event: event.accept()
         self.addCleanup(window.close)
         window.pracownik_id = 1
         window.sidebar = QListWidget(window)
@@ -96,6 +99,8 @@ class ChatToastTests(DbTestCase):
         item.setData(Qt.ItemDataRole.UserRole, 'Czat')
         window.sidebar.addItem(item)
         window.pages = QStackedWidget(window)
+        window.workspace_tabs = WorkspaceTabs(window)
+        window.workspace_tabs.view_selected.connect(window._select_workspace_view)
         window.page_chat = ChatPage(1)
         self.addCleanup(window.page_chat._poll_timer.stop)
         window.pages.addWidget(window.page_chat)
@@ -103,8 +108,7 @@ class ChatToastTests(DbTestCase):
         self.assertTrue(window._show_chat_tab({'kind': 'chat', 'conversation_id': self.chat}))
         self.assertFalse(window.isMinimized())
         self.assertEqual(window.page_chat.current_konwersacja, self.chat)
-        # Avoid the full application's close handler on this deliberately minimal window.
-        window.closeEvent = lambda event: event.accept()
+        self.assertEqual(window.workspace_tabs.tabText(window.workspace_tabs.currentIndex()), 'Czat')
 
     def test_direct_message_uses_senders_name_instead_of_internal_dm_name(self):
         from app.db.dao_conn import get_conn

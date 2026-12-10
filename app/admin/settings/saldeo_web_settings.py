@@ -16,6 +16,7 @@ LABELS = {'pending':'Oczekuje', 'applied':'Zapisano komplet', 'needs_mapping':'D
           'disabled':'Wyłączony', 'browser_busy':'Przeglądarka zajęta', 'interrupted':'Przerwano',
           'running':'Sprawdzanie w toku'}
 STAGES = {'starting':'Przygotowanie', 'opening_history':'Otwieranie historii Saldeo',
+          'opening_summary':'Odczyt zbiorczych rozliczeń firm',
           'login_required':'Wymagane logowanie', 'history_page_read':'Odczytano stronę historii',
           'rows_not_found':'Nie znaleziono wpisów zgodnych z selektorem',
           'paginator_not_found':'Nie znaleziono kontrolki stronicowania',
@@ -52,7 +53,22 @@ def status_summary(status, fallback):
     summary = state
     if status.get('checked_at'):
         summary += '; ostatnie sprawdzenie: ' + str(status['checked_at'])
-    return summary + (('\n' + '; '.join(details)) if details else '')
+    summary += ('\n' + '; '.join(details)) if details else ''
+    settlement = status.get('settlement_summary')
+    if isinstance(settlement, dict):
+        if settlement.get('state') == 'ok':
+            summary += (
+                f"\nZbiorcze rozliczenie za {settlement['period']} obejmuje {settlement['companies']} firm. "
+                f"Komplet księgowy ma {settlement['accounting']} firm, kadrowy {settlement['payroll']}, "
+                f"a dokumenty dostarczyło {settlement['documents']}."
+            )
+        elif settlement.get('state') == 'partial':
+            summary += f"\nZbiorcze rozliczenie odczytano częściowo ({settlement['visible']} z {settlement['total']} firm)."
+        elif settlement.get('state') == 'period_unverified':
+            summary += '\nNie udało się potwierdzić poprzedniego miesiąca w zbiorczym rozliczeniu Saldeo.'
+        else:
+            summary += '\nZbiorcze rozliczenie wymaga sprawdzenia widoku lub zalogowania w Saldeo.'
+    return summary
 
 
 def event_result_label(row):
@@ -160,6 +176,10 @@ class SaldeoWebSettings(QWidget):
         self.enabled = QCheckBox('Włącz monitoring historii Saldeo')
         self.enabled.setChecked(config['enabled'])
         layout.addWidget(self.enabled)
+        self.settlement_summary = QCheckBox('Odczytuj też zbiorcze rozliczenie firm')
+        self.settlement_summary.setChecked(config.get('summary_enabled', False))
+        self.settlement_summary.setToolTip('Pokaż dane o kompletności rozliczeń i dostarczeniu dokumentów za poprzedni miesiąc.')
+        layout.addWidget(self.settlement_summary)
         form = QFormLayout()
         self.fields = {}
         for key, label in (('login_url','Adres logowania HTTPS'), ('history_url','Adres pełnej historii powiadomień'),
@@ -213,7 +233,8 @@ class SaldeoWebSettings(QWidget):
 
     def persist(self):
         config = {key:field.text().strip() for key,field in self.fields.items()}
-        config.update(enabled=self.enabled.isChecked(),channel=self.channel.currentData(),executable_path=self.executable.text().strip(),
+        config.update(enabled=self.enabled.isChecked(),summary_enabled=self.settlement_summary.isChecked(),
+                      channel=self.channel.currentData(),executable_path=self.executable.text().strip(),
                       max_pages=self.pages.value(),pause_seconds=self.pause.value())
         save(config,self.actor_id,self.password.text())
         self.password.clear()
@@ -297,12 +318,7 @@ class SaldeoWebSettings(QWidget):
         self.runner.submit(work, self.done, self.failed)
 
     def done(self, result):
-        self.status.setText(
-            LABELS.get(result['state'], result['state']) +
-            f"; strony: {result.get('pages', 0)}, wiersze: {result.get('rows_seen', 0)}, "
-            f"odczytane: {result.get('scanned', 0)}, rozpoznane komplety: {result.get('recognized', 0)}, "
-            f"nowe: {result.get('new', 0)}, zastosowane: {result.get('applied', 0)}"
-        )
+        self.status.setText(status_summary(result, 'Sprawdzono Saldeo'))
 
     def failed(self, _):
         try:

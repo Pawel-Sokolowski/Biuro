@@ -19,7 +19,7 @@ OPERATIONS_NEXT = 'input[qa-id="paginatorPage"]'
 OPERATIONS_NEXT_LEGACY = '.background-operation-list .paginator-wrapper-top button.mat-mdc-paginator-navigation-next'
 LEGACY_ITEM_SELECTOR = 'div[qa-id^="row-bo-id-"]'
 SESSION_SELECTOR = '[qa-id="bo-counter"]'
-DEFAULTS = dict(enabled=False, login_url=SALDEO_ORIGIN + '/login/login.hta', history_url=OPERATIONS_URL,
+DEFAULTS = dict(enabled=False, summary_enabled=False, login_url=SALDEO_ORIGIN + '/login/login.hta', history_url=OPERATIONS_URL,
                 username='', password_enc='', logged_in_selector=SESSION_SELECTOR, item_selector=OPERATIONS_ROWS,
                 empty_selector='', open_selector='', next_selector=OPERATIONS_NEXT, channel='auto',
                 executable_path='', max_pages=100, pause_seconds=2, **LOGIN_SELECTORS)
@@ -76,6 +76,8 @@ def validate(config):
         raise ValueError('Wybierz Edge lub Chrome zainstalowany na serwerze.')
     if type(config['enabled']) is not bool or not 1 <= config['max_pages'] <= 100 or not 1 <= config['pause_seconds'] <= 60:
         raise ValueError('Nieprawidłowe limity monitorowania.')
+    if type(config.get('summary_enabled', False)) is not bool:
+        raise ValueError('Nieprawidłowe ustawienie monitorowania rozliczeń.')
     if config['enabled'] and not all(config[k].strip() for k in ('history_url', 'logged_in_selector', 'item_selector')):
         raise ValueError('Uzupełnij adres historii i selektory widoku: zalogowany i cały wpis.')
 

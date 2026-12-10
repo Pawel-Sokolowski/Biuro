@@ -104,12 +104,13 @@ def read_history(config, stop=None, progress=None):
     seen_pages = set()
     seen_operations = set()
     seen_completions = set()
+    summary = None
 
     def result(state, *, reason=None):
         return {'state': state, 'items': items[:5000], 'pages': pages,
                 'rows_seen': rows_seen, 'operations': operations, 'verified': verified,
                 'inferred': inferred, 'incomplete': incomplete, 'unverified': unverified,
-                'reason': reason}
+                'reason': reason, **({'settlement_summary': summary} if summary is not None else {})}
 
     def report(stage):
         if progress:
@@ -129,6 +130,19 @@ def read_history(config, stop=None, progress=None):
             if not open_authenticated_history(page, config):
                 report('login_required')
                 return result('login_required', reason='login_required')
+            if config.get('summary_enabled') and (stop is None or not stop.is_set()):
+                from playwright.sync_api import Error as BrowserError
+                from .settlement_summary import read_summary
+
+                report('opening_summary')
+                summary_page = context.new_page()
+                summary_page.set_default_timeout(20000)
+                try:
+                    summary = read_summary(summary_page, config)
+                except BrowserError:
+                    summary = {'state': 'unavailable'}
+                finally:
+                    summary_page.close()
             if config.get('open_selector'):
                 page.locator(config['open_selector']).first.click()
             for _ in range(config['max_pages']):

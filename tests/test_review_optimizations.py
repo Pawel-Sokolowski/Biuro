@@ -1,6 +1,5 @@
 """Regression coverage for mailbox identity, bounded work and database round trips."""
 import base64
-import datetime
 import hashlib
 import io
 import threading
@@ -163,18 +162,19 @@ class DatabaseOptimizationTests(DbTestCase):
         self.assertEqual(len(rows), 21)
         self.assertTrue(all(r["deklaracje"][0]["kod"] == "PIT-36" for r in rows if r["nazwa"].startswith("Review ")))
 
-    def test_timer_labels_are_read_once_per_active_timer(self):
+    def test_started_timer_labels_are_available_without_a_database_read(self):
         from app.monthly_view.monthly_view_logic import MonthlyViewLogic
         company = self.make_company("Cached label")
         with mock.patch.object(MonthlyViewLogic, "_auto_check_suspension"):
             logic = MonthlyViewLogic(1)
-        logic.aktywna_firma_stoper_ks = company
-        logic.czas_start_ks = datetime.datetime.now()
-        logic.aktywna_firma_stoper_ks_activity = {"task_title": "Work"}
-        with mock.patch("app.monthly_view.monthly_view_logic.get_conn", wraps=get_conn) as connect:
-            for _ in range(10):
-                self.assertEqual(logic.get_active_timer_details()[0]["company"], "Cached label")
-        self.assertEqual(connect.call_count, 1)
+        logic.toggle_stoper(company, "ksiegowosc", {"task_title": "Work"})
+        try:
+            with mock.patch("app.monthly_view.monthly_view_logic.get_conn", side_effect=AssertionError("Database read")):
+                for _ in range(10):
+                    details = logic.get_active_timer_details()[0]
+                    self.assertEqual((details["company"], details["task"]), ("Cached label", "Work"))
+        finally:
+            logic.stop_all_timers()
 
     def test_migration_rerun_does_not_replay_legacy_bootstrap(self):
         from pathlib import Path

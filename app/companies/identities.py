@@ -18,12 +18,12 @@ def has_partners(company):
     if not value:
         # Brak formy nie może ukryć już wpisanych wspólników.
         return True
-    return any(form in value for form in PARTNER_FORMS)
+    return is_civil(company) or any(form in value for form in PARTNER_FORMS)
 
 
 def is_civil(company):
     value = ' '.join(str(company.get('forma_dzialalnosci') or '').strip().casefold().split())
-    return value in CIVIL_FORMS
+    return value in (*CIVIL_FORMS, 'sp. cywilna', 'sp cywilna') or value.replace(' ', '').replace('.', '') == 'sc'
 
 
 def payer_nips(company, partners=()):

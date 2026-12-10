@@ -57,14 +57,21 @@ def get_ceidg_civil_partners(nip_sc: str):
     partners = []
     seen = set()
     for record in _records("firmy", {"nip_sc": nip_sc, "limit": 100}, "firmy"):
+        memberships = record.get("spolki")
+        if not isinstance(memberships, list) or str(record.get("status") or "").strip().casefold() in (
+            "wykreślony", "wykreslony",
+        ):
+            continue
         matches = any(
             "".join(c for c in str(company.get("nip") or "") if c.isdigit()) == nip_sc
-            for company in (record.get("spolki") or [])
+            for company in memberships
             if isinstance(company, dict)
         )
         if not matches:
             continue
         owner = record.get("wlasciciel") or {}
+        if not isinstance(owner, dict):
+            continue
         owner_nip = "".join(c for c in str(owner.get("nip") or record.get("nip") or "") if c.isdigit())
         if not owner_nip or owner_nip in seen:
             continue

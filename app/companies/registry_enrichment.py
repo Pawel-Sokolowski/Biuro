@@ -9,6 +9,7 @@ from app.remote.boundary import endpoint as office_endpoint
 from typing import Any, Callable, Dict, Optional
 
 from app.companies.address_parsing import split_street_address
+from app.companies.civil_partners import save_registry_partners
 from app.companies.company_lookup import lookup_company_by_nip, _kind
 from app.companies.company_names import company_display_name, sole_proprietor_short_name
 from app.db.company_labels import company_label_sql
@@ -162,7 +163,7 @@ def enrich_all_companies(
 
     result = {
         "total": len(rows), "processed": 0, "updated": 0,
-        "updated_fields": 0, "unchanged": 0, "skipped": 0,
+        "updated_fields": 0, "updated_partners": 0, "unchanged": 0, "skipped": 0,
         "errors": [], "cancelled": False,
     }
     for company in rows:
@@ -199,6 +200,7 @@ def enrich_all_companies(
                             + " WHERE id = %s",
                             [updates[field] for field in fields] + [company_id],
                         )
+                    partners = save_registry_partners(conn, row, nip, registry.get("wspolnicy_ceidg") or [])
                     conn.commit()
                 except Exception:
                     conn.rollback()
@@ -206,9 +208,10 @@ def enrich_all_companies(
                 finally:
                     conn.close()
 
-                if updates:
+                if updates or partners:
                     result["updated"] += 1
                     result["updated_fields"] += len(updates)
+                    result["updated_partners"] += partners
                 else:
                     result["unchanged"] += 1
         except Exception as exc:

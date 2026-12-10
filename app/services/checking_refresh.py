@@ -413,6 +413,13 @@ def _execute(
         value['company_ids'],
     )
 
+    if value['kind'] in ('platnik', 'platnik_declarations'):
+        from app.companies.civil_partners import refresh_civil_partners
+
+        refresh_civil_partners(value['company_ids'], stop=stop)
+        if stop is not None and stop.is_set():
+            return None
+
     if value['kind'] == 'declaration_year':
         from app.services.declaration_year import run
 

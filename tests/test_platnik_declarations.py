@@ -198,10 +198,25 @@ class PlatnikDeclarationSnapshotTests(DbTestCase):
         month = page.month.monthText()
         selector = page.report_selectors['payroll']
         selector.setCurrentIndex(selector.findData('contributions'))
-        page.contribution_scope.setCurrentIndex(page.contribution_scope.findData('owner'))
-        page.render(list_accounting(self.admin, month), month)
+        reports = list_accounting(self.admin, month)
+        civil_row = next(row for row in reports if row['id'] == civil)
+        civil_row['platnik_declarations'] = {
+            'declarations': [
+                {'form': 'ZUS DRA', 'source_system': 'platnik', 'payer_nip': nip, 'status': 'unknown'}
+                for nip in ('6666666666', '7777777777', '8888888888')
+            ],
+            'contributions': {
+                '6666666666': {'company': {'amounts': {'health': '300.00'}}},
+                '7777777777': {'owner': {'amounts': {'health': '100.00'}}},
+                '8888888888': {'owner': {'amounts': {'health': '200.00'}}},
+            },
+        }
+        page.render(reports, month)
         page.search.setText('Firma s.c.')
         table = page.contribution_table
+        self.assertEqual({table.item(i, 0).text(): table.item(i, 2).text() for i in range(table.rowCount())},
+                         {'Firma s.c.': '300,00', 'Firma s.c. — Anna Test': '100,00', 'Firma s.c. — Jan Próba': '200,00'})
+        page.contribution_scope.setCurrentIndex(page.contribution_scope.findData('owner'))
         self.assertEqual({(table.item(i, 0).text(), table.item(i, 1).text()) for i in range(table.rowCount())},
                          {('Firma s.c. — Anna Test', '7777777777'), ('Firma s.c. — Jan Próba', '8888888888')})
         page.search.setText('Anna 7777777777')
@@ -211,6 +226,13 @@ class PlatnikDeclarationSnapshotTests(DbTestCase):
         page.contribution_scope.setCurrentIndex(page.contribution_scope.findData('company'))
         self.assertEqual(table.rowCount(), 1)
         self.assertEqual(table.item(0, 0).text(), 'Firma s.c.')
+        selector.setCurrentIndex(selector.findData('form:DRA'))
+        table = page.declaration_tables['payroll']
+        self.assertEqual({table.item(i, 0).text() for i in range(table.rowCount())},
+                         {'Firma s.c.', 'Firma s.c. — Anna Test', 'Firma s.c. — Jan Próba'})
+        page.search.setText('Anna 7777777777')
+        self.assertEqual(table.rowCount(), 1)
+        self.assertEqual(table.item(0, 0).text(), 'Firma s.c. — Anna Test')
 
     def test_scheduled_reads_share_payer_candidates_but_keep_independent_results(self):
         from app.integrations.platnik.declarations import worker_job

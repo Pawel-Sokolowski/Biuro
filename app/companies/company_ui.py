@@ -232,14 +232,14 @@ class CompanyUI(QWidget):
     def _backup_cell(info, stored):
         if not info or not info.get('ostatnia_kopia'):
             if stored:
-                return stored[0], {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {stored[1] or '?'} (z logu w poczcie)"}
+                return stored[0], {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {stored[1] or '?'} (z ostatniego maila)"}
             return '—', {}
         saved = info['ostatnia_kopia']
         file_date = info.get('data_bazy')
         day = (file_date or saved.date()).isoformat()
         timestamp = saved.strftime('%Y-%m-%d %H:%M')
         if stored and (stored[0], stored[1] or '') > (day, timestamp):
-            return stored[0], {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {stored[1] or '?'} (z logu w poczcie)"}
+            return stored[0], {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {stored[1] or '?'} (z ostatniego maila)"}
         roles = {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {timestamp}"}
         if info.get('stan') != 'ok':
             roles[Qt.ItemDataRole.ForegroundRole] = QBrush(QColor('#c0392b'))

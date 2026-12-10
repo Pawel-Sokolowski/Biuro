@@ -49,7 +49,7 @@ class BrowserSetupTests(TestCase):
 
 
 class HistoryReadTests(TestCase):
-    def run_history(self, *, empty_marker=False, operations=()):
+    def run_history(self, *, empty_marker=False, operations=(), settings=None):
         from types import SimpleNamespace
         from app.integrations.saldeo_web.browser import read_history
         from app.integrations.saldeo_web.settings import DEFAULTS
@@ -81,7 +81,7 @@ class HistoryReadTests(TestCase):
         context.pages = [page]
         playwright = MagicMock()
         playwright.return_value.__enter__.return_value.chromium.launch_persistent_context.return_value = context
-        config = {**DEFAULTS, 'enabled': True, 'empty_selector': '#empty' if empty_marker else ''}
+        config = {**DEFAULTS, 'enabled': True, 'empty_selector': '#empty' if empty_marker else '', **(settings or {})}
         updates = []
         with patch.dict('sys.modules', {
             'playwright.sync_api': SimpleNamespace(sync_playwright=playwright),
@@ -116,6 +116,18 @@ class HistoryReadTests(TestCase):
             'operation_context_missing': 1, 'action_ambiguous': 1, 'destination_company_mismatch': 1,
         })
         self.assertEqual(updates[-1][1]['unverified_reasons'], result['unverified_reasons'])
+
+    def test_uses_registered_short_name_for_combined_notification_label(self):
+        operation = {'company': 'Przykładowa Firma (DEMOCO.)', 'period': 'Listopad 2026', 'action_count': 1}
+        settings = {'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}
+        with patch('app.integrations.saldeo_web.browser._verify_operation',
+                   return_value=([], 'completion_unchecked', True)) as verify:
+            result, _updates, _context = self.run_history(
+                operations=[operation, {**operation, 'company': 'Democo.'}], settings=settings,
+            )
+        verify.assert_called_once()
+        self.assertEqual(verify.call_args.args[2]['company'], 'DEMOCO.')
+        self.assertEqual((result['operations'], result['incomplete']), (2, 1))
 
     def test_history_reads_beyond_the_old_twenty_page_default_until_last_page(self):
         from types import SimpleNamespace
@@ -284,6 +296,18 @@ class CompletionVerificationTests(TestCase):
         self.assertEqual(_inspect_document_list(page, config, operation), ('complete', None))
         self.assertEqual(_inspect_document_list(page, config, {**operation, 'period': 'Listopad 2026'}),
                          ('unverified', 'destination_period_mismatch'))
+
+    def test_checked_document_view_accepts_combined_label_with_matching_full_and_short_names(self):
+        from app.integrations.saldeo_web.browser import _inspect_document_list
+
+        operation = {'company': 'DEMOCO.', 'period': 'Październik 2026'}
+        config = {**self.config(), 'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}
+        matched = self.document_page(company='Przykładowa Firma (DEMOCO.)')
+        self.assertEqual(_inspect_document_list(matched, config, operation), ('complete', None))
+        for label in ('Inna firma (DEMOCO.)', 'Przykładowa Firma (DEMOCO)'):
+            with self.subTest(label=label):
+                self.assertEqual(_inspect_document_list(self.document_page(company=label), config, operation),
+                                 ('unverified', 'destination_company_mismatch'))
 
     def test_missing_ambiguous_or_wrong_origin_markers_are_unverified(self):
         from app.integrations.saldeo_web.browser import _inspect_document_list, DOCUMENT_LIST_PATH

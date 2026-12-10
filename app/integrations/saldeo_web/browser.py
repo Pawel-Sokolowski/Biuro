@@ -185,7 +185,7 @@ def read_history(config, stop=None, progress=None):
                             return result('interrupted', reason='stopped')
                         if index and index % 10 == 0:
                             report('verifying_operations')
-                        company = str(operation.get('company') or '').strip()
+                        company = _notification_company_name(config, operation.get('company'))
                         period = str(operation.get('period') or '').strip()
                         if not company or not period:
                             unverified['operation_context_missing'] += 1
@@ -197,7 +197,9 @@ def read_history(config, stop=None, progress=None):
                         if operation.get('action_count') != 1:
                             unverified['action_ambiguous'] += 1
                             continue
-                        completions, verification_reason, restored = _verify_operation(page, config, operation)
+                        completions, verification_reason, restored = _verify_operation(
+                            page, config, {**operation, 'company': company},
+                        )
                         if not restored:
                             unverified[verification_reason or 'history_restore_failed'] += 1
                             report('history_restore_failed')
@@ -252,6 +254,19 @@ def read_history(config, stop=None, progress=None):
 
 def _normalized_context(value):
     return ' '.join(unicodedata.normalize('NFKC', str(value or '')).split()).casefold()
+
+
+def _notification_company_name(config, value):
+    """Use the registered abbreviation of a matched 'full name (abbreviation)' label."""
+    name = str(value or '').strip()
+    registered = config.get('verification_company_names', {})
+    if _normalized_context(name) not in registered:
+        parts = re.fullmatch(r'(.+?)\s*\(([^()]+)\)', name)
+        if parts:
+            full, short = parts.groups()
+            if _normalized_context(full) in registered.get(_normalized_context(short), ()):
+                return short.strip()
+    return name
 
 
 def _history_page_marker(page, config):
@@ -335,8 +350,8 @@ def _inspect_document_list(page, config, operation):
         clone.querySelectorAll('mat-icon').forEach(icon => icon.remove());
         return clone.textContent.trim();
     }''')
-    expected_name = _normalized_context(operation['company'])
-    actual_name = _normalized_context(company_field.input_value())
+    expected_name = _normalized_context(_notification_company_name(config, operation['company']))
+    actual_name = _normalized_context(_notification_company_name(config, company_field.input_value()))
     known_names = config.get('verification_company_names', {}).get(expected_name, ())
     if actual_name != expected_name and actual_name not in known_names:
         return 'unverified', 'destination_company_mismatch'

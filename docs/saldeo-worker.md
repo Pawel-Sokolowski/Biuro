@@ -54,7 +54,8 @@ nazwa oznacza „Do przypisania”; po poprawieniu mapowania worker ponawia wpis
 
 Przy sprawdzaniu zaznaczenia kompletu Biuro może dopasować nazwę z Listy operacji
 do pełnej nazwy wyświetlanej w dokumentach. Obie nazwy muszą jednoznacznie wskazywać
-tę samą kartotekę Biuro. Panel Saldeo pokazuje liczbę niepotwierdzonych wpisów
+tę samą kartotekę Biuro. Dla zapisu „Nazwa firmy (skrót Saldeo)” Biuro zapisuje
+sprawdzony skrót, zachowując jego interpunkcję. Panel Saldeo pokazuje liczbę niepotwierdzonych wpisów
 według powodów, między innymi niezgodność firmy, miesiąca lub brak widoku dokumentów.
 
 Każdy wpis ma trwały klucz. Duplikaty są pomijane; nieudana transakcja pozostawia

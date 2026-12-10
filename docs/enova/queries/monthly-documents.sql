@@ -61,6 +61,11 @@ Classified AS (
 ),
 LedgerDocuments AS (
     SELECT d.MonthStart, CASE WHEN d.AssetType = 1303 THEN N'AMO' ELSE d.Symbol END AS Symbol,
+           CASE WHEN p.Ledger = N'KH' THEN
+               CASE WHEN COALESCE(d.AssetType, d.DefinitionType, 0) = 1301 THEN N'OT'
+                    WHEN COALESCE(d.AssetType, d.DefinitionType, 0) = 1302 THEN N'LT'
+                    WHEN d.Symbol IN (N'OT',N'LT') THEN d.Symbol END
+           END AS BillableAsset,
            CASE WHEN d.Symbol IN (N'DW', N'DWNNC', N'DWNNZ') OR d.DefinitionType IN (1206,1207) THEN N'DW'
                 WHEN d.Symbol IN (N'SPU',N'SPR',N'SPD',N'SPT',N'SPUUE',N'SPTUE',N'SPUEX',N'SPTEX',N'VME')
                      OR d.DefinitionType IN (1201,1205,1210) THEN N'SPU'
@@ -108,16 +113,18 @@ Declarations AS (
 ),
 -- Keep cash-only rows and broken-asset markers in the same aggregation as documents.
 DocumentRows AS (
-    SELECT d.MonthStart, d.Symbol, d.Category, d.CashSettlement, d.BrokenAsset,
+    SELECT d.MonthStart, COALESCE(d.BillableAsset, d.Symbol) AS Symbol, d.Category, d.CashSettlement, d.BrokenAsset,
            CASE WHEN d.IsLedgerDocument = 1 AND
                      (p.Ledger <> N'RYCZALT' OR d.Category = N'SPU' OR (p.WithVat = 1 AND d.Category = N'ZR'))
-                THEN 1 ELSE 0 END AS CountDocument
+                THEN 1 ELSE 0 END AS CountDocument,
+           CASE WHEN d.BillableAsset IS NOT NULL THEN 1 ELSE 0 END AS ExtraBillableDocument
     FROM LedgerDocuments d CROSS JOIN Parameters p
     UNION ALL
-    SELECT MonthStart, Symbol, N'DW', 0, 0, 1 FROM Declarations WHERE Symbol IS NOT NULL
+    SELECT MonthStart, Symbol, N'DW', 0, 0, 1, 0 FROM Declarations WHERE Symbol IS NOT NULL
 ),
 DocumentTypes AS (
     SELECT MonthStart, Symbol, SUM(CONVERT(bigint, CountDocument)) AS Quantity,
+        SUM(CONVERT(bigint, CountDocument + ExtraBillableDocument)) AS BillableQuantity,
         SUM(CONVERT(bigint, CASE WHEN Category = N'SPU' THEN CountDocument ELSE 0 END)) AS Sales,
         SUM(CONVERT(bigint, CASE WHEN Category = N'ZR' THEN CountDocument ELSE 0 END)) AS Purchases,
         SUM(CONVERT(bigint, CashSettlement)) AS CashSettlements,
@@ -129,7 +136,10 @@ Totals AS (
            SUM(CashSettlements) AS CashSettlements, MAX(BrokenAsset) AS BrokenAsset,
            N'{' + STRING_AGG(CASE WHEN Quantity > 0 THEN
                CAST(N'"' + STRING_ESCAPE(Symbol, 'json') + N'":'
-                    + CONVERT(nvarchar(20), Quantity) AS nvarchar(max)) END, N',') + N'}' AS Breakdown
+                    + CONVERT(nvarchar(20), Quantity) AS nvarchar(max)) END, N',') + N'}' AS Breakdown,
+           N'{' + STRING_AGG(CASE WHEN BillableQuantity > 0 THEN
+               CAST(N'"' + STRING_ESCAPE(Symbol, 'json') + N'":'
+                    + CONVERT(nvarchar(20), BillableQuantity) AS nvarchar(max)) END, N',') + N'}' AS BillingBreakdown
     FROM DocumentTypes GROUP BY MonthStart
 ),
 Reports AS (
@@ -153,6 +163,7 @@ ReportCounts AS (
     GROUP BY r.MonthStart
 )
 SELECT c.nip, CONVERT(char(7), m.MonthStart, 120) AS miesiac, COALESCE(t.Breakdown,N'{}') AS rodzaje,
+       COALESCE(t.BillingBreakdown,N'{}') AS rodzaje_rozliczeniowe,
        CASE WHEN t.BrokenAsset = 1 THEN NULL ELSE COALESCE(t.Quantity,0) END AS dokumenty,
        CASE WHEN r.BrokenBank = 1 THEN NULL ELSE COALESCE(r.BankPositions,0) END AS pozycje_bankowe,
        CASE WHEN r.BrokenCash = 1 THEN NULL

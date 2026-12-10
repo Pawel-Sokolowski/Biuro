@@ -79,7 +79,11 @@ def open_smtp(host: str, port: int, security: Any, login: str, password: str, ti
 
 def describe_error(exc: Exception) -> str:
     """Czytelny komunikat zamiast surowego wyjątku imaplib/smtplib."""
-    if isinstance(exc, (imaplib.IMAP4.error, smtplib.SMTPAuthenticationError)):
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return (f"SMTP {exc.smtp_code} odrzucił logowanie konta nadawczego. "
+                "Sprawdź połączenie SMTP dla tego konta w ustawieniach Biuro, "
+                "w tym możliwość logowania z serwera Biuro.")
+    if isinstance(exc, imaplib.IMAP4.error):
         args = getattr(exc, "smtp_error", None) or (exc.args[0] if exc.args else exc)
         text = args.decode("utf-8", "replace") if isinstance(args, (bytes, bytearray)) else str(args)
         return f"Logowanie odrzucone przez serwer: {text}"

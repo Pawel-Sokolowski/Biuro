@@ -13,6 +13,7 @@ from zipfile import BadZipFile
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
+from app.db.dao_companies import PELNOMOCNICTWO_TYPES, employee_initials
 from app.db.dao_conn import get_conn
 from app.db.import_audit import log_import
 from app.remote.boundary import endpoint as office_endpoint
@@ -28,9 +29,11 @@ COLUMNS = {
     'umowa rozwiazana 2': 'Drugie rozwiązanie umowy', 'umowa trojstronna': 'Umowa trójstronna',
     'aneks 2020 rok': 'Aneks 2020', 'skany dokumentow': 'Skany dokumentów',
     'upl': 'UPL', 'pel': 'PEL', 'ceidg': 'CEIDG', 'saldeo': 'Saldeo',
-    'uwagi wycofanie pelnomonictw': 'Uwagi i wycofanie pełnomocnictw',
-    'uwagi wycofanie pelnomocnictw': 'Uwagi i wycofanie pełnomocnictw',
 }
+REMARK_HEADERS = {'uwagi', 'uwagi wycofanie pelnomonictw', 'uwagi wycofanie pelnomocnictw'}
+INITIALS = r'[^\W\d_]{2}\b'
+REVOCATION = re.compile(rf'\b(PEL[-_ ]?O|OPL(?:-1)?)[-_ ]+({INITIALS}(?:\s*(?:,|\bi\b)\s*{INITIALS})*)',
+                        re.IGNORECASE)
 POLISH = str.maketrans('ł', 'l')
 FIELD_LABELS = {
     'numer_klienta': 'Numer klienta', 'numer_umowy': 'Numer umowy',
@@ -122,15 +125,18 @@ def _load_rows(filepath):
     return imported
 
 
-def _note(fields):
+def _note(fields, *, legacy=False):
     lines = []
     annual = defaultdict(list)
     for key, value in fields.items():
+        if key in REMARK_HEADERS and not legacy:
+            continue
         match = re.fullmatch(r'(\d{4}) (ksiegowosc|kadry)', key)
         if match:
             annual[match[2]].append(f'{match[1]}: {value}')
         else:
-            label = COLUMNS.get(key, key.capitalize())
+            label = ('Uwagi i wycofanie pełnomocnictw' if key in REMARK_HEADERS - {'uwagi'}
+                     else COLUMNS.get(key, key.capitalize()))
             lines.append(f'{label} — {value}')
     for key, label in (('ksiegowosc', 'Księgowość'), ('kadry', 'Kadry')):
         if annual[key]:
@@ -143,23 +149,65 @@ def _unique(values):
     return distinct.pop() if len(distinct) == 1 else ''
 
 
+def _preferred_rows(rows):
+    return [fields for fields in rows if _active(fields.get('umowa aktywna')) is True] or rows
+
+
 def _company_updates(company, rows):
-    active = [fields for fields in rows if _active(fields.get('umowa aktywna')) is True]
-    preferred = active if active else rows
+    preferred = _preferred_rows(rows)
     updates = {
         'numer_klienta': _unique(fields.get('numer') for fields in rows),
         'numer_umowy': _unique(fields.get('numer umowy') for fields in preferred),
     }
+    renewals = [fields['nowa umowa'] for fields in preferred if fields.get('nowa umowa')]
+    original = _unique(_date(fields.get('umowa podpisana', '')) for fields in preferred)
+    if not renewals:
+        updates['data_rozpoczecia_obslugi'] = original
     if len(preferred) == 1:
         fields = preferred[0]
-        if active or company['status'] == 'Archiwalne':
-            updates['data_rozpoczecia_obslugi'] = _date(fields.get('umowa podpisana', ''))
         if (company['status'] == 'Archiwalne' and _active(fields.get('umowa aktywna')) is False
                 and not fields.get('nowa umowa')):
             updates['data_zakonczenia_obslugi'] = _unique(
                 _date(fields.get(key, '')) for key in ('umowa rozwiazana', 'umowa rozwiazana2', 'umowa rozwiazana 2')
             )
-    return {key: value for key, value in updates.items() if value and not _text(company.get(key))}
+    updates = {key: value for key, value in updates.items() if value and not _text(company.get(key))}
+    if renewals:
+        dates = {_date(value) for value in renewals}
+        existing = _text(company['data_rozpoczecia_obslugi'])
+        if len(dates) == 1 and '' not in dates:
+            renewed, = dates
+            if renewed != existing and (not existing or _date(existing) == original):
+                updates['data_rozpoczecia_obslugi'] = renewed
+    return updates
+
+
+def _authorization_updates(rows, employees, granted):
+    revoked = set()
+    expired = False
+    initials_by_type = defaultdict(set)
+    for fields in _preferred_rows(rows):
+        remarks = ' '.join(fields.get(key, '') for key in sorted(REMARK_HEADERS))
+        normalized = _key(remarks)
+        expired |= 'pelnomocnictwa stracily waznosc' in normalized or 'wycofano pelnomocnictwa' in normalized
+        revoked.update(('UPL' if label.startswith('OPL') else 'PEL', initials)
+                       for label, markers in REVOCATION.findall(remarks.upper())
+                       for initials in re.findall(INITIALS, markers))
+        for typ in PELNOMOCNICTWO_TYPES:
+            initials_by_type[typ].update(filter(None, re.split(r'[,.;/\s]+', fields.get(typ.lower(), '').upper())))
+    assignments = []
+    messages = []
+    for typ, initials_list in initials_by_type.items():
+        for initials in sorted(initials_list):
+            matches = employees.get(initials, ())
+            if expired or (typ, initials) in revoked:
+                messages.append(f'{typ} {initials} — wygasło lub odwołane w rejestrze')
+            elif len(matches) != 1:
+                status = 'niejednoznaczne inicjały' if matches else 'brak pracownika dla inicjałów'
+                messages.append(f'{typ} {initials} — {status}')
+            elif (typ, matches[0]) not in granted:
+                assignments.append((typ, matches[0]))
+                messages.append(f'{typ} {initials}')
+    return assignments, messages
 
 
 def _build_plan(conn, source_rows):
@@ -198,27 +246,38 @@ def _build_plan(conn, source_rows):
             'company_id': candidates[0] if len(candidates) == 1 else None,
         })
 
-    known = defaultdict(set)
+    known, granted, employees = defaultdict(set), defaultdict(set), defaultdict(list)
     if grouped:
         for note in conn.execute(
             "SELECT firma_id, tresc FROM company_notes WHERE firma_id = ANY(%s) AND left(tresc, %s) = %s",
             (sorted(grouped), len(NOTE_TITLE), NOTE_TITLE),
         ):
             known[note['firma_id']].add(note['tresc'])
+        if any(fields.get('upl') or fields.get('pel') for rows in grouped.values() for fields in rows):
+            for entry in conn.execute('SELECT id, imie, nazwisko FROM pracownicy WHERE COALESCE(aktywny, 1) = 1 ORDER BY id'):
+                employees[employee_initials(entry['imie'], entry['nazwisko'])].append(entry['id'])
+            for entry in conn.execute(
+                'SELECT firma_id, typ, pracownik_id FROM pelnomocnictwa WHERE firma_id = ANY(%s)', (sorted(grouped),),
+            ):
+                granted[entry['firma_id']].add((entry['typ'], entry['pracownik_id']))
     changes = {}
+    messages_by_company = {}
     for company_id, rows in sorted(grouped.items()):
-        notes = list(dict.fromkeys(note for fields in rows if (note := _note(fields)) and note not in known[company_id]))
+        notes = list(dict.fromkeys(
+            note for fields in rows if (note := _note(fields)) and note not in known[company_id]
+            and _note(fields, legacy=True) not in known[company_id]
+        ))
         fields = _company_updates(companies[company_id], rows)
-        if fields or notes:
-            changes[company_id] = {'fields': fields, 'notes': notes}
-
+        grants, messages = _authorization_updates(rows, employees, granted[company_id])
+        messages_by_company[company_id] = (
+            [f'{FIELD_LABELS[key]} = {value}' for key, value in fields.items()]
+            + (['Notatki z rejestru'] if notes else []) + messages
+        )
+        if fields or notes or grants:
+            changes[company_id] = {'fields': fields, 'notes': notes, 'grants': grants}
     for row in preview:
-        company_changes = changes.get(row.pop('company_id'))
-        if company_changes:
-            row['changes'] = ', '.join(
-                [f'{FIELD_LABELS[key]} = {value}' for key, value in company_changes['fields'].items()]
-                + (['Notatki z rejestru'] if company_changes['notes'] else [])
-            )
+        if messages := messages_by_company.get(row.pop('company_id')):
+            row['changes'] = ', '.join(messages)
 
     digest = sha256(json.dumps([source_rows, preview, changes], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     result = {
@@ -227,6 +286,7 @@ def _build_plan(conn, source_rows):
         'companies': len(grouped),
         'updated': len(changes),
         'notes': sum(len(change['notes']) for change in changes.values()),
+        'authorizations': sum(len(change['grants']) for change in changes.values()),
         'skipped': len(preview) - sum(map(len, grouped.values())),
     }
     return result, changes
@@ -257,6 +317,14 @@ def _write_changes(conn, changes, actor_id):
             INSERT INTO company_notes(firma_id, tresc, autor_id)
             SELECT firma_id, tresc, %s FROM unnest(%s::integer[], %s::text[]) AS imported(firma_id, tresc)
         """, (actor_id, company_ids, texts))
+    grants = ((company_id, typ, employee_id) for company_id, change in changes.items()
+              for typ, employee_id in change['grants'])
+    for batch in batched(grants, 500):
+        conn.execute("""
+            INSERT INTO pelnomocnictwa(firma_id, typ, pracownik_id)
+            SELECT * FROM unnest(%s::integer[], %s::text[], %s::integer[])
+            ON CONFLICT DO NOTHING
+        """, tuple(map(list, zip(*batch, strict=True))))
 
 
 @office_endpoint('app.companies.contract_register_import.import_contract_register')
@@ -278,5 +346,5 @@ def import_contract_register(filepath, actor_id, *, confirmation=None):
                 raise ValueError(stale)
             _write_changes(conn, changes, actor_id)
         log_import(conn, 'company_contract_register', source=Path(filepath).name, updated=report['updated'],
-                   details={'notes': report['notes'], 'skipped': report['skipped']}, user_id=actor_id)
+                   details={key: report[key] for key in ('notes', 'authorizations', 'skipped')}, user_id=actor_id)
     return {key: value for key, value in report.items() if key not in ('confirmation', 'rows')}

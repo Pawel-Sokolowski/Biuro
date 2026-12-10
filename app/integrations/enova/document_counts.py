@@ -20,7 +20,7 @@ from app.companies.company_names import company_display_name
 from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
 from app.integrations.enova.counting_rules import load_rules, effective_divisor, validate_divisor
-from app.integrations.enova.document_types import WEIGHTED_SYMBOLS, legacy_group, selection, symbol, valid_symbol
+from app.integrations.enova.document_types import DEFAULT_SYMBOLS, WEIGHTED_SYMBOLS, legacy_group, selection, symbol, valid_symbol
 from app.integrations.enova.query_defaults import ADAPTER_REVISION, DOCUMENTS_QUERY, bundled_directory
 from app.utils.months import month_bounds, previous_month
 from app.utils.nip import normalize_nip as normalize_nip
@@ -118,6 +118,7 @@ class MonthlyCount:
     cash_rkew: int = 0
     sales_purchases: tuple[int, int] | None = None
     type_names: dict | None = None
+    billing_types: dict | None = None
 
     @property
     def report_breakdown(self):
@@ -130,12 +131,14 @@ def billing_count(count, kind, divisor, chosen, exact):
         return count
     included = set(chosen)
     if exact:
+        breakdown = count.billing_types if count.billing_types is not None else count.by_type
         bank = count.bank_transactions if 'WBEW' in included else 0
         cash = (count.cash_rkew if 'RKEW' in included else 0)
         cash += (count.cash_transactions - count.cash_rkew if 'RKVE' in included else 0)
-        if count.by_type is None and count.documents and included - WEIGHTED_SYMBOLS:
+        if breakdown is None and count.documents and included - WEIGHTED_SYMBOLS:
             raise ValueError('Odczyt Enovy nie zawiera podziału na wybrane symbole dokumentów.')
-        documents = sum(n for code, n in (count.by_type or {}).items() if symbol(code) in included)
+        regular_types = included - {'WBEW'} if kind == 'KH' else included
+        documents = sum(n for code, n in (breakdown or {}).items() if symbol(code) in regular_types)
     else:
         bank = count.bank_transactions if 'BANK' in included else 0
         cash = count.cash_transactions if 'POZ' in included else 0
@@ -233,6 +236,13 @@ def validate_rows(rows, source, months, bank_divisor=3):
                 for code in tuple(breakdown):
                     if symbol(code) == 'WBEW':
                         documents -= breakdown.pop(code)
+        billing_types = row.get('rodzaje_rozliczeniowe')
+        if isinstance(billing_types, str):
+            billing_types = json.loads(billing_types)
+        if billing_types is not None:
+            if not isinstance(billing_types, dict):
+                raise ValueError('Nieprawidłowy podział dokumentów do rozliczenia.')
+            billing_types = {str(code): whole_count(n) for code, n in billing_types.items()}
         total = calculate_total(kind, documents, bank, bank_divisor, cash_transactions=cash)
         report_types = sales_purchases = None
         if 'sprzedaz' in row or 'zakup' in row:
@@ -254,7 +264,7 @@ def validate_rows(rows, source, months, bank_divisor=3):
             if cash_rkew:
                 report_types['RKEW'] = report_types.get('RKEW', 0) + bank_and_rkew - bank_count
         found[month] = MonthlyCount(month, documents, bank, total, breakdown, cash, report_types,
-                                    cash_rkew, sales_purchases, row.get('type_names'))
+                                    cash_rkew, sales_purchases, row.get('type_names'), billing_types)
     if set(found) != set(months):
         missing = ', '.join(month for month in months if month not in found)
         raise ValueError(f"Baza {source.get('database','Enova')}: odczytano {len(found)}/{len(months)} miesięcy. "
@@ -411,7 +421,8 @@ def fetch_counts(config, source, months, *, result_kind="counts"):
             'company_registers': {'kind', 'source_id'},
         }
         required = contracts[result_kind]
-        optional = ({'rodzaje', 'pozycje_kasowe', 'pozycje_rkew', 'sprzedaz', 'zakup'} if result_kind == 'counts' else
+        optional = ({'rodzaje', 'rodzaje_rozliczeniowe', 'pozycje_kasowe', 'pozycje_rkew', 'sprzedaz', 'zakup'}
+                    if result_kind == 'counts' else
                     {'employee_id', 'employee_name', 'source_system', 'raw_status', 'form_variant', 'created_at', 'source_id', 'document_number'} if result_kind == 'declarations' else
                     {'document_number', 'detail', 'employment_end'} if result_kind == 'hr_events' else
                     {'registration', 'vin', 'vat_percent', 'cost_percent', 'name', 'address', 'area_m2', 'cost_share',
@@ -631,7 +642,9 @@ def run_import(config, *, apply=False, today=None, fetch=None, months=None, stop
                                  'adapter_revision': ADAPTER_REVISION, 'query': str(source['count_query']), 'server': config.get('server')}
                     settings = read_snapshot(conn, 'checking_obligations', company['id'])
                     selections = {month: selection(settings, month) for month in monthly_months}
-                    signatures = {month: {**signature, 'document_types': chosen, 'exact_types': exact}
+                    default_types = DEFAULT_SYMBOLS.get(source['accounting_type'])
+                    signatures = {month: {**signature, 'document_types': chosen, 'exact_types': exact,
+                                          'default_types': sorted(default_types) if chosen is None and default_types else None}
                                   for month, (chosen, exact) in selections.items()}
                     jpk_result = jpk_error = None
                     if source.get('jpk_query'):
@@ -655,8 +668,11 @@ def run_import(config, *, apply=False, today=None, fetch=None, months=None, stop
                             rows = validate_source_read(
                                 config, source, ready_batch, lambda: fetch(config, source, ready_batch),
                                 lambda rows: validate_rows(rows, source, ready_batch, divisor), result_kind='counts')
-                            counts.extend(billing_count(count, source['accounting_type'], divisor, *selections[count.month])
-                                          for count in rows)
+                            for count in rows:
+                                chosen, exact = selections[count.month]
+                                if chosen is None and default_types and (count.billing_types is not None or count.by_type is not None):
+                                    chosen, exact = default_types, True
+                                counts.append(billing_count(count, source['accounting_type'], divisor, chosen, exact))
                     changes = []
                     if apply:
                         # Recheck once after the remote read and lock the accepted rows through the write.

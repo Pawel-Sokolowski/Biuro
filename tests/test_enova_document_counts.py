@@ -155,10 +155,10 @@ class EnovaImportTests(DbTestCase):
 
         rows = [{**row(documents=5, bank=0), 'rodzaje': {'AMO': 2, 'WŁASNY': 3}}]
         self.assertTrue(self.run_job(rows)[0]['ok'])
-        self.assertEqual(self.state()[0], 5)
+        self.assertEqual(self.state()[0], 2)
         self.assertIn('WŁASNY', load(self.company)['_enova_symbols'])
 
-        for chosen, expected in ((['AMO'], 2), (['WŁASNY'], 3), ([], 0), (None, 5)):
+        for chosen, expected in ((['AMO'], 2), (['WŁASNY'], 3), ([], 0), (None, 2)):
             save(self.company, {'2026-10': {'vat_period': 'auto', 'forms': {}, 'document_types': chosen,
                                              'document_types_mode': 'symbols'}}, None)
             result, = self.run_job(rows)
@@ -168,6 +168,18 @@ class EnovaImportTests(DbTestCase):
         with get_conn() as conn:
             snapshot = read_snapshot(conn, 'enova_snapshot', self.company, '2026-11')
         self.assertEqual(snapshot['by_type'], rows[0]['rodzaje'])
+
+    def test_ledger_presets_filter_the_count_and_include_kh_asset_documents(self):
+        rows = [{**row(documents=9, bank=0), 'rodzaje': {'SPR': 2, 'CIT-8': 3, 'CIT-8E': 2, 'DWNZC': 2},
+                 'rodzaje_rozliczeniowe': {'SPR': 2, 'CIT-8': 3, 'CIT-8E': 2, 'DWNZC': 2, 'OT': 1, 'LT': 1},
+                 'pozycje_kasowe': 3}]
+        for mode, expected in (('KH', 8), ('KPiR', 5)):
+            with self.subTest(mode=mode):
+                with get_conn() as conn:
+                    conn.execute('UPDATE firmy SET forma_opodatkowania=%s WHERE id=%s', (mode, self.company))
+                result, = self.run_job(rows)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(result['counts'], {'2026-11': expected})
 
     def test_company_editor_lists_discovered_and_standard_symbols_for_selection(self):
         from PyQt6.QtCore import QDate

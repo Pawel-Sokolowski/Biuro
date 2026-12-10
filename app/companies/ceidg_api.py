@@ -9,8 +9,40 @@ from app.utils.env_config import load_environment
 
 load_environment()
 
-CEIDG_API_KEY = os.getenv("CEIDG_API_KEY")
-CEIDG_BASE_URL = os.getenv("CEIDG_BASE_URL")
+DEFAULT_CEIDG_URL = "https://dane.biznes.gov.pl/api/ceidg/v3"
+
+
+def ceidg_settings():
+    key = (os.getenv("CEIDG_API_KEY") or "").strip()
+    if key.lower().startswith("bearer "):
+        key = key[7:].strip()
+    url = (os.getenv("CEIDG_BASE_URL") or "").strip() or DEFAULT_CEIDG_URL
+    return key, url.rstrip("/")
+
+
+def _records(path, params, result_key):
+    key, base_url = ceidg_settings()
+    if not key:
+        raise ValueError("Brak CEIDG_API_KEY w konfiguracji procesu, który obsługuje zapytanie.")
+    try:
+        response = requests.get(f"{base_url}/{path}", params=params, headers={"Authorization": "Bearer " + key},
+                                timeout=10)
+    except requests.RequestException:
+        raise ValueError("Brak połączenia z CEIDG z procesu Biuro. Sprawdź dostęp do rejestru i CEIDG_BASE_URL.") from None
+    if response.status_code in (401, 403):
+        raise ValueError(f"CEIDG odrzucił klucz API (HTTP {response.status_code}).")
+    if response.status_code == 204:
+        return []
+    if response.status_code != 200:
+        raise ValueError(f"CEIDG zwrócił błąd HTTP {response.status_code}.")
+    try:
+        data = response.json()
+    except ValueError:
+        raise ValueError("CEIDG zwrócił odpowiedź w nieprawidłowym formacie. Sprawdź CEIDG_BASE_URL.") from None
+    records = (data.get(result_key) or []) if isinstance(data, dict) else None
+    if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
+        raise ValueError("CEIDG zwrócił odpowiedź w nieprawidłowym formacie.")
+    return records
 
 
 def get_ceidg_civil_partners(nip_sc: str):
@@ -22,26 +54,9 @@ def get_ceidg_civil_partners(nip_sc: str):
     if len(nip_sc) != 10:
         return []
 
-    key = (os.getenv("CEIDG_API_KEY") or CEIDG_API_KEY or "").strip()
-    base_url = (os.getenv("CEIDG_BASE_URL") or CEIDG_BASE_URL or "").strip().rstrip("/")
-    if not key or not base_url:
-        return []
-
-    try:
-        response = requests.get(
-            f"{base_url}/firmy",
-            params={"nip_sc": nip_sc, "limit": 100},
-            headers={"Authorization": "Bearer " + key},
-            timeout=10,
-        )
-        response.raise_for_status()
-        records = response.json().get("firmy") or []
-    except (requests.RequestException, ValueError):
-        return []
-
     partners = []
     seen = set()
-    for record in records:
+    for record in _records("firmy", {"nip_sc": nip_sc, "limit": 100}, "firmy"):
         matches = any(
             "".join(c for c in str(company.get("nip") or "") if c.isdigit()) == nip_sc
             for company in (record.get("spolki") or [])
@@ -65,29 +80,10 @@ def get_ceidg_civil_partners(nip_sc: str):
 
 @office_endpoint('app.companies.ceidg_api.get_ceidg_firma_by_nip')
 def get_ceidg_firma_by_nip(nip: str):
-    key = (os.getenv("CEIDG_API_KEY") or CEIDG_API_KEY or "").strip()
-    base_url = (os.getenv("CEIDG_BASE_URL") or CEIDG_BASE_URL or "").strip().rstrip("/")
-    if not key or not base_url:
-        return {"error": True, "message": "Brak CEIDG_API_KEY lub CEIDG_BASE_URL w pliku .env."}
-
-    url = f"{base_url}/firma"
-    params = {"nip": nip}
-    headers = {"Authorization": "Bearer " + key}
-
     try:
-        r = requests.get(url, params=params, headers=headers, timeout=10)
-    except requests.RequestException as exc:
-        return {"error": True, "message": f"Brak połączenia z CEIDG: {exc}"}
-
-    if r.status_code in (401, 403):
-        return {"error": True, "message": "CEIDG odrzucił klucz API."}
-    if r.status_code == 204:
-        return {"error": True, "message": "Nie znaleziono firmy o podanym NIP w CEIDG."}
-    if r.status_code != 200:
-        return {"error": True, "message": f"CEIDG zwrócił błąd HTTP {r.status_code}."}
-
-    data = r.json()
-    firma_list = data.get("firma", [])
+        firma_list = _records("firma", {"nip": nip}, "firma")
+    except ValueError as exc:
+        return {"error": True, "message": str(exc)}
     if not firma_list:
         return {"error": True, "message": "Nie znaleziono firmy o podanym NIP w CEIDG."}
 

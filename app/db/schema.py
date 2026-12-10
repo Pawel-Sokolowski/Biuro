@@ -7,9 +7,9 @@ from app.remote.boundary import endpoint as office_endpoint
 from pathlib import Path
 from app.db.schema_baseline import init_db as _baseline_init_db
 from app.db.dao_conn import get_conn
-from app.db.bank_statement_accounts_schema import VERSION as SCHEMA_VERSION
 from app.db.bank_statement_accounts_schema import apply as apply_bank_statement_accounts
 from app.db.company_deduction_schema import apply as apply_company_deductions
+from app.db.mail_automation_schema import VERSION as SCHEMA_VERSION, apply as apply_mail_automation
 
 
 def init_db():
@@ -71,6 +71,7 @@ def init_db():
         apply_company_accounting_records(conn)
         apply_company_deductions(conn)
         apply_bank_statement_accounts(conn)
+        apply_mail_automation(conn)
 
 
 @office_endpoint('app.db.schema.schema_is_current')

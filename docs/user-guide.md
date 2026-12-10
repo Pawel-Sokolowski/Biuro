@@ -4,9 +4,13 @@ Aktualne wymagania, instalację stanowiska i konfigurację serwera opisuje [READ
 
 ## Kopie zapasowe
 
-Program czyta logi kopii (Cobian Backup, mail „Backup 11 (ENOVA)”) z pliku albo z najnowszego maila na koncie systemowym. Nazwy plików mają postać `firma_datautworzenia` (np. `Firma_20261021.BAK`), z której pobierana jest data.
+Program czyta logi kopii z pliku lub z konta systemowego. W poczcie rozpoznaje log Cobian w treści i w załącznikach tekstowych. Worker zapisuje daty udanych kopii po synchronizacji konta. Datę bazy odczytuje z nazwy pliku, np. `Firma_20261021.BAK`.
 
 **Ustawienia → Baza danych i kopie → „Sprawdź z ostatniego maila”** pobiera najnowszy mail, zapisuje datę ostatniej kopii w firmach i pokazuje tabelę *Nazwa firmy | Data | Błąd (TAK/NIE)*. Data jest widoczna w kolumnie „Ostatni backup” na liście klientów.
+
+## Statusy z maili Saldeo
+
+Po sprawdzeniu skrzynek Biuro przetwarza także już pobrane maile o rozliczeniach. Miesiąc i dział bierze z tematu, a firmę dopasowuje do pola **Nazwa firmy w Saldeo (maile)**. Admin może sprawdzić ponownie dwa ostatnie miesiące w ustawieniach firm. Podsumowanie wskazuje tematy z brakującym lub niejednoznacznym dopasowaniem.
 
 ## Poczta i powiadomienia
 

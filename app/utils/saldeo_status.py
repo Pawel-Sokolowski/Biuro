@@ -9,10 +9,13 @@ from app.remote.boundary import endpoint as office_endpoint
 
 import logging
 import re
+from collections import defaultdict
+from datetime import date
 from typing import Dict, Optional, Tuple
 
-from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_conn import get_conn
+from app.db.mail_automation_schema import ACTIVE_MAIL, SALDEO_SUBJECT
+from app.utils.months import previous_month
 from app.utils.parsing import normalize_text_key as _fold
 
 logger = logging.getLogger(__name__)
@@ -29,8 +32,8 @@ MONTHS = {
 }
 
 SUBJECT_RE = re.compile(
-    r"^(?P<name>.+?)\s+Rozliczenie\s+(?P<kind>wyników\s+firmy,\s*podatków(?:\s*,\s*ZUS)?|ZUS)\s+"
-    r"za\s+miesiąc\s+(?P<month>[^\W\d_]+)\s+(?P<year>\d{4})\s*$",
+    r"^(?P<name>.+?)\s+Rozliczenie\s+(?P<kind>wyników\s+firmy,\s*podatków(?:(?:\s*,\s*|\s+i\s+)ZUS)?|ZUS)\s+"
+    r"za\s+miesiąc\s+(?P<month>[^\W\d_]+)\s+(?P<year>\d{4})(?:\s*r\.?)?\s*$",
     re.IGNORECASE,
 )
 
@@ -49,55 +52,71 @@ def parse_subject(subject: str) -> Optional[Tuple[str, str, str]]:
         return None
     kind = match.group("kind").upper()
     column = "etap_kadry" if kind == "ZUS" else "etap,etap_kadry" if "ZUS" in kind else "etap"
-    return match.group("name").strip(), f"{int(match.group('year')):04d}-{month:02d}", column
+    name = re.sub(r"\s+[–—:-]$", "", match.group("name").strip())
+    return name, f"{int(match.group('year')):04d}-{month:02d}", column
 
 
 def _mark_complete(cur, firma_id: int, month: str) -> None:
     """Po wysłaniu wyników zaznacza „Komplet”, jeśli nie był uzupełniony."""
-    import datetime
     cur.execute(
         "UPDATE statusy_miesieczne SET dokumenty_dostarczone = 1, "
         "data_dostarczenia = COALESCE(NULLIF(data_dostarczenia, ''), %s) "
         "WHERE firma_id = %s AND miesiac = %s AND COALESCE(dokumenty_dostarczone, 0) = 0",
-        (datetime.date.today().isoformat(), firma_id, month),
+        (date.today().isoformat(), firma_id, month),
     )
 
 
-@office_endpoint('app.utils.saldeo_status.rescan_saldeo_emails')
-def rescan_saldeo_emails(months: Optional[set] = None) -> Dict[str, int]:
-    """Jednorazowo przegląda wszystkie maile z rozliczeniami i uzupełnia etapy.
+def _recent_months():
+    current = date.today().strftime("%Y-%m")
+    return {current, previous_month(current)}
 
-    Domyślnie obejmuje rozliczenia za bieżący i poprzedni miesiąc (maile z
-    bieżącego miesiąca dotyczą zwykle poprzedniego). Nie zmienia znacznika
-    ostatnio przetworzonej wiadomości.
-    """
-    import datetime
-    if months is None:
-        today = datetime.date.today()
-        previous = (today.replace(day=1) - datetime.timedelta(days=1))
-        months = {today.strftime("%Y-%m"), previous.strftime("%Y-%m")}
-    result = {"checked": 0, "matched": 0, "unknown_company": 0, "changed": 0}
-    conn = get_conn()
-    try:
+
+def _scan(months, *, pending):
+    result = {"checked": 0, "matched": 0, "unknown_company": 0, "ambiguous_company": 0, "changed": 0}
+    with get_conn() as conn:
         cur = conn.cursor()
+        # Header synchronizations can commit out of ID order, so an individual
+        # message is acknowledged in the same transaction as its status.
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':saldeo-results', 0))")
+        legacy_id = 0
+        if pending:
+            cur.execute("SELECT wartosc FROM app_settings WHERE klucz = %s", (LAST_ID_KEY,))
+            legacy = cur.fetchone()
+            if legacy and (legacy[0] or "").isdigit():
+                legacy_id = int(legacy[0])
         cur.execute(
             "SELECT id, nazwa_saldeo_firmy AS nazwa FROM firmy "
             "WHERE COALESCE(TRIM(nazwa_saldeo_firmy), '') <> ''"
         )
-        companies = {_fold(r["nazwa"]): r["id"] for r in cur.fetchall()}
+        companies = defaultdict(list)
+        for row in cur.fetchall():
+            companies[_fold(row["nazwa"])].append(row["id"])
+        pending_filter = "AND saldeo_przetworzona = 0" if pending else ""
         cur.execute(
-            "SELECT temat FROM wiadomosci_email WHERE COALESCE(usunieta, 0) = 0 AND temat ILIKE %s ORDER BY id",
-            ("%Rozliczenie%",),
+            f"SELECT id, temat FROM wiadomosci_email WHERE {ACTIVE_MAIL} "
+            f"AND {SALDEO_SUBJECT} {pending_filter} ORDER BY id",
         )
+        handled = []
         for row in cur.fetchall():
             parsed = parse_subject(row["temat"] or "")
-            if not parsed or parsed[1] not in months:
+            if not parsed:
+                if pending:
+                    handled.append(row["id"])
+                continue
+            month = parsed[1]
+            if month not in months and (not pending or row["id"] <= legacy_id):
+                if pending:
+                    handled.append(row["id"])
                 continue
             result["checked"] += 1
-            firma_id = companies.get(_fold(parsed[0]))
-            if not firma_id:
+            matches = companies.get(_fold(parsed[0]), ())
+            if not matches:
                 result["unknown_company"] += 1
                 continue
+            if len(matches) > 1:
+                result["ambiguous_company"] += 1
+                continue
+            firma_id = matches[0]
             result["matched"] += 1
             for column in parsed[2].split(","):
                 cur.execute(
@@ -108,80 +127,27 @@ def rescan_saldeo_emails(months: Optional[set] = None) -> Dict[str, int]:
                     DO UPDATE SET {column} = excluded.{column}
                     WHERE statusy_miesieczne.{column} IS DISTINCT FROM excluded.{column}
                     """,
-                    (firma_id, parsed[1], ETAP),
+                    (firma_id, month, ETAP),
                 )
                 result["changed"] += cur.rowcount or 0
-            _mark_complete(cur, firma_id, parsed[1])
-        conn.commit()
-    finally:
-        conn.close()
+            _mark_complete(cur, firma_id, month)
+            handled.append(row["id"])
+        if handled:
+            cur.execute("UPDATE wiadomosci_email SET saldeo_przetworzona = 1 "
+                        "WHERE id = ANY(%s) AND saldeo_przetworzona = 0", (handled,))
     return result
 
 
-_startup_rescan_done = False
-
-
-def rescan_on_startup() -> Optional[Dict[str, int]]:
-    """Raz na uruchomienie programu uzupełnia statusy z maili o rozliczeniach."""
-    global _startup_rescan_done
-    if _startup_rescan_done:
-        return None
-    _startup_rescan_done = True
-    return rescan_saldeo_emails()
+@office_endpoint('app.utils.saldeo_status.rescan_saldeo_emails')
+def rescan_saldeo_emails(months: Optional[set] = None) -> Dict[str, int]:
+    """Ponownie sprawdza maile dla wskazanych okresów lub dwóch ostatnich miesięcy."""
+    return _scan(_recent_months() if months is None else months, pending=False)
 
 
 @office_endpoint('app.utils.saldeo_status.apply_saldeo_emails')
 def apply_saldeo_emails() -> int:
     """Przetwarza nowe maile z Saldeo; zwraca liczbę zmienionych statusów."""
-    try:
-        last_id = int(get_setting(LAST_ID_KEY) or 0)
-    except ValueError:
-        last_id = 0
-
-    conn = get_conn()
-    changed = 0
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT id, nazwa_saldeo_firmy AS nazwa_saldeo, id AS firma_id FROM firmy "
-            "WHERE COALESCE(TRIM(nazwa_saldeo_firmy), '') <> ''"
-        )
-        companies: Dict[str, int] = {_fold(r["nazwa_saldeo"]): r["firma_id"] for r in cur.fetchall()}
-
-        cur.execute(
-            "SELECT id, temat FROM wiadomosci_email "
-            "WHERE id > %s AND COALESCE(usunieta, 0) = 0 AND temat ILIKE %s ORDER BY id",
-            (last_id, "%Rozliczenie%"),
-        )
-        rows = cur.fetchall()
-        max_id = last_id
-        for row in rows:
-            max_id = max(max_id, row["id"])
-            parsed = parse_subject(row["temat"] or "")
-            if not parsed:
-                continue
-            firma_id = companies.get(_fold(parsed[0]))
-            if not firma_id:
-                continue
-            for column in parsed[2].split(","):
-                cur.execute(
-                    f"""
-                    INSERT INTO statusy_miesieczne (firma_id, miesiac, {column})
-                    VALUES (%s, %s, %s)
-                    ON CONFLICT (firma_id, miesiac)
-                    DO UPDATE SET {column} = excluded.{column}
-                    WHERE statusy_miesieczne.{column} IS DISTINCT FROM excluded.{column}
-                    """,
-                    (firma_id, parsed[1], ETAP),
-                )
-                changed += cur.rowcount or 0
-            _mark_complete(cur, firma_id, parsed[1])
-        conn.commit()
-    finally:
-        conn.close()
-
-    if max_id > last_id:
-        set_setting(LAST_ID_KEY, str(max_id))
+    changed = _scan(_recent_months(), pending=True)["changed"]
     if changed:
         logger.info("Saldeo: ustawiono etap '%s' dla %s wpisów", ETAP, changed)
     return changed

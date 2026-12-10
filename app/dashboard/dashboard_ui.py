@@ -24,14 +24,15 @@ BACKUP_MAIL_INTERVAL_MS = 15 * 60_000
 class BackupMailWorker(QThread):
     """Pobiera log kopii z maila poza wątkiem interfejsu."""
 
-    done = pyqtSignal()
+    done = pyqtSignal(dict)
 
     def run(self):
         try:
-            refresh_backup_log_from_mail()
+            result = refresh_backup_log_from_mail()
         except Exception:
-            logger.warning("Zignorowany błąd", exc_info=True)
-        self.done.emit()
+            logger.warning("Nie udało się odczytać logu kopii z poczty.", exc_info=True)
+            result = {"ok": False, "komunikat": "Nie udało się odczytać logu kopii z poczty."}
+        self.done.emit(result)
 
 CARDS = (
     ("firmy_aktywne", "Aktywne firmy"),
@@ -61,6 +62,7 @@ class DashboardPage(QWidget):
         self.cards: dict[str, QLabel] = {}
         self._refresh_jobs = TaskRunner(self)
         self._backup_reads = TaskRunner(self)
+        self._backup_mail_notice = ""
 
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
@@ -164,8 +166,9 @@ class DashboardPage(QWidget):
         self._backup_worker.done.connect(self._backup_mail_done)
         self._backup_worker.start()
 
-    def _backup_mail_done(self):
+    def _backup_mail_done(self, result):
         self.backup_refresh_btn.setEnabled(True)
+        self._backup_mail_notice = "" if result.get("ok") else result.get("komunikat", "")
         self._refresh_backup()
 
     def _refresh_backup(self):
@@ -180,7 +183,7 @@ class DashboardPage(QWidget):
 
     def _render_backup(self,status):
         colors = {"ok": "#1e8449", "nieaktualna": "#c0392b", "blad": "#c0392b"}
-        self.backup_label.setText(status["komunikat"])
+        self.backup_label.setText("\n".join(filter(None, (status["komunikat"], self._backup_mail_notice))))
         self.backup_label.setStyleSheet(f"font-weight: bold; color: {colors.get(status['stan'], '#7f8c8d')};")
         entries = []
         for db in status["bazy"]:

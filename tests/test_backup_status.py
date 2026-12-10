@@ -62,6 +62,14 @@ class ParseTests(unittest.TestCase):
     def test_empty_log(self):
         self.assertIsNone(parse_backup_log("")["last_success"])
 
+    def test_new_failed_attempt_keeps_the_date_of_the_last_successful_copy(self):
+        text = ('2026-10-14 08:00 The file "C:\\b\\Alfa_20261013.BAK" has been compressed\n'
+                '2026-10-15 08:00 Compressing the file "C:\\b\\Alfa_20261014.BAK"\n'
+                '2026-10-15 08:01 Could not connect to Alfa\n')
+        result = parse_backup_log(text)["databases"]["Alfa"]
+        self.assertEqual(str(result["file_date"]), "2026-10-13")
+        self.assertTrue(result["error"])
+
 
 class StatusTests(DbTestCase):
     def setUp(self):
@@ -92,6 +100,12 @@ class StatusTests(DbTestCase):
     def test_missing_path(self):
         set_setting("backup_log_path", str(Path(self.dir.name) / "nie_ma.log"))
         self.assertEqual(get_backup_status()["stan"], "brak_logu")
+
+    def test_newer_email_log_takes_precedence_over_the_available_file(self):
+        set_setting("backup_log_path", str(self.log))
+        set_setting("backup_mail_log_text", SAMPLE.replace("2026-10-15 01:", "2026-10-16 01:"))
+        status = get_backup_status(datetime(2026, 10, 16, 10, 0))
+        self.assertEqual(status["ostatnia_kopia"].day, 16)
 
 
 if __name__ == "__main__":

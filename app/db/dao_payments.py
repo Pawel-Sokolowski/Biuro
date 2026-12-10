@@ -1156,14 +1156,15 @@ def list_company_choices(actor_id: int) -> list[dict[str, Any]]:
 @office_endpoint('app.db.dao_payments.payments_for_invoices')
 def payments_for_invoices(invoice_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
     """Wpłaty przypisane do podanych faktur (do kolumny i podpowiedzi na liście faktur)."""
-    ids = [int(i) for i in invoice_ids]
+    ids = {int(i) for i in invoice_ids}
     if not ids:
         return {}
     conn = get_conn()
     try:
+        invoice_ids = sorted(ids)
         rows = conn.execute(
             "SELECT id, faktura_id, source_correction_id, data_zaplaty, kwota, sposob FROM faktury_platnosci "
-            "WHERE faktura_id = ANY(%s) OR source_correction_id = ANY(%s) ORDER BY data_zaplaty, id", (ids, ids),
+            "WHERE faktura_id = ANY(%s) OR source_correction_id = ANY(%s) ORDER BY data_zaplaty, id", (invoice_ids, invoice_ids),
         ).fetchall()
         result: dict[int, list[dict[str, Any]]] = {}
         for row in rows:

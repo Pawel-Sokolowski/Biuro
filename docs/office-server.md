@@ -33,6 +33,12 @@ Opcjonalnie samą usługę uruchamia `Biuro.exe --api-server` lub
 `BIO_API_ENABLED=1` włącza usługę wewnątrz workera; samodzielne `--api-server`
 uruchamia ją bez zadań importu.
 
+Dane CEIDG i GUS pobiera usługa na serwerze. W `%LOCALAPPDATA%\Biuro\worker.env`
+konta Windows uruchamiającego usługę ustaw `CEIDG_API_KEY` i `GUS_API_KEY`.
+Opcjonalne `CEIDG_BASE_URL` i `GUS_API_URL` pozwalają wskazać inny adres rejestru.
+Brakujące ustawienia rejestrów usługa może odczytać z własnego pliku `.env`.
+Po zmianie konfiguracji uruchom usługę ponownie i sprawdź **Pobierz dane** w kartotece firmy.
+
 ### Połączenie HTTP bez certyfikatu (wyłącznie w zaufanej sieci lokalnej)
 
 Jeśli tymczasowo nie chcesz wdrażać certyfikatu na stanowiskach, możesz użyć

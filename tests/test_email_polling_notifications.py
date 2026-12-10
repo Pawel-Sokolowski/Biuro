@@ -29,6 +29,8 @@ class AutomaticSyncTests(unittest.TestCase):
         patcher.start();self.addCleanup(patcher.stop)
         patcher=patch.object(email_sync,'get_setting',return_value=None)
         patcher.start();self.addCleanup(patcher.stop)
+        patcher=patch('app.utils.saldeo_status.apply_saldeo_emails',return_value=0)
+        patcher.start();self.addCleanup(patcher.stop)
 
     def test_every_selectable_folder_and_account_is_checked_before_body_prefetch(self):
         events=[]

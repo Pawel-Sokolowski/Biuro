@@ -158,7 +158,7 @@ def get_gus_firma_by_nip(nip: str) -> Dict[str, Any]:
     """Zwraca dane firmy z GUS albo {"error": True, "message": ...}."""
     key, url = _config()
     if not key:
-        return {"error": True, "message": "Brak klucza GUS_API_KEY w pliku .env."}
+        return {"error": True, "message": "Brak GUS_API_KEY w konfiguracji procesu, który obsługuje zapytanie."}
 
     nip = "".join(ch for ch in (nip or "") if ch.isdigit())
     if len(nip) != 10:
@@ -168,7 +168,7 @@ def get_gus_firma_by_nip(nip: str) -> Dict[str, Any]:
         login = _call(url, "Zaloguj", f"<ns:Zaloguj><ns:pKluczUzytkownika>{html.escape(key)}</ns:pKluczUzytkownika></ns:Zaloguj>")
         sid = _result(login, "ZalogujResult")
         if not sid:
-            return {"error": True, "message": "Nie udało się odczytać identyfikatora sesji SID z odpowiedzi logowania GUS. Sprawdź połączenie i format odpowiedzi SOAP."}
+            return {"error": True, "message": "GUS nie zwrócił identyfikatora sesji po logowaniu. Sprawdź klucz GUS_API_KEY i odpowiadający mu adres GUS_API_URL."}
 
         search = _call(
             url,

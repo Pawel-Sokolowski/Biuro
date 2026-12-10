@@ -516,6 +516,7 @@ class CompaniesSettings(QWidget):
             f"Sprawdzone maile z rozliczeniami: {result['checked']}\n"
             f"Dopasowane do firm: {result['matched']}\n"
             f"Nieznana nazwa firmy w Saldeo: {result['unknown_company']}\n"
+            f"Nazwa Saldeo przypisana do kilku firm: {result.get('ambiguous_company', 0)}\n"
             f"Uzupełnione statusy: {result['changed']}")
 
     def _import_role_assignments(self):
@@ -576,6 +577,7 @@ class CompaniesSettings(QWidget):
             layout = QVBoxLayoutDialog(dialog)
             summary = QLabel(
                 f"Dopasowane firmy: {report['companies']} · Do uzupełnienia: {report['updated']} "
+                f"· Pełnomocnictwa PEL/UPL: {report.get('authorizations', 0)} "
                 f"· Nowe notatki: {report['notes']} · Pominięte wiersze: {report['skipped']}"
             )
             layout.addWidget(summary)
@@ -584,7 +586,7 @@ class CompaniesSettings(QWidget):
             table = QTableView()
             model = ItemTableModel(table, display_tooltips=True)
             model.headers = ['Arkusz i wiersz', 'Nazwa z Excela', 'Firma w Biuro', 'Status',
-                             'Dopasowanie', 'Do zapisania']
+                             'Dopasowanie', 'Zmiany i uwagi do importu']
             model.reset_records(TableRecord(index, tuple(row.get(key) or '' for key in columns))
                                 for index, row in enumerate(entries))
             table.setModel(model)
@@ -612,7 +614,7 @@ class CompaniesSettings(QWidget):
         self._refresh()
         QMessageBox.information(
             self, title, f"Uzupełniono firm: {result['updated']}. Dodano notatek: {result['notes']}. "
-            f"Pominięto wierszy: {result['skipped']}.",
+            f"Dodano pełnomocnictw PEL/UPL: {result.get('authorizations', 0)}. Pominięto wierszy: {result['skipped']}.",
         )
 
     def _import_without_verification(self):

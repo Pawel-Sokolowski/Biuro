@@ -27,7 +27,7 @@ from app.email.email_storage import (
     mark_deleted,
     update_message_read_flag,
 )
-from app.email.email_connection import describe_error, open_smtp
+from app.email.email_connection import DEFAULT_PORTS, describe_error, normalize_security, open_smtp
 from app.email.email_sync import fetch_message_from_imap
 from app.utils.crypto import decrypt_password
 
@@ -38,13 +38,12 @@ def get_smtp_config_for_account(
     data = get_account_info(konto_id)
 
     if not data:
-        raise ValueError(f"konto {konto_id} nie znalezione")
+        raise ValueError(f"Nie znaleziono konta nadawczego {konto_id}.")
 
+    security = normalize_security(data.get("ssl_smtp"))
     return {
         "host": data.get("serwer_smtp"),
-        "port": int(
-            data.get("port_smtp") or 587
-        ),
+        "port": int(data.get("port_smtp") or DEFAULT_PORTS["smtp"][security]),
         "user": data.get("email"),
         "password": decrypt_password(
             data.get("haslo_enc")
@@ -55,7 +54,7 @@ def get_smtp_config_for_account(
             data.get("display_name")
             or data.get("email")
         ),
-        "ssl": data.get("ssl_smtp"),
+        "ssl": security,
     }
 
 

@@ -103,13 +103,49 @@ class SaldeoCompanyNamesTests(DbTestCase):
             conn.close()
         self.assertEqual((row["etap"], row["etap_kadry"]), ("Wysłane wyniki", "Wysłane wyniki"))
 
-    def test_startup_rescan_runs_only_once_per_launch(self):
+    def test_poll_applies_cached_saldeo_mail_without_imap_changes_and_retries_missing_mapping(self):
+        from contextlib import nullcontext
         from unittest.mock import patch
-        saldeo_status._startup_rescan_done = False
-        with patch.object(saldeo_status, "rescan_saldeo_emails", return_value={"changed": 0}) as scan:
-            saldeo_status.rescan_on_startup()
-            saldeo_status.rescan_on_startup()
-        self.assertEqual(scan.call_count, 1)
+        from app.db.dao_app_settings import set_setting
+        from app.email import email_sync
+
+        with get_conn() as conn:
+            account = conn.execute("INSERT INTO konta_email (email) VALUES ('mail@example.test') RETURNING id").fetchone()[0]
+            folder = conn.execute("INSERT INTO foldery_email (konto_id, server_name) VALUES (%s, 'Saldeo') RETURNING id",
+                                  (account,)).fetchone()[0]
+            conn.execute("INSERT INTO wiadomosci_email(konto_id, folder_id, uid, temat) VALUES (%s, %s, '1', %s)",
+                         (account, folder, "DEMOCO — Rozliczenie wyników firmy, podatków i ZUS za miesiąc grudzień 2026 r."))
+        set_setting(saldeo_status.LAST_ID_KEY, "500")
+        with (patch.object(email_sync, "account_sync_lock", side_effect=lambda *a, **k: nullcontext(True)),
+              patch.object(email_sync, "_changed_folders", return_value=([], {})),
+              patch.object(email_sync, "sync_folder_flags", return_value=0),
+              patch.object(email_sync, "sync_and_prefetch") as download,
+              patch.object(saldeo_status, "_recent_months", return_value={"2026-12", "2026-11"})):
+            self.assertEqual(email_sync.sync_automatic_accounts([{"id": account}]), [])
+            with get_conn() as conn:
+                self.assertEqual(conn.execute("SELECT saldeo_przetworzona FROM wiadomosci_email").fetchone()[0], 0)
+            import_saldeo_company_names(self._xlsx([["x", "DEMOCO", "demo-" + NIP]]), 1)
+            self.assertEqual(email_sync.sync_automatic_accounts([{"id": account}]), [])
+            download.assert_not_called()
+        with get_conn() as conn:
+            stage = conn.execute("SELECT etap, etap_kadry FROM statusy_miesieczne WHERE firma_id=%s AND miesiac='2026-12'",
+                                 (self.firma,)).fetchone()
+            self.assertEqual(tuple(stage), ("Wysłane wyniki", "Wysłane wyniki"))
+            self.assertEqual(conn.execute("SELECT saldeo_przetworzona FROM wiadomosci_email").fetchone()[0], 1)
+            conn.execute("UPDATE statusy_miesieczne SET etap='Zaksięgowane' WHERE firma_id=%s", (self.firma,))
+        self.assertEqual(saldeo_status.apply_saldeo_emails(), 0)
+
+    def test_duplicate_saldeo_mapping_does_not_update_an_arbitrary_company(self):
+        self.make_company("Drugi klient", nazwa_saldeo_firmy="DEMOCO")
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET nazwa_saldeo_firmy='democo' WHERE id=%s", (self.firma,))
+            account = conn.execute("INSERT INTO konta_email (email) VALUES ('mail@example.test') RETURNING id").fetchone()[0]
+            folder = conn.execute("INSERT INTO foldery_email(konto_id, server_name) VALUES (%s, 'INBOX') RETURNING id",
+                                  (account,)).fetchone()[0]
+            conn.execute("INSERT INTO wiadomosci_email(konto_id, folder_id, uid, temat) VALUES (%s, %s, '1', %s)",
+                         (account, folder, "DEMOCO Rozliczenie ZUS za miesiąc grudzień 2026"))
+        result = saldeo_status.rescan_saldeo_emails({"2026-12"})
+        self.assertEqual((result["ambiguous_company"], result["changed"]), (1, 0))
 
     def test_sent_results_automatically_tick_complete_documents(self):
         from app.db.dao_monthly import get_month_status, save_month_status

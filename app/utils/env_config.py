@@ -38,6 +38,7 @@ def env_search_paths() -> List[Path]:
 
 
 DEV_ENV_NAME = 'worker.env.dev'
+REGISTRY_SETTINGS = ('CEIDG_API_KEY', 'CEIDG_BASE_URL', 'GUS_API_KEY', 'GUS_API_URL')
 
 
 def dev_env_path() -> Path:
@@ -76,7 +77,15 @@ def load_environment() -> List[Path]:
         if path.is_file():
             # Dedicated worker configuration must also win over inherited desktop DB_URL.
             load_dotenv(dotenv_path=path, override=True, interpolate=False)
-            return [path]
+            loaded.append(path)
+            for fallback in env_search_paths():
+                if fallback.is_file():
+                    values = dotenv_values(fallback, interpolate=False)
+                    for name in REGISTRY_SETTINGS:
+                        if name not in os.environ and values.get(name):
+                            os.environ[name] = values[name]
+                    loaded.append(fallback)
+            return loaded
     for path in env_search_paths():
         if path.is_file():
             load_dotenv(dotenv_path=path, override=False)

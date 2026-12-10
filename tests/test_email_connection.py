@@ -47,6 +47,20 @@ class SecurityTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(msg)
 
+    def test_sending_and_testing_use_the_same_smtp_default_port(self):
+        from app.email import email_actions
+        for mode, port in (('SSL/TLS', 465), ('STARTTLS', 587), ('Brak', 25)):
+            with self.subTest(mode=mode), mock.patch.object(
+                email_actions, 'get_account_info', return_value={'ssl_smtp': mode}
+            ), mock.patch.object(email_actions, 'decrypt_password', return_value=''):
+                self.assertEqual(email_actions.get_smtp_config_for_account(1)['port'], port)
+
+    def test_smtp_login_failure_identifies_the_sending_account(self):
+        from smtplib import SMTPAuthenticationError
+        message = ec.describe_error(SMTPAuthenticationError(535, b'Incorrect authentication data'))
+        self.assertIn('535', message)
+        self.assertIn('konta nadawczego', message)
+
 
 class AccessTests(DbTestCase):
     def setUp(self):

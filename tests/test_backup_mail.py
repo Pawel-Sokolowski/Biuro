@@ -52,6 +52,12 @@ class MailBodyTests(unittest.TestCase):
         msg.add_attachment(LOG.encode("utf-8"), maintype="text", subtype="plain", filename="backup.log")
         self.assertIn("Alfa_S_C", backup_mail.message_log_text(msg))
 
+    def test_report_attachment_is_used_when_body_has_a_normal_message(self):
+        msg = plain_message("Raport został załączony do wiadomości.")
+        msg.add_attachment(b"Inne informacje", maintype="text", subtype="plain", filename="readme.txt")
+        msg.add_attachment(LOG.encode("utf-16"), maintype="text", subtype="plain", filename="backup.log")
+        self.assertIn("Alfa_S_C", backup_mail.message_log_text(msg))
+
     def test_user_sample_per_database(self):
         dbs = parse_backup_log(LOG)["databases"]
         self.assertEqual(str(dbs["Alfa_S_C"]["file_date"]), "2026-10-14")
@@ -105,12 +111,32 @@ class MailRefreshTests(DbTestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(fetch.call_count, 1)
         self.assertFalse(again["zmieniono"])
-        self.assertEqual(get_setting("backup_mail_ref"), "1:3")
+        self.assertEqual(get_setting("backup_mail_ref"), "1:mail:3")
         from datetime import datetime
         status = get_backup_status(datetime(2026, 10, 15, 9, 0))
         states = {b["nazwa"]: b["stan"] for b in status["bazy"]}
         self.assertEqual(states["Nowak_Anna"], "ok")
         self.assertEqual(states["Wisniewska_Ewa"], "blad")
+
+    def test_worker_saves_dates_from_valid_report_and_skips_newer_mail_without_log(self):
+        from app.utils.backup_status import stored_backup_dates
+        from app.worker import mail_job
+
+        company = self.make_company("ALFA S.C.")
+        with get_conn() as conn:
+            conn.execute("UPDATE konta_email SET serwer_imap='imap.example.test' WHERE id=1")
+            conn.execute("UPDATE wiadomosci_email SET temat='Backup 11 (ENOVA)' WHERE uid='3'")
+            conn.execute("INSERT INTO wiadomosci_email(konto_id, folder_id, uid, temat, data) "
+                         "VALUES (1, 1, '4', 'Backup 11 (ENOVA)', '2026-10-16 02:00')")
+        with (mock.patch("app.email.email_sync.sync_automatic_accounts", return_value=[]),
+              mock.patch("app.email.email_sync.fetch_message_from_imap",
+                         side_effect=[plain_message("Sprawdzam połączenie."), plain_message(LOG)]) as fetch):
+            self.assertEqual(mail_job()["accounts"], 1)
+        self.assertEqual([call.args[2] for call in fetch.call_args_list], ["4", "3"])
+        self.assertEqual(stored_backup_dates()[company], ("2026-10-14", "2026-10-15 01:15"))
+        self.assertEqual(get_setting("backup_mail_ref"), "1:mail:3")
+        set_setting("backup_log_path", "/missing/backup.log")
+        self.assertTrue(get_backup_status()["ostatnia_kopia"])
 
     def test_missing_account_reports_clearly(self):
         conn = get_conn()

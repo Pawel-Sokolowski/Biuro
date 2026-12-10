@@ -139,7 +139,7 @@ class AccountingDocumentReportsTests(DbTestCase):
         with get_conn() as conn:
             conn.execute("""
                 INSERT INTO dokumenty(firma_id, data_wyst)
-                SELECT %s, '2026-0' || m || '-10' FROM generate_series(1,4) m
+                SELECT %s, make_date(2026, m, 10) FROM generate_series(1,4) m
             """, (company,))
             conn.execute("""
                 INSERT INTO monthly_document_imports(firma_id, miesiac, source_name)

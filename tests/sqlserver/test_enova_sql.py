@@ -167,6 +167,8 @@ class ShippedEnovaSqlTests(unittest.TestCase):
         ''')
         counts, = self.monthly_documents('KH')
         self.assertEqual(json.loads(counts['rodzaje']), {'AMO': 1, 'SPR': 1, 'VAT': 1, 'CIT-8': 1})
+        self.assertEqual(json.loads(counts['rodzaje_rozliczeniowe']),
+                         {'AMO': 1, 'SPR': 1, 'VAT': 1, 'CIT-8': 1, 'OT': 1, 'LT': 1})
         self.assertEqual((counts['dokumenty'], counts['pozycje_bankowe'], counts['pozycje_kasowe']), (4, 2, 2))
         self.assertEqual(counts['pozycje_rkew'], 1)
         self.writer.execute('UPDATE dbo.DokEwidencja SET Dokument=999 WHERE ID=3')

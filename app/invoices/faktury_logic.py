@@ -57,7 +57,7 @@ class FakturyLogic:
         with get_conn() as conn:
             row = conn.execute(f"""
                 SELECT {effective_document_count_sql(raw_count)} AS documents
-                FROM (VALUES (%s::integer, %s::text, %s::text, %s::text)) scope(firma_id, miesiac, date_from, date_to)
+                FROM (VALUES (%s::integer, %s::text, %s::date, %s::date)) scope(firma_id, miesiac, date_from, date_to)
                 LEFT JOIN statusy_miesieczne sm ON sm.firma_id = scope.firma_id AND sm.miesiac = scope.miesiac
             """, (firma_id, document_month, start, end)).fetchone()
         return int(row['documents'] if row['documents'] is not None else fallback or 0)

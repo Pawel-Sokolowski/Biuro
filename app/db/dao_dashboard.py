@@ -24,7 +24,9 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
     day = today.isoformat()
     current_month = today.strftime("%Y-%m")
     # Biuro rozlicza miesiąc poprzedni, więc statystyki miesięczne dotyczą jego.
-    month = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    current_start = today.replace(day=1)
+    previous_start = (current_start - timedelta(days=1)).replace(day=1)
+    month = previous_start.strftime("%Y-%m")
     placeholders = ",".join("%s" for _ in OPEN_TASK_STATUSES)
     conn = get_conn()
     try:
@@ -51,10 +53,8 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
         )
         data["dokumenty_miesiac"] = _scalar(
             conn,
-            # The range uses the index. The prefix keeps the legacy TEXT-date semantics.
-            "SELECT COUNT(*) FROM dokumenty WHERE data_wyst >= %s AND data_wyst < %s "
-            "AND substr(data_wyst, 1, 7) = %s",
-            (month, current_month, month),
+            "SELECT COUNT(*) FROM dokumenty WHERE data_wyst >= %s AND data_wyst < %s",
+            (previous_start, current_start),
         )
         data["sekundy_miesiac"] = _scalar(
             conn,

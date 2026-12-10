@@ -185,10 +185,10 @@ class CompanyUI(QWidget):
         )
 
     @staticmethod
-    def _backup_by_company() -> Dict[str, Dict[str, Any]]:
+    def _backup_by_company() -> Dict[int | str, Dict[str, Any]]:
         try:
             from app.utils.backup_status import get_backup_status
-            return {b['firma']: b for b in get_backup_status()['bazy'] if b.get('firma')}
+            return {b.get('firma_id') or b['firma']: b for b in get_backup_status()['bazy'] if b.get('firma')}
         except Exception:
             logging.getLogger(__name__).exception("Nie udało się odczytać statusu backupu")
             return {}
@@ -202,7 +202,8 @@ class CompanyUI(QWidget):
         data = (rows, backups, stored)
         if self._last_table_data == data and self.table.rowCount() == len(rows):
             return
-        records = [self._company_record(row, backups.get(row.get("nazwa")), stored.get(row.get("id")))
+        records = [self._company_record(row, backups.get(row.get("id")) or backups.get(row.get("nazwa")),
+                                        stored.get(row.get("id")))
                    for row in rows]
         with preserve_table_view(self.table):
             self.table.set_records(records)
@@ -229,16 +230,20 @@ class CompanyUI(QWidget):
 
     @staticmethod
     def _backup_cell(info, stored):
-        if stored:
-            return stored[0], {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {stored[1] or '?'} (z ostatniego maila)"}
         if not info or not info.get('ostatnia_kopia'):
+            if stored:
+                return stored[0], {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {stored[1] or '?'} (z ostatniego maila)"}
             return '—', {}
-        saved = info['ostatnia_kopia'].strftime('%Y-%m-%d %H:%M')
+        saved = info['ostatnia_kopia']
         file_date = info.get('data_bazy')
-        roles = {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {saved}"}
+        day = (file_date or saved.date()).isoformat()
+        timestamp = saved.strftime('%Y-%m-%d %H:%M')
+        if stored and (stored[0], stored[1] or '') > (day, timestamp):
+            return stored[0], {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {stored[1] or '?'} (z ostatniego maila)"}
+        roles = {Qt.ItemDataRole.ToolTipRole: f"Kopia zapisana: {timestamp}"}
         if info.get('stan') != 'ok':
             roles[Qt.ItemDataRole.ForegroundRole] = QBrush(QColor('#c0392b'))
-        return file_date.strftime('%Y-%m-%d') if file_date else saved, roles
+        return day if file_date else timestamp, roles
 
     def _restore_company(self):
         row = self.table.currentRow()

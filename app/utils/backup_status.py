@@ -51,23 +51,32 @@ def _fold(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text.translate(table).lower()).strip()
 
 
-def match_company(name: str, companies: list) -> Optional[str]:
-    """Dopasowuje nazwę bazy do firmy, gdy wszystkie jej człony występują w nazwie firmy."""
-    tokens = _fold(name).split()
+def _matching_company(name, companies):
+    normalized = _fold(name)
+    tokens = set(normalized.split())
     if not tokens:
         return None
-    for company in companies:
-        for field in ("nazwa", "nazwa_skrocona", "nazwa_saldeo"):
-            haystack = _fold(company.get(field) or "")
-            if haystack and all(token in haystack.split() for token in tokens):
-                return company.get("nazwa") or company.get(field)
-    for company in companies:
-        for field in ("nazwa", "nazwa_skrocona", "nazwa_saldeo"):
-            words = _fold(company.get(field) or "").split()
-            if words and all(any(w.startswith(t) for w in words) for t in tokens if len(t) >= 3):
-                if any(len(t) >= 3 for t in tokens):
-                    return company.get("nazwa") or company.get(field)
+    for matches in (
+        lambda value: value == normalized,
+        lambda value: tokens <= set(value.split()),
+        lambda value: any(len(token) >= 3 for token in tokens)
+        and all(any(word.startswith(token) for word in value.split()) for token in tokens),
+    ):
+        candidates = [company for company in companies if any(matches(alias) for alias in company["backup_aliases"])]
+        if candidates:
+            return candidates[0] if len(candidates) == 1 else None
     return None
+
+
+def _aliases(company):
+    return tuple(filter(None, (_fold(company.get(field) or "")
+                              for field in ("nazwa", "nazwa_skrocona", "nazwa_saldeo", "nazwa_saldeo_firmy"))))
+
+
+def match_company(name: str, companies: list) -> Optional[str]:
+    """Zwróć nazwę firmy, do której jednoznacznie pasuje nazwa bazy."""
+    matched = _matching_company(name, [dict(company, backup_aliases=_aliases(company)) for company in companies])
+    return (matched.get("nazwa") or matched.get("nazwa_skrocona") or matched.get("nazwa_saldeo")) if matched else None
 
 
 def _parse_time(text: str) -> datetime:
@@ -107,20 +116,23 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
             continue
         match = LINE_RE.match(line)
         message = match.group(2) if match else line
-        stamp = _parse_time(match.group(1)) if match else None
+        try:
+            stamp = _parse_time(match.group(1)) if match else None
+        except ValueError:
+            continue
         if stamp:
             last_seen = stamp
         start_match = START_RE.search(message)
         if start_match:
             name = backup_name(start_match.group(1))
             started[name] = stamp
-            file_dates[name] = backup_file_date(start_match.group(1)) or file_dates.get(name)
         done_match = DONE_RE.search(message)
         if done_match and stamp:
             name = backup_name(done_match.group(1))
-            done[name] = stamp
-            db_errors.pop(name, None)
-            file_dates[name] = backup_file_date(done_match.group(1)) or file_dates.get(name)
+            if stamp >= done.get(name, datetime.min):
+                done[name] = stamp
+                db_errors.pop(name, None)
+                file_dates[name] = backup_file_date(done_match.group(1))
         if match and SUCCESS_RE.search(message):
             if last_success is None or stamp.date() != last_success.date():
                 files = 0
@@ -160,7 +172,10 @@ def find_log_file(path: str) -> Optional[Path]:
 
 def _read_text(path: Path) -> str:
     raw = path.read_bytes()
-    for encoding in ("utf-8-sig", "utf-16", "cp1250"):
+    encodings = ("utf-16", "utf-8-sig", "cp1250") if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else (
+        "utf-8-sig", "cp1250",
+    )
+    for encoding in encodings:
         try:
             return raw.decode(encoding)
         except UnicodeError:
@@ -174,7 +189,8 @@ def _company_rows() -> list:
     conn = get_conn()
     try:
         return [dict(r) for r in conn.execute(
-            f"SELECT f.id,f.nazwa,f.nazwa_skrocona,f.nazwa_saldeo,{company_label_sql('f')} AS nazwa_wyswietlana FROM firmy f"
+            f"SELECT f.id,f.nazwa,f.nazwa_skrocona,f.nazwa_saldeo,f.nazwa_saldeo_firmy,"
+            f"{company_label_sql('f')} AS nazwa_wyswietlana FROM firmy f"
         )]
     finally:
         conn.close()
@@ -185,12 +201,22 @@ def save_backup_dates_to_companies(status: Dict[str, Any]) -> Dict[str, Any]:
     """Zapisuje w firmach datę ostatniej kopii (z nazwy pliku, a gdy jej brak - z logu)."""
     from app.db.dao_conn import get_conn
 
-    companies = _company_rows()
-    by_name = {c["nazwa"]: c["id"] for c in companies}
+    with get_conn() as conn:
+        return _write_backup_dates(conn, status)
+
+
+def _write_backup_dates(conn, status):
+    backups = status.get("bazy", [])
+    by_name = {}
+    if any("firma_id" not in db and db.get("firma") for db in backups):
+        labels = {}
+        for company in _company_rows():
+            labels.setdefault(company["nazwa"], []).append(company["id"])
+        by_name = {name: ids[0] for name, ids in labels.items() if len(ids) == 1}
     best: Dict[int, tuple] = {}
     unmatched = []
-    for db in status.get("bazy", []):
-        firma_id = by_name.get(db.get("firma"))
+    for db in backups:
+        firma_id = db.get("firma_id", by_name.get(db.get("firma")))
         saved = db.get("ostatnia_kopia")
         if firma_id is None:
             unmatched.append(db["nazwa"])
@@ -199,19 +225,19 @@ def save_backup_dates_to_companies(status: Dict[str, Any]) -> Dict[str, Any]:
             continue
         day = db.get("data_bazy") or saved.date()
         key = (day, saved)
-        if firma_id not in best or key > best[firma_id][0]:
-            best[firma_id] = (key, day, saved)
-    conn = get_conn()
-    try:
-        for firma_id, (_, day, saved) in best.items():
-            conn.execute(
-                "UPDATE firmy SET data_ostatniej_kopii = %s, zapis_ostatniej_kopii = %s WHERE id = %s",
-                (day.strftime("%Y-%m-%d"), saved.strftime("%Y-%m-%d %H:%M"), firma_id),
-            )
-        conn.commit()
-    finally:
-        conn.close()
-    return {"zapisano": len(best), "bez_firmy": unmatched}
+        if firma_id not in best or key > best[firma_id]:
+            best[firma_id] = key
+    written = 0
+    if best:
+        ids = sorted(best)
+        written = conn.execute("""
+            UPDATE firmy f
+            SET data_ostatniej_kopii = kopia.dzien, zapis_ostatniej_kopii = kopia.zapis
+            FROM unnest(%s::integer[], %s::text[], %s::text[]) AS kopia(id, dzien, zapis)
+            WHERE f.id = kopia.id AND (kopia.dzien, kopia.zapis) >
+                (COALESCE(f.data_ostatniej_kopii, ''), COALESCE(f.zapis_ostatniej_kopii, ''))
+        """, (ids, [best[i][0].isoformat() for i in ids], [best[i][1].strftime("%Y-%m-%d %H:%M") for i in ids])).rowcount
+    return {"zapisano": written, "bez_firmy": unmatched}
 
 
 @office_endpoint('app.utils.backup_status.stored_backup_dates')
@@ -255,36 +281,35 @@ def get_backup_status(now: Optional[datetime] = None, from_mail: bool = False) -
         "stan": "brak_konfiguracji", "ostatnia_kopia": None, "wiek_godzin": None,
         "pliki": 0, "bazy": [], "komunikat": "Brak danych o kopii zapasowej.",
     }
-    log_text = None
+    mail_log = get_setting("backup_mail_log_text") or ""
+    parsed = parse_backup_log(mail_log) if mail_log else None
     if path:
-        log_file = find_log_file(path)
-        if log_file is None:
-            result.update(stan="brak_logu", komunikat=f"Nie znaleziono logu kopii: {path}")
-            return result
         try:
-            log_text = _read_text(log_file)
+            log_file = find_log_file(path)
+            if log_file is None:
+                raise FileNotFoundError(f"Nie znaleziono logu kopii: {path}")
+            file_log = parse_backup_log(_read_text(log_file))
         except OSError as exc:
-            result.update(stan="brak_logu", komunikat=f"Nie można odczytać logu: {exc}")
-            return result
-    else:
-        log_text = get_setting("backup_mail_log_text") or ""
-        if not log_text:
-            result.update(
-                komunikat="Brak logu kopii — skonfiguruj konto systemowe "
-                          "lub kliknij „Odśwież kopie z maila”.")
-            return result
-    parsed = parse_backup_log(log_text)
+            if parsed is None:
+                result.update(stan="brak_logu", komunikat=str(exc))
+                return result
+        else:
+            if parsed is None or (file_log["last_seen"] or datetime.min) >= (parsed["last_seen"] or datetime.min):
+                parsed = file_log
+    if parsed is not None:
+        return _status_from_log(parsed, now)
+    result.update(komunikat="Brak logu kopii. Skonfiguruj konto systemowe lub kliknij „Odśwież kopie z maila”.")
+    return result
+
+
+def _status_from_log(parsed, now):
     last = parsed["last_success"]
-    if last is None:
-        result.update(stan="brak_kopii", komunikat="W logu nie znaleziono udanej kopii.")
-        return result
     try:
         max_age = float(get_setting(MAX_AGE_KEY) or DEFAULT_MAX_AGE_HOURS)
     except ValueError:
         max_age = DEFAULT_MAX_AGE_HOURS
-    age = _age_hours(last, now)
-    companies = _company_rows()
-    labels = {company["nazwa"]: company["nazwa_wyswietlana"] for company in companies}
+    age = _age_hours(last, now) if last else None
+    companies = [dict(company, backup_aliases=_aliases(company)) for company in _company_rows()]
     bazy = []
     for name, info in parsed["databases"].items():
         when = info["last_success"]
@@ -295,13 +320,17 @@ def get_backup_status(now: Optional[datetime] = None, from_mail: bool = False) -
             state = "nieaktualna"
         else:
             state = "ok"
-        company_name = match_company(name, companies)
+        company = _matching_company(name, companies) or {}
         bazy.append({
-            "nazwa": name, "firma": company_name, "firma_wyswietlana": labels.get(company_name),
+            "nazwa": name, "firma_id": company.get("id"), "firma": company.get("nazwa"),
+            "firma_wyswietlana": company.get("nazwa_wyswietlana"),
             "ostatnia_kopia": when, "wiek_godzin": db_age, "stan": state,
             "data_bazy": info.get("file_date"),
         })
-    result.update(ostatnia_kopia=last, wiek_godzin=age, pliki=parsed["files"], bazy=bazy)
+    result = dict(ostatnia_kopia=last, wiek_godzin=age, pliki=parsed["files"], bazy=bazy)
+    if last is None:
+        result.update(stan="brak_kopii", komunikat="W logu nie znaleziono udanej kopii.")
+        return result
     stamp = last.strftime("%Y-%m-%d %H:%M")
     if parsed["error"]:
         result.update(stan="blad", komunikat=f"Ostatnia kopia: {stamp}. Po niej błąd: {parsed['error']}")

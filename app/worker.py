@@ -72,11 +72,17 @@ def mail_job(stop=None):
     from app.utils.system_mailbox import get_system_account
     accounts = [account for account in get_all_email_accounts() if account.get('aktywne')]
     system = get_system_account()
-    if system and system.get('aktywne') and system.get('serwer_imap'):
+    system_inbox_enabled = bool(system and system.get('aktywne') and system.get('serwer_imap'))
+    if system_inbox_enabled:
         accounts.append(system)
     errors = sync_automatic_accounts(accounts, cancel_event=stop)
+    if system_inbox_enabled and (stop is None or not stop.is_set()):
+        from app.utils.backup_mail import refresh_backup_log_from_mail
+        backup = refresh_backup_log_from_mail(sync_headers=False)
+        if not backup["ok"]:
+            logger.warning("Odczyt logu kopii: %s", backup["komunikat"])
     if errors:
-        raise RuntimeError(f'Nie zsynchronizowano {len(errors)} kont/folderów. Sprawdź połączenia poczty i wspólny klucz.')
+        raise RuntimeError(f'Błędy przetwarzania poczty ({len(errors)}). Sprawdź połączenia, wspólny klucz i logi Saldeo.')
     return {'accounts': len(accounts)}
 
 

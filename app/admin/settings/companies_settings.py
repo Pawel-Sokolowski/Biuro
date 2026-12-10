@@ -516,6 +516,7 @@ class CompaniesSettings(QWidget):
             f"Sprawdzone maile z rozliczeniami: {result['checked']}\n"
             f"Dopasowane do firm: {result['matched']}\n"
             f"Nieznana nazwa firmy w Saldeo: {result['unknown_company']}\n"
+            f"Nazwa Saldeo przypisana do kilku firm: {result.get('ambiguous_company', 0)}\n"
             f"Uzupełnione statusy: {result['changed']}")
 
     def _import_role_assignments(self):

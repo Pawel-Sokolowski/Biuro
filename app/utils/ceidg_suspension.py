@@ -123,12 +123,11 @@ def check_company_ceidg(firma_id: int, fetch: Optional[Callable[[str], dict]] = 
     """Ręczne sprawdzenie jednej firmy. Zwraca {"state": "zawieszona"|"aktywna"|None,
     "change": "suspended"|"resumed"|None, "error": komunikat|None}."""
     if fetch is None:
-        import os
         from app.utils.env_config import load_environment
-        from app.companies.ceidg_api import get_ceidg_firma_by_nip as fetch
+        from app.companies.ceidg_api import ceidg_settings, get_ceidg_firma_by_nip as fetch
         load_environment()
-        if not (os.getenv("CEIDG_API_KEY") and os.getenv("CEIDG_BASE_URL")):
-            return {"state": None, "change": None, "error": "Brak konfiguracji CEIDG (CEIDG_API_KEY / CEIDG_BASE_URL)."}
+        if not ceidg_settings()[0]:
+            return {"state": None, "change": None, "error": "Brak CEIDG_API_KEY w konfiguracji procesu."}
     firm = next((f for f in _candidates() if f["id"] == firma_id), None)
     if not firm:
         return {"state": None, "change": None, "error": "Firma jest archiwalna albo nie ma NIP-u."}
@@ -159,10 +158,10 @@ def run_if_due(fetch: Optional[Callable[[str], dict]] = None) -> Optional[List[i
         if not is_check_due():
             return None
         if fetch is None:
-            import os
             from app.utils.env_config import load_environment
+            from app.companies.ceidg_api import ceidg_settings
             load_environment()
-            if not (os.getenv("CEIDG_API_KEY") and os.getenv("CEIDG_BASE_URL")):
+            if not ceidg_settings()[0]:
                 return None
         marked = check_suspensions(fetch)
         set_setting(LAST_RUN_KEY, date.today().isoformat())

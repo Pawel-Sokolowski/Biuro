@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
     QCheckBox, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView,
     QScrollArea, QMessageBox, QGridLayout, QSizePolicy, QGroupBox
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import QCompleter
 
 from app.db.dao_companies import (
@@ -247,6 +247,8 @@ class CompanyForm(QDialog):
             self.inputs["nazwa_saldeo_firmy"] = nazwa_saldeo_firmy
 
         numer_umowy = QLineEdit()
+        start_of_service = QLineEdit()
+        start_of_service.setPlaceholderText("RRRR-MM-DD")
 
         nip_box = QHBoxLayout()
         nip = QLineEdit()
@@ -259,8 +261,8 @@ class CompanyForm(QDialog):
         regon = QLineEdit()
 
         add_row(
-            ["Numer umowy:", "NIP:", "REGON:"],
-            [numer_umowy, nip_box, regon]
+            ["Numer umowy:", "Początek obsługi:", "NIP:", "REGON:"],
+            [numer_umowy, start_of_service, nip_box, regon]
         )
 
         krs = QLineEdit()
@@ -306,6 +308,7 @@ class CompanyForm(QDialog):
             'forma_opodatkowania': forma_opodatkowania.currentText(),
             'forma_dzialalnosci': forma_dzialalnosci.currentText(),
         }, defer_load=self._deferred_card)
+        forma_opodatkowania.currentTextChanged.connect(self.monthly_setup.set_accounting_form)
         monthly_box = QVBoxLayout(monthly_group)
         monthly_box.addWidget(self.monthly_setup)
 
@@ -420,6 +423,7 @@ class CompanyForm(QDialog):
             "nazwa_skrocona": nazwa_skrocona,
             "numer_klienta": numer_klienta,
             "numer_umowy": numer_umowy,
+            "data_rozpoczecia_obslugi": start_of_service,
             "nip": nip,
             "regon": regon,
             "krs": krs,
@@ -1254,6 +1258,11 @@ class CompanyForm(QDialog):
         return any(forma.startswith(f.lower()) for f in FORMY_OSOBY_FIZYCZNEJ)
 
     def _validate(self) -> Optional[str]:
+        contract_start = self.inputs["data_rozpoczecia_obslugi"]
+        if contract_start.isModified() and (value := contract_start.text().strip()):
+            parsed = QDate.fromString(value, "yyyy-MM-dd")
+            if not parsed.isValid():
+                return "Podaj początek obsługi w formacie RRRR-MM-DD."
         invoice_email = self.inputs["email_faktury"].text().strip()
         if invoice_email:
             from app.invoices.invoice_delivery import parse_recipients

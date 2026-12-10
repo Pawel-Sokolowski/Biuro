@@ -7,6 +7,55 @@ ERR = {"error": True, "message": "x"}
 
 
 class LookupTests(unittest.TestCase):
+    def test_api_process_uses_server_registry_keys_with_worker_configuration(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from app.utils.env_config import load_environment
+        from app.companies.ceidg_api import ceidg_settings
+
+        with TemporaryDirectory() as directory:
+            worker = Path(directory) / 'worker.env'
+            worker.write_text('DB_URL=worker-db\nGUS_API_KEY=worker-gus\n')
+            fallback = Path(directory) / '.env'
+            fallback.write_text('DB_URL=other-db\nGUS_API_KEY=other-gus\nCEIDG_API_KEY=office-ceidg\n')
+            with (patch.dict(os.environ, {'BIO_WORKER_MODE': '1'}, clear=True),
+                  patch('app.services.worker_setup.worker_env_path', return_value=worker),
+                  patch('app.utils.env_config.env_search_paths', return_value=[fallback])):
+                load_environment()
+                self.assertEqual(os.environ['DB_URL'], 'worker-db')
+                self.assertEqual(os.environ['GUS_API_KEY'], 'worker-gus')
+                self.assertEqual(ceidg_settings(), ('office-ceidg', 'https://dane.biznes.gov.pl/api/ceidg/v3'))
+            with (patch.dict(os.environ, {'BIO_CLIENT_MODE': '1'}, clear=True),
+                  patch('app.utils.env_config.env_search_paths', return_value=[fallback])):
+                self.assertEqual(load_environment(), [])
+                self.assertNotIn('CEIDG_API_KEY', os.environ)
+
+    def test_automatic_lookup_preserves_the_ceidg_error_with_partial_vat_data(self):
+        result = lookup_company_by_nip(
+            '1234563218',
+            wl=lambda _: {'status_vat': 'Czynny'},
+            gus=lambda _: {'error': True, 'message': 'Brak klucza GUS'},
+            ceidg=lambda _: {'error': True, 'message': 'Odrzucony klucz CEIDG'},
+        )
+        self.assertEqual(result['status_vat'], 'Czynny')
+        self.assertIn('Odrzucony klucz CEIDG', result['_registry_warning'])
+
+    def test_civil_partners_registry_failure_keeps_company_data_and_shows_error(self):
+        import os
+        from unittest.mock import patch
+        with (patch.dict(os.environ, {'CEIDG_API_KEY': 'Bearer test', 'CEIDG_BASE_URL': 'https://example.invalid'}),
+              patch('app.companies.ceidg_api.requests.get') as request):
+            request.return_value.status_code = 403
+            result = lookup_company_by_nip(
+                '1234563218', wl=lambda _: ERR, gus=lambda nip: {'nip': nip, 'nazwa': 'Test SC'},
+                forma_dzialalnosci='Spółka cywilna',
+            )
+        self.assertEqual(result['nazwa'], 'Test SC')
+        self.assertIn('HTTP 403', result['_registry_warning'])
+        self.assertEqual(request.call_args.kwargs['headers'], {'Authorization': 'Bearer test'})
+
     def test_parse_subject(self):
         data = parse_subject({
             "name": "DEMO", "nip": "9240000010", "statusVat": "Czynny", "regon": "123456785",

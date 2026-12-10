@@ -4,7 +4,7 @@ from pathlib import Path
 from openpyxl import Workbook
 
 from app.companies.contract_register_import import import_contract_register
-from app.db.dao_companies import get_company
+from app.db.dao_companies import get_company, get_pelnomocnictwa, update_pelnomocnictwa
 from app.db.dao_notes import get_notes_for_company
 from tests.base import DbTestCase
 
@@ -49,11 +49,37 @@ class ContractRegisterImportTests(DbTestCase):
         self.assertEqual(card['status'], 'Archiwalne')
         note, = get_notes_for_company(company)
         for text in ('30.11.2015', '4.04.2016', 'Księgowość — 2012: T', 'Skany dokumentów — T',
-                     'Wycofano pełnomocnictwa', 'Saldeo — T'):
+                     'Saldeo — T'):
             self.assertIn(text, note['tresc'])
+        self.assertNotIn('Wycofano pełnomocnictwa', note['tresc'])
         current = get_company(active)
         self.assertEqual((current['status'], current['numer_umowy']), ('Aktywne', 'OBECNA'))
         self.assertFalse(current['data_zakonczenia_obslugi'])
+        self.assertEqual(import_contract_register(path, 1)['updated'], 0)
+
+    def test_imports_unique_initials_and_renewal_without_reinstating_revoked_grants(self):
+        company = self.make_company('Klient Importowy', data_rozpoczecia_obslugi='2017-02-11')
+        attorney = self.make_employee('a@example.test', 'Alicja', 'Żak')
+        revoked = self.make_employee('b@example.test', 'Beata', 'Wiśnia')
+        existing = self.make_employee('c@example.test', 'Celina', 'Zając')
+        self.make_employee('d@example.test', 'Dorota', 'Figa')
+        self.make_employee('e@example.test', 'Daniel', 'Frączek')
+        update_pelnomocnictwa(company, [('PEL', existing, True)])
+        path = self.workbook([
+            [1, 'Klient Importowy', None, '64', 'T', '11.02.2017', None, date(2021, 3, 5), None,
+             None, None, None, 'aŻ. DF, ?', 'AŻ; BW', None, 'PEL-O BW'],
+        ])
+        plan = import_contract_register(path, 1)
+        self.assertEqual(plan['authorizations'], 2)
+        self.assertIn('UPL DF — niejednoznaczne inicjały', plan['rows'][0]['changes'])
+        self.assertIn('PEL BW — wygasło lub odwołane', plan['rows'][0]['changes'])
+        result = import_contract_register(path, 1, confirmation=plan['confirmation'])
+        self.assertEqual(result['authorizations'], 2)
+        self.assertEqual(get_company(company)['data_rozpoczecia_obslugi'], '2021-03-05')
+        grants = get_pelnomocnictwa(company)
+        self.assertCountEqual(grants['PEL'], [attorney, existing])
+        self.assertNotIn(revoked, grants['PEL'])
+        self.assertEqual(grants['UPL'], [attorney])
         self.assertEqual(import_contract_register(path, 1)['updated'], 0)
 
     def test_skips_ambiguous_and_missing_names(self):

@@ -2,9 +2,10 @@
 from datetime import date
 from PyQt6.QtCore import QDate
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QDateEdit, QComboBox, QCheckBox, QScrollArea
+from app.companies.cennik_keys import company_accounting_type
 from app.companies.checking_obligations import (MONTHLY_FORMS, VAT_PERIODS, default_forms, load,
                                                 profile, save)
-from app.integrations.enova.document_types import KNOWN_SYMBOLS, SYMBOL_LABELS, SYMBOL_MODE, legacy_group, selection
+from app.integrations.enova.document_types import DEFAULT_SYMBOLS, KNOWN_SYMBOLS, SYMBOL_LABELS, SYMBOL_MODE, legacy_group, selection
 
 
 class MonthlySetup(QWidget):
@@ -76,6 +77,10 @@ class MonthlySetup(QWidget):
     def period(self):
         return self.month.date().toString('yyyy-MM')
 
+    def set_accounting_form(self, form):
+        self.company['forma_opodatkowania'] = form
+        self.show_month()
+
     def show_month(self, *_):
         self.loading = True
         settings = {**self.saved, 'periods': {**self.saved.get('periods', {}), **self.edits}}
@@ -97,20 +102,33 @@ class MonthlySetup(QWidget):
             check.setChecked(cadence != 'none')
             if key in self.cadences:
                 self.cadences[key].setCurrentIndex(max(0, self.cadences[key].findData(cadence)))
-        self._add_type_options(settings)
         chosen, exact = selection(settings, self.period())
-        all_types = chosen is None
-        self.types_all.setChecked(all_types)
+        kind = company_accounting_type(self.company)
+        self.default_types = DEFAULT_SYMBOLS.get(kind)
+        self._add_type_options(settings, legacy_selection=chosen is not None and not exact)
+        using_default = chosen is None
+        ledger = {'KPIR': 'KPiR', 'KH': 'KH'}.get(kind)
+        self.types_all.setText(f'Domyślne rodzaje dla {ledger}' if ledger else 'Wszystkie rodzaje (domyślnie)')
+        self.types_all.setChecked(using_default)
         for key, check in self.type_checks.items():
-            check.setChecked(all_types or (key if exact else legacy_group(key)) in chosen)
-            check.setEnabled(not all_types)
+            check.setChecked((self.default_types is None or key in self.default_types) if using_default
+                             else (key if exact else legacy_group(key)) in chosen)
+            check.setEnabled(not using_default)
         self.loading = False
 
-    def _add_type_options(self, settings):
+    def _add_type_options(self, settings, *, legacy_selection):
         saved_codes = {code for entry in settings['periods'].values()
                        if entry.get('document_types_mode') == SYMBOL_MODE
                        for code in entry.get('document_types') or ()}
-        symbols = KNOWN_SYMBOLS | set(settings.get('_enova_symbols', ())) | saved_codes
+        if self.default_types is None or legacy_selection:
+            symbols = KNOWN_SYMBOLS | set(settings.get('_enova_symbols', ())) | saved_codes
+        else:
+            symbols = self.default_types | saved_codes
+        for key in self.type_checks.keys() - symbols:
+            check = self.type_checks.pop(key)
+            self.types_grid.removeWidget(check)
+            check.hide()
+            check.deleteLater()
         names = {**SYMBOL_LABELS, **{key: label for key, label in settings.get('_enova_symbol_names', {}).items() if label}}
         for index, key in enumerate(sorted(symbols)):
             check = self.type_checks.get(key)
@@ -124,11 +142,11 @@ class MonthlySetup(QWidget):
             self.types_grid.addWidget(check, index // 2, index % 2)
 
     def _types_all_changed(self, checked):
-        for check in self.type_checks.values():
+        for key, check in self.type_checks.items():
             check.setEnabled(not checked)
             if checked:
                 check.blockSignals(True)
-                check.setChecked(True)
+                check.setChecked(self.default_types is None or key in self.default_types)
                 check.blockSignals(False)
         self._type_changed()
 

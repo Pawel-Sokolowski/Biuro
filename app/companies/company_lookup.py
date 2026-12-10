@@ -90,15 +90,24 @@ def lookup_company_by_nip(
                 civil_partners = get_ceidg_civil_partners
             try:
                 registry["wspolnicy_ceidg"] = civil_partners(nip)
+            except ValueError as error:
+                registry["wspolnicy_ceidg"] = []
+                diagnostics.append("Wspólnicy z CEIDG: " + str(error))
             except Exception:
                 registry["wspolnicy_ceidg"] = []
+                diagnostics.append("Wspólnicy z CEIDG: nie udało się odczytać danych.")
     else:
         if kind == "auto" and (
             not _ok(gus_data) or str(gus_data.get("typ") or "").upper() == "F"
         ):
             # Brak wskazanej formy: preferuj CEIDG dla osoby fizycznej.
             person = ceidg(nip)
-            registry = person if _ok(person) and _matches_nip(person, nip) else gus_data
+            if _ok(person) and _matches_nip(person, nip):
+                registry = person
+                diagnostics.clear()
+            else:
+                registry = gus_data
+                diagnostics.append("CEIDG: " + str((person or {}).get("message") or "brak potwierdzonego wpisu"))
         else:
             registry = gus_data
             reg_krs = _digits(gus_data.get("krs")) if _ok(gus_data) else ""
@@ -141,4 +150,6 @@ def lookup_company_by_nip(
                                       "Nie udało się pobrać danych firmy z właściwego rejestru.")]
         result["_registry_warning"] = "\n".join(message)
         return result
+    if diagnostics:
+        return {"error": True, "message": "\n".join(diagnostics)}
     return registry or {"error": True, "message": "Nie znaleziono firmy w odpowiednim rejestrze."}

@@ -10,33 +10,20 @@ from app.db.dao_conn import get_conn
 def get_latest_notes_for_firms(firm_ids: List[int]) -> Dict[int, Dict[str, Any]]:
     if not firm_ids:
         return {}
-    conn = get_conn()
-    cur = conn.cursor()
-    placeholders = ",".join("%s" for _ in firm_ids)
-    cur.execute(
-        f"""
+    with get_conn() as conn:
+        rows = conn.execute("""
         SELECT cn.firma_id, cn.id AS note_id, cn.tresc, cn.autor_id, cn.data_utworzenia,
                p.imie || ' ' || p.nazwisko AS autor_nazwa
-        FROM company_notes cn
+        FROM unnest(%s::integer[]) AS selected(firma_id)
+        CROSS JOIN LATERAL (
+            SELECT id, firma_id, tresc, autor_id, data_utworzenia
+            FROM company_notes
+            WHERE firma_id = selected.firma_id
+            ORDER BY data_utworzenia DESC, id DESC
+            LIMIT 1
+        ) cn
         LEFT JOIN pracownicy p ON p.id = cn.autor_id
-        WHERE cn.firma_id IN ({placeholders})
-          AND NOT EXISTS (
-              SELECT 1
-              FROM company_notes cn2
-              WHERE cn2.firma_id = cn.firma_id
-                AND (
-                    cn2.data_utworzenia > cn.data_utworzenia
-                    OR (
-                        cn2.data_utworzenia = cn.data_utworzenia
-                        AND cn2.id > cn.id
-                    )
-                )
-          )
-    """,
-        tuple(firm_ids),
-    )
-    rows = cur.fetchall()
-    conn.close()
+        """, (list(dict.fromkeys(firm_ids)),)).fetchall()
     result = {}
     for r in rows:
         result[r["firma_id"]] = {

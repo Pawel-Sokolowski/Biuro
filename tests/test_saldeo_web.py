@@ -1,11 +1,39 @@
 from unittest import TestCase
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, Mock
 from tests.base import DbTestCase
 from app.db.dao_conn import get_conn
 from app.integrations.saldeo_web.history import parse, ingest, apply_pending, list_history, notification_batches
 
 
 class WorkerRunTests(TestCase):
+    def test_persists_partial_results_before_browser_finishes_without_saving_twice(self):
+        from app.integrations.saldeo_web.sync import run
+
+        item = {'text': 'DEMOCO - Komplet dokumentów\nListopad 2026', 'completion_basis': 'verified'}
+        lock = MagicMock()
+        lock.return_value.__enter__.return_value = True
+
+        def read(_config, _stop, progress, *, items_ready, summary_ready):
+            items_ready([item])
+            ingest.assert_called_once_with([item], 'https://saldeo.test/history')
+            progress('verifying_operations', {'verified': 1})
+            return {'state': 'ok', 'items': [item]}
+
+        with patch('app.integrations.saldeo_web.sync.load',
+                   return_value={'enabled': True, 'history_url': 'https://saldeo.test/history'}), \
+             patch('app.integrations.saldeo_web.sync.browser_lock', lock), \
+             patch('app.integrations.saldeo_web.sync.read_history', side_effect=read), \
+             patch('app.integrations.saldeo_web.sync.ingest', return_value=1) as ingest, \
+             patch('app.integrations.saldeo_web.sync.apply_pending', return_value=1) as apply, \
+             patch('app.integrations.saldeo_web.sync.set_setting') as save:
+            result = run()
+
+        self.assertEqual((result['new'], result['applied']), (1, 1))
+        ingest.assert_called_once()
+        apply.assert_called_once()
+        self.assertTrue(any('"stage": "verifying_operations"' in call.args[1] and '"applied": 1' in call.args[1]
+                            for call in save.call_args_list))
+
     def test_worker_reports_page_row_and_short_name_match_counts(self):
         from app.integrations.saldeo_web.sync import run
         item = {'title': 'DEMOCO - Komplet dokumentów', 'period': 'Październik 2026',
@@ -85,6 +113,25 @@ class WorkerRunTests(TestCase):
 
 
 class SaldeoStatusDisplayTests(TestCase):
+    def test_manual_check_uses_the_server_operation_when_connected(self):
+        from app.admin.settings.saldeo_web_settings import SaldeoWebSettings
+        from app.integrations.saldeo_web.settings import DEFAULTS
+
+        with patch('app.security.authorization.is_administrator', return_value=True), \
+             patch('app.admin.settings.saldeo_web_settings.load', return_value=DEFAULTS):
+            panel = SaldeoWebSettings(42)
+        self.addCleanup(panel.close)
+        connection = Mock(server_features={'saldeo_run_now'})
+        with patch('app.remote.state.client', return_value=connection), \
+             patch('app.integrations.saldeo_web.sync.run_now', return_value={'state': 'ok'}) as run_now, \
+             patch.object(panel.runner, 'submit') as submit:
+            panel.check_button.click()
+            self.assertFalse(panel.check_button.isEnabled())
+            work, done, _ = submit.call_args.args
+            done(work())
+        run_now.assert_called_once_with(42)
+        self.assertTrue(panel.check_button.isEnabled())
+
     def test_inferred_completion_is_labeled_local_and_not_as_a_saldeo_change(self):
         from app.admin.settings.saldeo_web_settings import event_result_label
 
@@ -246,6 +293,26 @@ class SaldeoPopupFormatTests(TestCase):
 
 
 class SaldeoPopupReplayTests(DbTestCase):
+    def test_newer_source_time_refreshes_history_without_reapplying_the_month(self):
+        from app.integrations.saldeo_web.history import verified_event_keys
+
+        self.make_company('SKOBALSK', nazwa_saldeo_firmy='SKOBALSK')
+        legacy = {'text': 'SKOBALSK - Komplet dokumentów\nListopad 2026'}
+        self.assertEqual(ingest([legacy], 'source'), 1)
+        self.assertEqual(apply_pending(), 1)
+        with get_conn() as conn:
+            conn.execute("UPDATE saldeo_web_events SET detected_at='2024-12-08 10:00:00+01'")
+        before, = list_history(1)
+        verified = {**legacy, 'completion_basis': 'verified', 'source_period': 'Listopad 2026'}
+        for time in ('11-12-2026, 14:55', '09-12-2026, 08:15'):
+            item = {**verified, 'time': time}
+            self.assertEqual(ingest([item], 'source'), 0)
+            self.assertEqual(apply_pending(verified_event_keys([item], 'source')), 0)
+        after, = list_history(1)
+        self.assertEqual(after['source_time'], '11-12-2026, 14:55')
+        self.assertGreater(after['detected_at'], before['detected_at'])
+        self.assertEqual((after['applied_at'], after['attempts']), (before['applied_at'], before['attempts']))
+
     def test_position_and_clock_changes_do_not_repeat_completion(self):
         first = {'id':'','title':'BWSERVIC - Komplet dokumentów','period':'Październik 2026',
                  'text':'done\nBWSERVIC - Komplet dokumentów\nPaździernik 2026\n09:13'}

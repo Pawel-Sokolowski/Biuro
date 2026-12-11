@@ -274,7 +274,8 @@ class CompanyUI(QWidget):
             if request == (self.search_input.text().strip(), self.status_filter.currentText()):
                 self._load_table(*result)
 
-        self._reads.submit(read, loaded, lambda exc: logging.getLogger(__name__).warning('company_read failed: %s', exc))
+        self._reads.submit(read, loaded, lambda exc: logging.getLogger(__name__).warning('company_read failed: %s', exc),
+                           key=request)
 
     def _clear_filters(self):
         self.search_input.clear()

@@ -1,6 +1,5 @@
 from unittest.mock import Mock, patch
-from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication, QWidget, QMainWindow, QListWidget, QListWidgetItem, QStackedWidget
+from PyQt6.QtWidgets import QApplication, QWidget, QMainWindow, QStackedWidget
 from app.chat.chat_model import (create_conversation, add_message, add_message_with_attachments,
                                  get_chat_notification_messages, update_conversation)
 from app.chat.chat_toasts import ChatToaster
@@ -94,13 +93,10 @@ class ChatToastTests(DbTestCase):
         window.closeEvent = lambda event: event.accept()
         self.addCleanup(window.close)
         window.pracownik_id = 1
-        window.sidebar = QListWidget(window)
-        item = QListWidgetItem('Czat')
-        item.setData(Qt.ItemDataRole.UserRole, 'Czat')
-        window.sidebar.addItem(item)
         window.pages = QStackedWidget(window)
-        window.workspace_tabs = WorkspaceTabs(window)
+        window.workspace_tabs = WorkspaceTabs(['Pulpit', 'Czat'], window)
         window.workspace_tabs.view_selected.connect(window._select_workspace_view)
+        window.pages.addWidget(QWidget())
         window.page_chat = ChatPage(1)
         self.addCleanup(window.page_chat._poll_timer.stop)
         window.pages.addWidget(window.page_chat)
@@ -108,6 +104,7 @@ class ChatToastTests(DbTestCase):
         self.assertTrue(window._show_chat_tab({'kind': 'chat', 'conversation_id': self.chat}))
         self.assertFalse(window.isMinimized())
         self.assertEqual(window.page_chat.current_konwersacja, self.chat)
+        self.assertIs(window.pages.currentWidget(), window.page_chat)
         self.assertEqual(window.workspace_tabs.tabText(window.workspace_tabs.currentIndex()), 'Czat')
 
     def test_direct_message_uses_senders_name_instead_of_internal_dm_name(self):

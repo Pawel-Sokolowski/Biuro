@@ -78,7 +78,7 @@ class CompanySearchMetadataTests(unittest.TestCase):
         with mock.patch.object(company_ui.QTimer, 'singleShot'):
             self.page = company_ui.CompanyUI(1)
         self.addCleanup(self.page.close)
-        self.page._reads.submit = lambda read, done, error: done(read())
+        self.page._reads.submit = lambda read, done, error, **_: done(read())
         self.row = {'id': 7, 'nazwa': 'Full legal name', 'nazwa_skrocona': 'Surname Name', 'nip': '1234563218'}
         for target, value in (('get_database', 'review database'), ('get_schema', 'test schema')):
             patcher = mock.patch.object(company_ui, target, return_value=value)

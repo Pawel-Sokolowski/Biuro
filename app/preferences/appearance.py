@@ -81,10 +81,10 @@ def apply_appearance(actor_id):
         QMenu, QComboBox QAbstractItemView {{ background: {surface}; color: {text}; border: 1px solid {border}; }}
         QMenu::item:selected {{ background: {accent}; color: white; }}
         QToolTip {{ background: {surface}; color: {text}; border: 1px solid {border}; padding: 5px; }}
-        QListWidget#mainSidebar {{ background: {surface}; border: none; border-radius: 0; font-size: 11pt; }}
-        QListWidget#mainSidebar::item {{ padding: 13px 16px; margin: 3px 8px; border-radius: 6px; }}
-        QListWidget#mainSidebar::item:hover {{ background: {raised}; }}
-        QListWidget#mainSidebar::item:selected {{ background: {accent}; color: white; font-weight: 600; }}
+        QTabBar#workspaceTabs {{ background: {surface}; border-bottom: 1px solid {border}; }}
+        QTabBar#workspaceTabs::tab {{ background: {surface}; padding: 12px 14px; }}
+        QTabBar#workspaceTabs::tab:hover {{ background: {raised}; color: {text}; }}
+        QTabBar#workspaceTabs::tab:selected {{ background: {raised}; color: {text}; }}
         _DayCell {{ background: {surface}; border: 1px solid {border}; border-radius: 5px; }}
         _DayCell[dimmed="true"] {{ background: {bg}; }}
         _DayCell[today="true"] {{ background: {raised}; border: 2px solid {accent}; }}

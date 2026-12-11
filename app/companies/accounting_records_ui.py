@@ -34,7 +34,8 @@ def _table_records(kind, rows):
             elif key == 'remaining_amount':
                 value = value.replace('.', ',')
             cells.append(value)
-        record = TableRecord(index, tuple(cells), {0: {Qt.ItemDataRole.UserRole: row}})
+        key = ('local', row['id']) if 'id' in row else ('enova', row.get('source_id') or index)
+        record = TableRecord(key, tuple(cells), {0: {Qt.ItemDataRole.UserRole: row}})
         records.append((record, ' '.join(cells).casefold()))
     return records
 
@@ -132,6 +133,7 @@ class AccountingRecordsPage(QWidget):
         self.companies_reader.submit(
             lambda: register_context(self.actor_id),
             self._load_companies, lambda _: self.status.setText('Nie udało się odczytać listy firm.'),
+            key=self.actor_id,
         )
 
     def _company_id(self):
@@ -150,16 +152,20 @@ class AccountingRecordsPage(QWidget):
 
     def _load_companies(self, context):
         self.editable = context['editable']
-        company_id = self._company_id() or context['last_company']
+        previous_company = self._company_id()
+        search_text = self.company.currentText() if previous_company is None else ''
+        company_id = previous_company or context['last_company']
         self.company.blockSignals(True)
         self.company.clear()
         for company in context['companies']:
             name = company_display_name(company)
             nip = company.get('nip')
             self.company.addItem(f'{name} · {nip}' if nip else name, company['id'])
-        self.company.setCurrentIndex(self.company.findData(company_id) if company_id else -1)
+        self.company.setCurrentIndex(self.company.findData(company_id) if company_id and not search_text else -1)
+        if search_text:
+            self.company.setEditText(search_text)
         self.company.blockSignals(False)
-        self.refresh()
+        self.refresh(keep_view=previous_company is not None and previous_company == self._company_id())
 
     def _clear_records(self, *_):
         self.records_reader.invalidate()
@@ -167,15 +173,18 @@ class AccountingRecordsPage(QWidget):
         self._render()
         self.status.setText('Wybierz firmę z listy wyników.')
 
-    def refresh(self):
-        self._clear_records()
+    def refresh(self, *, keep_view=False):
+        if not keep_view:
+            self._clear_records()
         company_id = self._company_id()
         if company_id is None:
             return
-        self.status.setText('Wczytywanie kartoteki…')
+        if not self.records:
+            self.status.setText('Wczytywanie kartoteki…')
         self.records_reader.submit(
             lambda: list_registers(self.actor_id, company_id),
             self._load_records, lambda _: self.status.setText('Nie udało się odczytać kartoteki.'),
+            key=company_id,
         )
 
     def _load_records(self, result):
@@ -196,7 +205,7 @@ class AccountingRecordsPage(QWidget):
         query = self.search.text().casefold().split()
         for kind, table in self.tables.items():
             rows = [record for record, text in self.records.get(kind, ()) if all(word in text for word in query)]
-            table.model().reset_records(rows)
+            table.model().replace(rows)
             visible_rows = min(max(len(rows), 3), 7)
             table.setFixedHeight(
                 table.horizontalHeader().sizeHint().height()

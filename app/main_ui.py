@@ -1,8 +1,7 @@
 import os
 
-from PyQt6.QtWidgets import QApplication, QCheckBox, QFileDialog, QStyledItemDelegate, QSystemTrayIcon
-from PyQt6.QtCore import QSettings, QRectF, QSignalBlocker
-from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtWidgets import QApplication, QCheckBox, QFileDialog, QSystemTrayIcon
+from PyQt6.QtCore import QSettings
 
 from app.email.email_storage import get_visible_unread_counts, mail_notification_snapshot
 from app.utils.ui_imports import *
@@ -31,32 +30,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 
-class BadgeDelegate(QStyledItemDelegate):
-    """Rysuje czerwone kółko z liczbą po prawej stronie pozycji menu."""
-    BADGE_ROLE = Qt.ItemDataRole.UserRole + 1
-
-    def paint(self, painter, option, index):
-        super().paint(painter, option, index)
-        count = index.data(self.BADGE_ROLE) or 0
-        if not count:
-            return
-        text = "99+" if count > 99 else str(count)
-        d = 24
-        w = d if len(text) < 3 else d + 10
-        rect = QRectF(option.rect.right() - w - 14,
-                      option.rect.center().y() - d / 2, w, d)
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#e53935"))
-        painter.drawRoundedRect(rect, d / 2, d / 2)
-        painter.setPen(QColor("white"))
-        f = painter.font()
-        f.setBold(True)
-        f.setPointSize(10)
-        painter.setFont(f)
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
-        painter.restore()
+MODULES = (
+    "Pulpit", "Księgowość", "Kadry", "Klienci", "E-mail", "Czat", "Faktury",
+    "Raporty", "Zadania", "Kalendarz", "Ustawienia",
+)
 
 
 class ShrinkableStack(QStackedWidget):
@@ -395,49 +372,11 @@ class OfficeManagerApp(QMainWindow):
         from app.preferences.appearance import apply_appearance
         apply_appearance(self.pracownik_id)
 
-        main_widget = QWidget()
-        self.setCentralWidget(main_widget)
-        main_layout = QHBoxLayout(main_widget)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-
-        self.sidebar = QListWidget()
-        self.sidebar.setFixedWidth(240)
-        self.sidebar.setObjectName("mainSidebar")
-
-        self.sidebar.setItemDelegate(BadgeDelegate(self.sidebar))
-        self.sidebar.addItems([
-            "Pulpit",
-            "Księgowość",
-            "Kadry",
-            "Klienci",
-            "E-mail",
-            "Czat",
-            "Faktury",
-            "Raporty",
-            "Zadania",
-            "Kalendarz",
-            "Ustawienia"
-        ])
-        for row in range(self.sidebar.count()):
-            item = self.sidebar.item(row)
-            item.setData(Qt.ItemDataRole.UserRole, item.text())
-        self.sidebar_collapsed = False
-        self.sidebar_panel = QWidget()
-        self.sidebar_panel.setFixedWidth(240)
-        sidebar_layout = QVBoxLayout(self.sidebar_panel)
-        sidebar_layout.setContentsMargins(0, 0, 0, 0)
-        self.sidebar_toggle = QPushButton("☰  Menu")
-        self.sidebar_toggle.setProperty('compact', True)
-        self.sidebar_toggle.setToolTip("Zwiń lub rozwiń menu")
-        self.sidebar_toggle.clicked.connect(self._toggle_sidebar)
-        sidebar_layout.addWidget(self.sidebar_toggle)
-        sidebar_layout.addWidget(self.sidebar)
-        sidebar_layout.setAlignment(self.sidebar_toggle, Qt.AlignmentFlag.AlignTop)
-        main_layout.addWidget(self.sidebar_panel)
-
         content = QWidget()
+        self.setCentralWidget(content)
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
 
         header = QWidget()
         header.setObjectName("appHeader")
@@ -501,12 +440,11 @@ class OfficeManagerApp(QMainWindow):
 
         content_layout.addWidget(header)
 
-        self.workspace_tabs = WorkspaceTabs(content)
+        self.workspace_tabs = WorkspaceTabs(MODULES, content)
         self.workspace_tabs.view_selected.connect(self._select_workspace_view)
         content_layout.addWidget(self.workspace_tabs)
         self.pages = ShrinkableStack()
         content_layout.addWidget(self.pages, 1)
-        main_layout.addWidget(content)
 
         self.page_monthly = MonthlyViewPage(self.pracownik_id)
         from app.accounting.department_ui import DepartmentPage, park_monthly_editor
@@ -531,10 +469,12 @@ class OfficeManagerApp(QMainWindow):
         }
         eager = {0: self.page_dashboard, 1: self.page_ksiegowosc, 2: self.page_kadry,
                  4: self.page_email, 5: self.page_chat, 9: self.page_calendar}
-        for row in range(11):
+        for row in range(len(MODULES)):
             self.pages.addWidget(eager[row] if row in eager else QWidget())
-
-        self.sidebar.currentRowChanged.connect(self.zmien_zakladke)
+        no_access = QLabel("Brak dostępnych modułów.")
+        no_access.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._no_access_page = self.pages.addWidget(no_access)
+        self.pages.setCurrentIndex(self._no_access_page)
         self.pages.currentChanged.connect(self._refresh_current_page)
         self._apply_tab_permissions()
 
@@ -672,15 +612,11 @@ class OfficeManagerApp(QMainWindow):
         from app.security.authorization import allowed_tabs
         if not target or "Czat" not in allowed_tabs(self.pracownik_id):
             return False
-        row = next((i for i in range(self.sidebar.count())
-                    if self.sidebar.item(i).data(Qt.ItemDataRole.UserRole) == "Czat"
-                    and not self.sidebar.item(i).isHidden()), -1)
-        if row < 0:
+        if not self.workspace_tabs.select_view("Czat"):
             return False
         self.showNormal() if self.isMinimized() else self.show()
         self.raise_()
         self.activateWindow()
-        self.zmien_zakladke(row)
         if 'conversation_id' not in target:
             return True
         return self.page_chat.open_message_notification(target)
@@ -691,28 +627,22 @@ class OfficeManagerApp(QMainWindow):
         department = entry['department']
         section = entry['section']
         caption = "Faktury" if section == 'invoices' else DEPARTMENT_LABELS[department]
-        for index in range(self.sidebar.count()):
-            item = self.sidebar.item(index)
-            if item.isHidden() or item.data(Qt.ItemDataRole.UserRole) != caption:
-                continue
-            self.zmien_zakladke(index)
-            if section == 'invoices':
-                self.page_faktury.focus_issued_invoice(month, entry['number'])
-            else:
-                page = self.page_kadry if department == 'payroll' else self.page_ksiegowosc
-                page.focus_month_close(month, entry)
+        if not self.workspace_tabs.select_view(caption):
             return
+        if section == 'invoices':
+            self.page_faktury.focus_issued_invoice(month, entry['number'])
+        else:
+            page = self.page_kadry if department == 'payroll' else self.page_ksiegowosc
+            page.focus_month_close(month, entry)
 
     def _show_email_tab(self, target=None):
+        if not self.workspace_tabs.select_view("E-mail"):
+            return
         self.showNormal() if self.isMinimized() else self.show()
         self.raise_()
         self.activateWindow()
-        for row in range(self.sidebar.count()):
-            if self.sidebar.item(row).data(Qt.ItemDataRole.UserRole) == "E-mail" and not self.sidebar.item(row).isHidden():
-                self.zmien_zakladke(row)
-                if target is not None:
-                    self.page_email.open_message_notification(target)
-                break
+        if target is not None:
+            self.page_email.open_message_notification(target)
 
     def _apply_tab_permissions(self):
         from app.security.authorization import allowed_tabs
@@ -722,16 +652,8 @@ class OfficeManagerApp(QMainWindow):
             allowed = navigation_tabs(allowed_tabs(self.pracownik_id))
         except Exception:
             logger.warning("Nie udało się odczytać uprawnień do zakładek", exc_info=True)
-            return
-        first_visible = -1
-        for row in range(self.sidebar.count()):
-            item = self.sidebar.item(row)
-            visible = item.data(Qt.ItemDataRole.UserRole) in allowed
-            item.setHidden(not visible)
-            if visible and first_visible < 0:
-                first_visible = row
-        if first_visible >= 0:
-            self.zmien_zakladke(first_visible)
+            allowed = ()
+        self.workspace_tabs.set_allowed(allowed)
 
     def _open_assignment_notification(self, target):
         from app.security.authorization import allowed_tabs
@@ -740,11 +662,8 @@ class OfficeManagerApp(QMainWindow):
         if not tab_name or tab_name not in allowed_tabs(self.pracownik_id):
             QMessageBox.warning(self, "Powiadomienie", "Nie masz dostępu do tego modułu.")
             return False
-        row = next((row for row in range(self.sidebar.count())
-                    if self.sidebar.item(row).data(Qt.ItemDataRole.UserRole) == tab_name), -1)
-        if row < 0:
+        if not self.workspace_tabs.select_view(tab_name):
             return False
-        self.zmien_zakladke(row)
         if kind == "email":
             return self.page_email.open_assignment_notification(target)
         return self.page_tasks.show_assignment_notification(target["task_id"])
@@ -753,12 +672,7 @@ class OfficeManagerApp(QMainWindow):
         self._set_badge("Czat", count)
 
     def _set_badge(self, tab_name: str, count: int):
-        for row in range(self.sidebar.count()):
-            item = self.sidebar.item(row)
-            if item.data(Qt.ItemDataRole.UserRole) == tab_name:
-                item.setData(BadgeDelegate.BADGE_ROLE, count)
-                self.sidebar.viewport().update()
-                break
+        self.workspace_tabs.set_badge(tab_name, count)
 
     def _update_email_badge(self):
         try:
@@ -815,19 +729,6 @@ class OfficeManagerApp(QMainWindow):
             logger.warning('email_badge_read failed: %s', exc)
 
         self._badge_reads.submit(read, loaded, failed)
-
-    def _toggle_sidebar(self):
-        self.sidebar_collapsed = not self.sidebar_collapsed
-        if self.sidebar_collapsed:
-            self.sidebar.setVisible(False)
-            self.sidebar_panel.setFixedWidth(48)
-            self.sidebar_toggle.setText("☰")
-            self.sidebar_toggle.setToolTip("Rozwiń menu")
-        else:
-            self.sidebar.setVisible(True)
-            self.sidebar_panel.setFixedWidth(240)
-            self.sidebar_toggle.setText("☰  Menu")
-            self.sidebar_toggle.setToolTip("Zwiń lub rozwiń menu")
 
     def _logout_server(self):
         from app.remote.state import client
@@ -948,16 +849,8 @@ class OfficeManagerApp(QMainWindow):
                     logger.warning("Nie udało się odświeżyć widoku", exc_info=True)
                 return
 
-    def zmien_zakladke(self, index):
-        if 0 <= index < self.pages.count():
-            item = self.sidebar.item(index)
-            if not item.isHidden():
-                self.workspace_tabs.open_view(index, item.data(Qt.ItemDataRole.UserRole))
-
     def _select_workspace_view(self, index):
-        with QSignalBlocker(self.sidebar):
-            self.sidebar.setCurrentRow(index)
-        self.pages.setCurrentIndex(index)
+        self.pages.setCurrentIndex(index if index >= 0 else self._no_access_page)
 
     def restore_window_state(self):
         settings = QSettings("Biuro", "OfficeManager")

@@ -11,6 +11,27 @@ from tests.base import DbTestCase, QT_APP
 
 @skipUnless(QT_APP, 'Requires Qt')
 class AccountingRecordsPageTests(TestCase):
+    def test_returning_to_registers_preserves_the_company_filter_and_selected_record(self):
+        from app.companies.accounting_records_ui import AccountingRecordsPage
+
+        page = AccountingRecordsPage(1)
+        self.addCleanup(page.close)
+        page.company.addItem('Firma testowa', 1)
+        vehicle = {'id': 42, 'registration': 'WA12345', 'vat_percent': '50.0000'}
+        result = {'registers': {'vehicles': [vehicle]}}
+        page._load_records(result)
+        page.search.setText('50%')
+        page.tables['vehicles'].selectRow(0)
+        context = {'editable': True, 'last_company': 2, 'companies': [
+            {'id': 1, 'nazwa': 'Firma testowa'}, {'id': 2, 'nazwa': 'Druga firma'},
+        ]}
+
+        with patch.object(page.records_reader, 'submit', side_effect=lambda read, done, error, **_: done(result)):
+            page._load_companies(context)
+        self.assertEqual(page.company.currentData(), 1)
+        self.assertEqual(page.search.text(), '50%')
+        self.assertEqual(page._selected('vehicles'), vehicle)
+
     def test_filter_keeps_the_correct_record_and_edit_permissions(self):
         from app.companies.accounting_records_ui import AccountingRecordsPage
 

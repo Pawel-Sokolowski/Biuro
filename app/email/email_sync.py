@@ -47,6 +47,7 @@ from app.email.email_storage import (
     save_refs,
     get_message_by_uid,
     mark_deleted,
+    mark_deleted_many,
     rename_folder_local,
     save_folder,
     save_message_header,
@@ -1583,7 +1584,9 @@ def _set_seen_remote(
         )
         if typ != "OK":
             return False
-    update_message_read_flag(konto_id, str(uid), seen, get_folder_id(konto_id, folder), expected_row_id=expected_row_id)
+    folder_id = get_folder_id(konto_id, folder)
+    if folder_id is not None:
+        update_message_read_flag(konto_id, str(uid), seen, folder_id, expected_row_id=expected_row_id)
     return True
 
 
@@ -1622,7 +1625,9 @@ def delete_email_remote(konto_id: int, folder: str, uid: str, *, expected_row_id
     ok = delete_message(konto_id, uid, folder, **options)
 
     if ok:
-        mark_deleted(konto_id, str(uid), get_folder_id(konto_id, folder), expected_row_id=expected_row_id)
+        folder_id = get_folder_id(konto_id, folder)
+        if folder_id is not None:
+            mark_deleted(konto_id, str(uid), folder_id, expected_row_id=expected_row_id)
         email_cache.remove_message(konto_id, folder, str(uid))
     return ok
 
@@ -1635,12 +1640,13 @@ def move_email_and_get_sender(
     dest_folder: str,
 ) -> str:
     folder_id = get_folder_id(konto_id, source_folder)
-    cached = get_message_by_uid(konto_id, str(uid), folder_id) or {}
+    cached = (get_message_by_uid(konto_id, str(uid), folder_id) or {}) if folder_id is not None else {}
 
     if not move_message(konto_id, uid, source_folder, dest_folder):
-        raise RuntimeError("Serwer odrzuci? przeniesienie wiadomo?ci.")
+        raise RuntimeError("Serwer odrzucił przeniesienie wiadomości.")
 
-    mark_deleted(konto_id, str(uid), folder_id)
+    if cached:
+        mark_deleted(konto_id, str(uid), folder_id, expected_row_id=cached["id"])
     email_cache.remove_message(konto_id, source_folder, str(uid))
     return cached.get("nadawca") or ""
 
@@ -1653,16 +1659,18 @@ def move_emails(
     dest_folder: str,
     *, expected_rows=None,
 ) -> None:
-    """Przenosi wiele wiadomo?ci jednym poleceniem IMAP i odnotowuje to w bazie lokalnej."""
-    uids = [str(u) for u in uids]
+    """Przenosi wiadomości jednym poleceniem IMAP i zapisuje zmianę zbiorczo."""
+    uids = list(dict.fromkeys(str(uid) for uid in uids))
     if not uids or source_folder == dest_folder:
         return
+    folder_id = get_folder_id(konto_id, source_folder)
+    if expected_rows is not None:
+        expected_rows = {uid: expected_rows.get(uid) for uid in uids}
     options = {} if expected_rows is None else {"expected_rows": expected_rows}
     if not move_message(konto_id, ",".join(uids), source_folder, dest_folder, **options):
-        raise RuntimeError("Serwer odrzuci? przeniesienie wiadomo?ci.")
-    folder_id = get_folder_id(konto_id, source_folder)
+        raise RuntimeError("Serwer odrzucił przeniesienie wiadomości.")
+    mark_deleted_many(konto_id, folder_id, uids, expected_rows=expected_rows)
     for uid in uids:
-        mark_deleted(konto_id, uid, folder_id, expected_row_id=expected_rows.get(uid) if expected_rows is not None else None)
         email_cache.remove_message(konto_id, source_folder, uid)
 
 

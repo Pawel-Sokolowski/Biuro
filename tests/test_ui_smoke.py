@@ -313,7 +313,7 @@ class UiSmokeTests(DbTestCase):
         self.assertTrue(wait_until(lambda: not page._monthly_reads._jobs))
         self.assertTrue(any("Komplet" in t for t in visible_headers(page)))
 
-    def test_main_window_sidebar_is_polish(self):
+    def test_main_window_uses_one_polish_module_tab_bar_above_content(self):
         from PyQt6.QtCore import QCoreApplication, QEvent
         from app.main_ui import OfficeManagerApp
         from app.notifications import NotificationCenter
@@ -330,7 +330,11 @@ class UiSmokeTests(DbTestCase):
         ):
             win = OfficeManagerApp(self.emp)
             try:
-                items = [win.sidebar.item(i).text() for i in range(win.sidebar.count())]
+                tabs = win.workspace_tabs
+                items = [tabs.tabText(i) for i in range(tabs.count())]
+                layout = win.centralWidget().layout()
+                self.assertIs(layout.itemAt(1).widget(), tabs)
+                self.assertIs(layout.itemAt(2).widget(), win.pages)
             finally:
                 win.close()
                 win.deleteLater()

@@ -176,7 +176,7 @@ class HistoryReadTests(TestCase):
         from app.integrations.saldeo_web.browser import _next_page
         page = Mock()
         page.locator.return_value.first.count.return_value = 0
-        self.assertIsNone(_next_page(page, {'next_selector': '#next', 'item_selector': '.row'}, []))
+        self.assertIsNone(_next_page(page, {'next_selector': '#next', 'item_selector': '.row'}))
 
     def test_failed_page_change_is_not_mistaken_for_the_last_page(self):
         from app.integrations.saldeo_web.browser import _next_page
@@ -195,9 +195,24 @@ class HistoryReadTests(TestCase):
         page.locator.side_effect = lambda selector: {
             '#page': control, '.row': rows, 'input[qa-id="paginatorPage"]': paginator,
         }[selector]
+        config = {'next_selector': '#page', 'item_selector': '.row'}
+        self.assertTrue(_next_page(page, config, advance=False))
+        control.press.assert_not_called()
+        page.wait_for_function.assert_not_called()
         page.wait_for_function.side_effect = TimeoutError('page did not change')
         with self.assertRaisesRegex(TimeoutError, 'page did not change'):
-            _next_page(page, {'next_selector': '#page', 'item_selector': '.row'}, [])
+            _next_page(page, config)
+
+    def test_page_limit_does_not_open_another_page_or_pause(self):
+        from app.integrations.saldeo_web.settings import DEFAULTS
+
+        with patch('app.integrations.saldeo_web.settings.DEFAULTS', {**DEFAULTS, 'max_pages': 1}), \
+                patch('app.integrations.saldeo_web.browser._next_page', return_value=True) as paginator:
+            result, updates, context = self.run_history(empty_marker=True)
+        self.assertEqual((result['state'], result['reason'], result['pages']), ('partial', 'page_limit', 1))
+        self.assertEqual(updates[-1][0], 'page_limit')
+        self.assertEqual(paginator.call_args.kwargs, {'advance': False})
+        context.pages[0].wait_for_timeout.assert_not_called()
 
     def test_paginator_page_number_is_used_as_the_loop_marker(self):
         from app.integrations.saldeo_web.browser import _history_page_marker

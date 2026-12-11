@@ -93,6 +93,43 @@ class ForwardAttachmentSafetyTests(unittest.TestCase):
 
 
 class ManualRuleIdentityTests(MailboxFixture):
+    def test_uid_only_actions_reject_an_ambiguous_folder(self):
+        self.add_messages(2)
+        archive = storage.save_folder(1, 'Archive')
+        storage.save_message_headers(1, archive, [{"uid": "1", "subject": "Other message"}])
+
+        self.assertIsNone(storage.get_message_by_uid(1, '1'))
+        for action in (email_actions.mark_read, email_actions.mark_unread, email_actions.delete_email):
+            with self.assertRaisesRegex(ValueError, 'Wybierz folder'):
+                action(1, '1')
+        for folder in (self.folder, archive):
+            row = storage.get_message_by_uid(1, '1', folder)
+            self.assertFalse(row['przeczytana'])
+            self.assertFalse(row['usunieta'])
+
+        email_actions.mark_read(1, '2')
+        self.assertTrue(storage.get_message_by_uid(1, '2')['przeczytana'])
+
+    def test_bulk_move_updates_only_the_selected_source_rows(self):
+        self.add_messages(3)
+        archive = storage.save_folder(1, 'Archive')
+        storage.save_message_headers(1, archive, [{"uid": "1", "subject": "Other message"}])
+        selected = {uid: storage.get_message_row_id(1, self.folder, uid) for uid in ('1', '2')}
+
+        with mock.patch.object(email_sync, 'move_message', return_value=True) as move, \
+                mock.patch.object(email_sync.email_cache, 'remove_message') as cache, \
+                mock.patch.object(email_sync, 'mark_deleted_many', wraps=storage.mark_deleted_many) as batch:
+            email_sync.move_emails(1, 'INBOX', ['1', '2'], 'Archive', expected_rows=selected)
+        move.assert_called_once_with(1, '1,2', 'INBOX', 'Archive', expected_rows=selected)
+        batch.assert_called_once_with(1, self.folder, ['1', '2'], expected_rows=selected)
+        self.assertEqual(cache.call_args_list, [mock.call(1, 'INBOX', uid) for uid in ('1', '2')])
+        self.assertTrue(all(storage.get_message_by_uid(1, uid, self.folder)['usunieta'] for uid in selected))
+        self.assertFalse(storage.get_message_by_uid(1, '3', self.folder)['usunieta'])
+        self.assertFalse(storage.get_message_by_uid(1, '1', archive)['usunieta'])
+
+        storage.mark_deleted_many(1, self.folder, ['3'], expected_rows={'3': selected['1']})
+        self.assertFalse(storage.get_message_by_uid(1, '3', self.folder)['usunieta'])
+
     def test_rule_snapshot_cannot_move_replacement_uid(self):
         storage.record_mailbox_generation(1, 'INBOX', '10')
         self.add_messages()

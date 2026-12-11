@@ -56,6 +56,42 @@ class PlatnikInformationTests(TestCase):
         self.menu.assert_called_once_with(self.main, 'Administracja', 'Aktualizuj komponenty programu i dane płatnika')
         self.assertEqual(self.press.call_args_list, [call(ready, download), call(report, close)])
 
+    def test_batch_closes_captured_update_result_and_continues_to_next_payer(self):
+        payers = [{'symbol': name, 'nip': '1234567890'} for name in ('Alpha', 'Zebra')]
+        download = control('Pobierz aktualizacje', handle=3)
+        ready = control('', classname='TfAktualizacja', handle=2, children=[
+            download, control(information.REPORT, enabled=False), control('Anuluj'),
+        ])
+        report = control('', classname='TfAktualizacja', handle=2, children=[
+            control('Zamknij', handle=download.handle), control(information.REPORT),
+            control('Anuluj', enabled=False), control('Zamknij', classname=''),
+        ])
+        next_report = control('', classname='TfAktualizacja', handle=4, children=report.descendants())
+        self.windows.side_effect = [
+            [self.main], [self.main], [self.main, ready], [self.main, report], [self.main, report], [self.main],
+            [self.main], [self.main], [self.main, next_report], [self.main, next_report], [self.main],
+        ]
+        engine = Mock()
+        with patch.object(information, 'menu_ocr', return_value=nullcontext(engine)), \
+             patch.object(information, 'select_company') as select, \
+             patch.dict('sys.modules', {'pywinauto.win32defines': SimpleNamespace(WM_CLOSE=0x0010)}):
+            result = information.download_all_information(payers)
+
+        self.assertIsNone(result['error'])
+        self.assertEqual((result['finished'], result['remaining']), (2, []))
+        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False)
+                                                 for payer in payers])
+        self.press.assert_called_once_with(ready, download)
+        report.post_message.assert_called_once_with(0x0010)
+        next_report.post_message.assert_called_once_with(0x0010)
+
+    def test_update_with_active_cancel_is_not_a_completed_result(self):
+        running = control(information.UPDATE_TITLE, classname='TfAktualizacja', children=[
+            control('Zamknij'), control(information.REPORT), control('Anuluj'),
+        ])
+
+        self.assertFalse(information._is_update_result(running))
+
     def test_already_current_notice_is_acknowledged_and_verified_result_closed(self):
         download = control('Pobierz aktualizację')
         ready = control('', classname='TfAktualizacja', handle=2, children=[download])

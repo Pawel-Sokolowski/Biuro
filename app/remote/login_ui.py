@@ -11,20 +11,35 @@ from app.remote.state import configure
 from app.utils.background import CommandRunner
 
 
-def _initial_server_address(settings: QSettings) -> str:
-    saved = settings.value('office_server')
-    if saved is not None:
-        return str(saved)
-    configured = os.getenv('BIO_SERVER_URL')
-    if configured or not getattr(sys, 'frozen', False):
-        return configured or ''
-    installed_path = Path(sys.executable).parent / 'office-server.ini'
-    defaults = QSettings(str(installed_path), QSettings.Format.IniFormat)
-    address = defaults.value('Office/ServerUrl', '', type=str)
+def _saved_server_file():
+    local_appdata = os.getenv('LOCALAPPDATA')
+    if local_appdata:
+        path = Path(local_appdata) / 'Biuro' / 'office-login.ini'
+        return QSettings(str(path), QSettings.Format.IniFormat)
+    return None
+
+
+def _valid_address(value):
+    address = str(value or '').strip()
     try:
         return normalize_server(address) if address else ''
     except ValueError:
         return ''
+
+
+def _initial_server(settings: QSettings) -> tuple[str, bool]:
+    plain_http = allow_plain_http()
+    if saved := _valid_address(settings.value('office_server')):
+        return saved, settings.value('allow_plain_http', plain_http, type=bool)
+    local = _saved_server_file()
+    if local is not None and (saved := _valid_address(local.value('Office/ServerUrl'))):
+        return saved, local.value('Office/AllowPlainHttp', plain_http, type=bool)
+    configured = _valid_address(os.getenv('BIO_SERVER_URL'))
+    if configured or not getattr(sys, 'frozen', False):
+        return configured, plain_http
+    installed_path = Path(sys.executable).parent / 'office-server.ini'
+    defaults = QSettings(str(installed_path), QSettings.Format.IniFormat)
+    return _valid_address(defaults.value('Office/ServerUrl')), plain_http
 
 
 class ServerLoginDialog(QDialog):
@@ -36,7 +51,7 @@ class ServerLoginDialog(QDialog):
         self.connection = None
         self.runner = CommandRunner(self)
         self.settings = QSettings('Biuro','OfficeManager')
-        self.plain_http = bool(self.settings.value('allow_plain_http', allow_plain_http(), type=bool))
+        server, plain_http = _initial_server(self.settings)
         # Retire the legacy saved-password mechanism without ever decrypting it.
         self.settings.remove('saved_password')
         layout = QVBoxLayout(self)
@@ -44,11 +59,11 @@ class ServerLoginDialog(QDialog):
         intro.setWordWrap(True)
         layout.addWidget(intro)
         self.allow_http = QCheckBox('Zezwól na niezabezpieczone HTTP w sieci lokalnej (bez certyfikatu)')
-        self.allow_http.setChecked(self.plain_http)
+        self.allow_http.setChecked(plain_http)
         self.allow_http.setToolTip('HTTP nie szyfruje haseł, sesji ani danych. Używaj wyłącznie w zaufanej sieci lokalnej.')
         layout.addWidget(self.allow_http)
         form = QFormLayout()
-        self.server = QLineEdit(_initial_server_address(self.settings))
+        self.server = QLineEdit(server)
         self.allow_http.toggled.connect(self._update_server_hint)
         self._update_server_hint(self.allow_http.isChecked())
         self.email = QLineEdit(str(self.settings.value('saved_email','') or ''))
@@ -97,13 +112,13 @@ class ServerLoginDialog(QDialog):
         try:
             server = normalize_server(self.server.text())
             token = credential_store.read(server)
+            if not token:
+                return
+            connection = self._new_connection(server)
         except (ValueError,OSError):
-            return
-        if not token:
             return
         self.busy(True)
         self.status.setText('Łączenie z serwerem biura…')
-        connection = self._new_connection(server)
         def work():
             connection.resume(token)
             return connection
@@ -140,6 +155,11 @@ class ServerLoginDialog(QDialog):
         self.settings.setValue('office_server',connection.server)
         self.settings.setValue('allow_plain_http',self.allow_http.isChecked())
         self.settings.setValue('saved_email',self.email.text().strip())
+        local = _saved_server_file()
+        if local is not None:
+            local.setValue('Office/ServerUrl', connection.server)
+            local.setValue('Office/AllowPlainHttp', self.allow_http.isChecked())
+            local.sync()
         if store:
             try:
                 if self.remember.isChecked():

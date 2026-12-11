@@ -38,8 +38,10 @@ with `DefaultServerUrl`. For example, from the repository root in PowerShell:
 
 Replace the example with the address of the Biuro HTTPS worker. If you use an
 IP address, the worker's trusted certificate must list it as an IP Subject
-Alternative Name. An address saved by an employee takes precedence, followed
-by `BIO_SERVER_URL` and the installer's default.
+Alternative Name. A successfully used server address takes precedence over
+`BIO_SERVER_URL` and the installer's default. On Windows, Biuro can restore
+that address after a reinstall from `%LOCALAPPDATA%\Biuro\office-login.ini`.
+The file holds the address and the user's HTTP choice.
 
 Use the same Python environment for dependency installation and PyInstaller.
 The distribution is named `mt-940`; its Python import is `mt940`. The spec

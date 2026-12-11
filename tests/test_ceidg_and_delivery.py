@@ -162,7 +162,7 @@ class CeidgSuspensionTests(DbTestCase):
             "vat_sprawdzono": "2026-02-19 12:23:00", "vat_sprawdzil": "Jan K",
             "vat_ue_status": "zwolniony",
         }], "ksiegowosc")
-        self.assertEqual(m.columnCount(), 14)
+        self.assertEqual(m.columnCount(), 16)
         self.assertEqual(m.data(m.index(0, 12), Qt.ItemDataRole.DisplayRole), "✔")
         self.assertEqual(m.data(m.index(0, 13), Qt.ItemDataRole.DisplayRole), "▲")
         tip = m.data(m.index(0, 12), Qt.ItemDataRole.ToolTipRole)

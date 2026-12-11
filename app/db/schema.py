@@ -11,7 +11,8 @@ from app.db.bank_statement_accounts_schema import apply as apply_bank_statement_
 from app.db.company_deduction_schema import apply as apply_company_deductions
 from app.db.mail_automation_schema import apply as apply_mail_automation
 from app.db.typed_values_schema import apply as apply_typed_values
-from app.db.saldeo_settlements_schema import VERSION as SCHEMA_VERSION, apply as apply_saldeo_settlements
+from app.db.saldeo_settlements_schema import apply as apply_saldeo_settlements
+from app.db.annual_document_limit_schema import VERSION as SCHEMA_VERSION, apply as apply_annual_document_limit
 
 
 def init_db():
@@ -76,6 +77,7 @@ def init_db():
         apply_mail_automation(conn)
         apply_typed_values(conn)
         apply_saldeo_settlements(conn)
+        apply_annual_document_limit(conn)
 
 
 @office_endpoint('app.db.schema.schema_is_current')

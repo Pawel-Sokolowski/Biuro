@@ -3,6 +3,7 @@ from app.remote.boundary import endpoint as office_endpoint
 import psycopg
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from math import isfinite
 from typing import List, Dict, Any
 from app.services.calculator import oblicz_miesieczny_koszt
 from app.db.company_labels import company_label_sql
@@ -406,25 +407,32 @@ def annual_document_limit_totals(monthly_limit: int, documents: int) -> tuple[in
     return annual_limit, max(0, documents - annual_limit) if annual_limit else 0
 
 
-@office_endpoint('app.reports.reports_logic.annual_document_limit_check')
-def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
-    """Compare the full calendar-year document count with the annual allowance."""
+def _annual_document_limit_scope(pracownik_id, year):
     if 'Sprawdzanie' not in allowed_tabs(pracownik_id):
         raise PermissionError('Brak dostępu do sprawdzania.')
     if type(year) is not int or not 2000 <= year <= 2100:
         raise ValueError('Nieprawidłowy rok.')
+    return sorted(assigned_company_ids(pracownik_id))
 
-    firma_ids = sorted(assigned_company_ids(pracownik_id))
+
+@office_endpoint('app.reports.reports_logic.annual_document_limit_check')
+def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
+    """Compare the full calendar-year document count with the annual allowance."""
+    firma_ids = _annual_document_limit_scope(pracownik_id, year)
+    with get_conn() as conn:
+        return {'year': year, 'companies': _annual_document_limit_companies(conn, year, firma_ids)}
+
+
+def _annual_document_limit_companies(conn, year, firma_ids):
     if not firma_ids:
-        return {'year': year, 'companies': []}
+        return []
 
     months = [f'{year}-{month:02d}' for month in range(1, 13)]
     document_count = effective_document_count_sql(
         'dc.dokumenty', recorded='imported.firma_id IS NOT NULL OR manual.klucz IS NOT NULL',
     )
-    with get_conn() as conn:
-        companies = conn.execute(
-            f"""
+    companies = conn.execute(
+        f"""
             WITH doc_counts AS (
                 SELECT firma_id, to_char(data_wyst, 'YYYY-MM') AS miesiac, COUNT(*) AS dokumenty
                 FROM dokumenty
@@ -454,9 +462,9 @@ def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
                 FROM yearly y JOIN firmy f ON f.id = y.id
             )
             SELECT * FROM labeled ORDER BY lower(nazwa), id
-            """,
-            (firma_ids, f'{year}-01-01', f'{year + 1}-01-01', months, firma_ids),
-        ).fetchall()
+        """,
+        (firma_ids, f'{year}-01-01', f'{year + 1}-01-01', months, firma_ids),
+    ).fetchall()
 
     result = []
     for company in companies:
@@ -475,7 +483,65 @@ def annual_document_limit_check(pracownik_id: int, year: int) -> Dict[str, Any]:
             'miesiace_ponad_limit': company['miesiace_ponad_limit'],
             'dokumenty_ponad_limit': over_limit,
         })
-    return {'year': year, 'companies': result}
+    return result
+
+
+@office_endpoint('app.reports.reports_logic.generate_annual_document_limit_activities')
+def generate_annual_document_limit_activities(pracownik_id: int, year: int, miesiac: str) -> dict:
+    """Create completed billable activities for prepaid companies above their annual allowance."""
+    from app.db.dao_services import _insert_activity, _validate_activity_month
+    from app.db.dao_tasks import create_task_in_transaction
+    from app.db.dao_timers import _get_or_add_extra_service
+    from app.invoices.faktury_logic import FakturyLogic
+
+    firma_ids = _annual_document_limit_scope(pracownik_id, year)
+    _validate_activity_month(miesiac)
+    missing_prices = []
+    result = {'created': 0, 'existing': 0, 'missing_prices': missing_prices}
+    if not firma_ids:
+        return result
+
+    with get_conn() as conn:
+        # Lock eligible companies in a fixed order. Read existing activities after
+        # acquiring the locks so concurrent requests see one another's inserts.
+        prices = {row['id']: row['cena'] for row in conn.execute("""
+            SELECT f.id, COALESCE(NULLIF(f.cena_ponad_limit, 0), c.cena_za_dokument_ponad_limit, 0) AS cena
+            FROM firmy f LEFT JOIN cenniki c ON c.klucz = f.glowny_cennik
+            WHERE f.id = ANY(%s) AND f.fakturowac = 0 AND f.limit_dokumentow > 0
+            ORDER BY f.id FOR UPDATE OF f
+        """, (firma_ids,)).fetchall()}
+        if not prices:
+            return result
+        existing_company_ids = {row[0] for row in conn.execute("""
+            SELECT firma_id FROM uslugi_dodatkowe_firma
+            WHERE firma_id = ANY(%s) AND rozliczenie_limitu_rok = %s
+        """, (list(prices), year)).fetchall()}
+        title = 'Roczne rozliczenie limitu dokumentów'
+        service_id = None
+        for company in _annual_document_limit_companies(conn, year, list(prices)):
+            company_id = company['id']
+            excess = company['dokumenty_ponad_limit']
+            if not excess:
+                continue
+            if company_id in existing_company_ids:
+                result['existing'] += 1
+                continue
+            price = prices[company_id]
+            if not isfinite(price) or price <= 0:
+                missing_prices.append(company['nazwa'])
+                continue
+            if service_id is None:
+                service_id = _get_or_add_extra_service(conn, title, 0, str(FakturyLogic._accounting_vat()))
+            description = (f"Dokumenty w roku: {company['dokumenty']}. Limit roczny: {company['limit_roczny']}. "
+                           f"Ponad limit: {excess}.")
+            task_id = create_task_in_transaction(
+                conn, f'{title} za {year}', description, status='Zakończone', firma_id=company_id,
+                actor_id=pracownik_id,
+            )
+            _insert_activity(conn, company_id, miesiac, service_id, excess, price, True, 'szt.', task_id,
+                             annual_limit_year=year)
+            result['created'] += 1
+    return result
 
 
 # ============================================================

@@ -20,7 +20,8 @@ UI_FEATURES = ('mail_sidebar_snapshot', 'calendar_view_snapshot', 'checking_run_
                'holiday_income_evidence', 'holiday_source_refresh',
                'holiday_worksheet_eligibility', 'holiday_partner_rows', 'platnik_gui_checks', 'platnik_gui_daily', 'platnik_receipt_plan',
                'platnik_information_plan',
-               'saldeo_client_emails', 'annual_tax_checking', 'annual_document_limit_check', 'company_registers',
+               'saldeo_client_emails', 'annual_tax_checking', 'annual_document_limit_check',
+               'annual_document_limit_activities', 'company_registers',
                'bulk_mail_signature', 'chat_page_snapshot')
 logger = logging.getLogger(__name__)
 

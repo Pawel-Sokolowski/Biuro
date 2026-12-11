@@ -22,7 +22,7 @@ IGNORED_RE = re.compile(r"timed out|update|new versions?|checking for", re.I)
 FILE_IN_QUOTES_RE = re.compile(r'"([^"]+\.(?:bak|zip|7z|sql))"', re.I)
 DB_ERROR_RE = re.compile(r"(?:cannot|can't|could not|unable to)\s+connect\s+to\s+[\"']?([^\s\"',;]+)", re.I)
 DONE_TASK_RE = re.compile(r"\bbackup done\b|\bdone for the task\b", re.I)
-DONE_RE = re.compile(r'The file "([^"]+)" has been compressed', re.I)
+DONE_RE = re.compile(r'The file "([^"]+)" has been (?:compressed|added to the monolithic archive)', re.I)
 START_RE = re.compile(r'Compressing the file "([^"]+)"', re.I)
 DATE_SUFFIX_RE = re.compile(r"[_\- ]?\d{8}(?:[_\-]?\d{4,6})?$")
 
@@ -133,7 +133,9 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
                 done[name] = stamp
                 db_errors.pop(name, None)
                 file_dates[name] = backup_file_date(done_match.group(1))
-        if match and SUCCESS_RE.search(message):
+        if match and (done_match or SUCCESS_RE.search(message)):
+            if last_success is not None and stamp < last_success:
+                continue
             if last_success is None or stamp.date() != last_success.date():
                 files = 0
             last_success = stamp

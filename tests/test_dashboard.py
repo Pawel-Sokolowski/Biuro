@@ -1,14 +1,32 @@
 import unittest
 from datetime import date
+from unittest.mock import Mock, patch
 
 from app.db.dao_calendar import save_event
 from app.db.dao_dashboard import format_duration, get_dashboard_data
 from app.db.dao_monthly import save_month_status
 from app.db.dao_conn import get_conn
 from app.db.dao_tasks import save_task
-from tests.base import DbTestCase
+from tests.base import DbTestCase, QT_APP
 
 TODAY = date(2026, 3, 10)
+
+
+@unittest.skipUnless(QT_APP, 'Requires Qt')
+class DashboardPageTests(unittest.TestCase):
+    def test_reports_dashboard_read_failure_instead_of_showing_zero_counts(self):
+        from app.dashboard.dashboard_ui import DashboardPage
+
+        with patch('app.dashboard.dashboard_ui.allowed_tabs', return_value=[]), \
+             patch('app.dashboard.dashboard_ui.is_administrator', return_value=False):
+            page = DashboardPage(42, defer_load=True)
+        self.addCleanup(page.close)
+        with patch('app.dashboard.dashboard_ui.client', return_value=Mock(server_features=set())), \
+             patch.object(page._refresh_jobs, 'submit') as submit:
+            page.refresh_async()
+            submit.call_args.args[2](RuntimeError('Testowy błąd połączenia'))
+        self.assertIn('Zaktualizuj usługę Biuro', page.load_status.text())
+        self.assertTrue(all(label.text() == '—' for label in page.cards.values()))
 
 
 class DashboardDataTests(DbTestCase):
@@ -97,6 +115,15 @@ class DashboardDataTests(DbTestCase):
             )
         data = get_dashboard_data(emp, today=date(2026, 1, 1))
         self.assertEqual(data["dokumenty_miesiac"], 2)
+
+    def test_document_range_also_reads_old_text_dates(self):
+        emp = self.make_employee()
+        firma = self.make_company()
+        with get_conn() as conn:
+            conn.execute('ALTER TABLE dokumenty ALTER COLUMN data_wyst TYPE TEXT USING data_wyst::text')
+            conn.execute("INSERT INTO dokumenty (firma_id, data_wyst) "
+                         "VALUES (%s, '2026-02-01'), (%s, '2026-03-01')", (firma, firma))
+        self.assertEqual(get_dashboard_data(emp, today=TODAY)['dokumenty_miesiac'], 1)
 
 
 if __name__ == "__main__":

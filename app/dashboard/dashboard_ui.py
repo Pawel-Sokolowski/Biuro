@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from app.remote.state import client
 from app.security.authorization import allowed_tabs, is_administrator
 from app.utils.backup_mail import refresh_backup_log_from_mail
 from app.utils.backup_status import get_backup_status
@@ -26,9 +27,13 @@ class BackupMailWorker(QThread):
 
     done = pyqtSignal(dict)
 
+    def __init__(self, parent, *, force=False):
+        super().__init__(parent)
+        self.force = force
+
     def run(self):
         try:
-            result = refresh_backup_log_from_mail()
+            result = refresh_backup_log_from_mail(force=self.force)
         except Exception:
             logger.warning("Nie udało się odczytać logu kopii z poczty.", exc_info=True)
             result = {"ok": False, "komunikat": "Nie udało się odczytać logu kopii z poczty."}
@@ -78,13 +83,17 @@ class DashboardPage(QWidget):
         header.addWidget(self.month_close)
         header.addWidget(refresh)
         layout.addLayout(header)
+        self.load_status = QLabel()
+        self.load_status.setWordWrap(True)
+        self.load_status.hide()
+        layout.addWidget(self.load_status)
 
         grid = QGridLayout()
         layout.addLayout(grid)
         for index, (key, caption) in enumerate(CARDS):
             box = QGroupBox(caption)
             box_layout = QVBoxLayout(box)
-            value = QLabel("0")
+            value = QLabel("—")
             value.setStyleSheet("font-size: 26px; font-weight: bold;")
             value.setAlignment(Qt.AlignmentFlag.AlignCenter)
             box_layout.addWidget(value)
@@ -105,7 +114,7 @@ class DashboardPage(QWidget):
         self.backup_list = QListWidget()
         self.backup_list.setMaximumHeight(140)
         self.backup_refresh_btn = QPushButton("Odśwież kopie z maila")
-        self.backup_refresh_btn.clicked.connect(self.refresh_backup_from_mail)
+        self.backup_refresh_btn.clicked.connect(lambda: self.refresh_backup_from_mail(force=True))
         backup_layout.addWidget(self.backup_label)
         backup_layout.addWidget(self.backup_list)
         backup_layout.addWidget(self.backup_refresh_btn)
@@ -142,7 +151,6 @@ class DashboardPage(QWidget):
         self._mail_timer = QTimer(self)
         self._mail_timer.timeout.connect(self.refresh_backup_from_mail)
         self._mail_timer.start(BACKUP_MAIL_INTERVAL_MS)
-        from app.remote.state import client
         if not defer_load:
             self.refresh_async() if client() is not None else self.refresh()
 
@@ -158,11 +166,11 @@ class DashboardPage(QWidget):
             self._mail_checked_once = True
             self.refresh_backup_from_mail()
 
-    def refresh_backup_from_mail(self):
+    def refresh_backup_from_mail(self, *, force=False):
         if not self.is_admin or (self._backup_worker and self._backup_worker.isRunning()):
             return
         self.backup_refresh_btn.setEnabled(False)
-        self._backup_worker = BackupMailWorker(self)
+        self._backup_worker = BackupMailWorker(self, force=force)
         self._backup_worker.done.connect(self._backup_mail_done)
         self._backup_worker.start()
 
@@ -174,7 +182,6 @@ class DashboardPage(QWidget):
     def _refresh_backup(self):
         if not self.is_admin:
             return
-        from app.remote.state import client
         if client() is not None:
             self._backup_reads.submit(get_backup_status,self._render_backup,
                 lambda exc: logger.warning('Nie można odświeżyć statusu kopii: %s',exc),key='backup-status')
@@ -200,15 +207,28 @@ class DashboardPage(QWidget):
         reconcile_list(self.backup_list, entries, lambda entry: entry[0], render_backup)
 
     def refresh(self):
-        data = get_dashboard_data(self.pracownik_id)
+        try:
+            data = get_dashboard_data(self.pracownik_id)
+        except Exception as error:
+            self._load_failed(error)
+            return
         self._render_data(data)
 
     def refresh_async(self):
         actor_id = self.pracownik_id
-        self._refresh_jobs.submit(lambda: get_dashboard_data(actor_id), self._render_data,
-                                  lambda exc: logger.warning("Nie można odświeżyć pulpitu: %s", exc))
+        self._refresh_jobs.submit(lambda: get_dashboard_data(actor_id), self._render_data, self._load_failed,
+                                  key='dashboard')
+
+    def _load_failed(self, error):
+        logger.warning("Nie można odświeżyć pulpitu: %s", error)
+        connection = client()
+        detail = (' Zaktualizuj usługę Biuro na serwerze i zaloguj się ponownie.'
+                  if connection is not None and 'dashboard_date_counts' not in connection.server_features else '')
+        self.load_status.setText('Nie udało się odczytać danych Pulpitu.' + detail)
+        self.load_status.show()
 
     def _render_data(self, data):
+        self.load_status.hide()
         self.title.setText(f"Pulpit — rozliczany miesiąc {data['miesiac']}")
         for key, label in self.cards.items():
             label.setText(str(data.get(key, 0)))

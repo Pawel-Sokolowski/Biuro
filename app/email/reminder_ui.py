@@ -4,6 +4,7 @@ from PyQt6.QtWidgets import QDialog, QMessageBox, QInputDialog
 from app.utils.background import TaskRunner,CommandRunner
 from app.email.compose_dialog import ComposeDialog
 from app.email.email_storage import get_email_accounts_for_employee
+from app.email.signature import default_sender_id
 from app.services.manual_reminders import prepare,send
 
 
@@ -28,9 +29,13 @@ class ManualReminderController(QObject):
         self.button.setEnabled(False)
         def load():
             plan = prepare(kind,target_id,self.actor_id,month)
-            accounts = get_email_accounts_for_employee(self.actor_id)
+            sender_id = default_sender_id()
+            if sender_id is None:
+                raise ValueError('Ustaw główne konto do wysyłania w ustawieniach kont e-mail.')
+            accounts = [account for account in get_email_accounts_for_employee(self.actor_id)
+                        if account['id'] == sender_id]
             if not accounts:
-                raise ValueError('Przypisz pracownikowi konto pocztowe w ustawieniach, aby wysyłać przypomnienia.')
+                raise PermissionError('Przypisz pracownikowi główne konto do wysyłania, aby wysyłać przypomnienia.')
             return plan,accounts
         self.reader.submit(load,self.review,self.failed)
 

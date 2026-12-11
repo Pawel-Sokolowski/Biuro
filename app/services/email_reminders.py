@@ -280,8 +280,9 @@ def _reminder_outcome(sent, failed, mode='completed'):
 def run_reminder_batch(now=None, *, stop=None):
     """Return the outcome of the current automatic reminder pass."""
     from app.email.email_actions import send_email_smtp
+    from app.email.email_storage import get_account_info
+    from app.email.signature import default_sender_id
     from app.services.manual_reminders import lock_day, sent_manually_today
-    from app.utils.system_mailbox import get_system_account
     zone = ZoneInfo('Europe/Warsaw')
     fixed_now = now.astimezone(zone) if now is not None else None
     now = fixed_now or datetime.now(zone)
@@ -292,9 +293,10 @@ def run_reminder_batch(now=None, *, stop=None):
         return _reminder_outcome(0, 0, 'cancelled')
     if not rules:
         return _reminder_outcome(0, 0, 'idle')
-    account = get_system_account()
-    if not account or not account.get('aktywne'):
-        logger.warning('Przypomnienia: skonfiguruj konto systemowe w ustawieniach.')
+    sender_id = default_sender_id()
+    account = get_account_info(sender_id) if sender_id is not None else None
+    if not account or account.get('aktywne') == 0 or account.get('systemowe'):
+        logger.warning('Przypomnienia: ustaw aktywne konto pocztowe jako główne do wysyłania.')
         return _reminder_outcome(0, 0, 'not_configured')
     conn = get_conn()
     sent = failed = 0
@@ -363,9 +365,9 @@ def run_reminder_batch(now=None, *, stop=None):
                 conn.commit()
                 try:
                     if kind == 'documents':
-                        ok, error = send_email_smtp(account['id'], [], subject, body, bcc=recipients, save_copy=True)
+                        ok, error = send_email_smtp(sender_id, [], subject, body, bcc=recipients, save_copy=True)
                     else:
-                        ok, error = send_email_smtp(account['id'], recipients, subject, body, save_copy=True)
+                        ok, error = send_email_smtp(sender_id, recipients, subject, body, save_copy=True)
                 except Exception as exc:
                     ok, error = False, str(exc)
                 conn.execute("""UPDATE email_reminder_log SET status = %s, error = %s,

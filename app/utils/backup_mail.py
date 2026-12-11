@@ -98,7 +98,7 @@ def _backup_candidates(account_id):
     with get_conn() as conn:
         # Fetch a small group of titled reports first. Include recent messages
         # with other subjects for backup programs using a custom notification title.
-        subject = BACKUP_SUBJECT.replace("%", "%%")
+        subject = f"({BACKUP_SUBJECT} OR temat ILIKE '%cobian%')".replace("%", "%%")
         groups = []
         for condition, limit in ((subject, 12), (f"NOT COALESCE({subject}, false)", 5)):
             rows = conn.execute(f"""
@@ -107,11 +107,8 @@ def _backup_candidates(account_id):
                 WHERE w.konto_id = %s AND {ACTIVE_MAIL} AND {condition}
                 ORDER BY w.data DESC NULLS LAST, w.id DESC LIMIT %s
             """, (account_id, limit)).fetchall()
-            group = [dict(row, data_dt=_message_date(row["data"])) for row in rows]
-            group.sort(key=lambda row: ("enova" in (row["temat"] or "").casefold(), row["data_dt"], row["id"]),
-                       reverse=True)
-            groups.extend(group)
-    return groups
+            groups.extend(dict(row, data_dt=_message_date(row["data"])) for row in rows)
+    return sorted(groups, key=lambda row: (row["data_dt"], row["id"]), reverse=True)
 
 
 def find_latest_backup_mail() -> Optional[Dict[str, Any]]:

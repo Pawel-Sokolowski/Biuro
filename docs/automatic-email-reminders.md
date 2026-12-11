@@ -2,7 +2,9 @@
 
 W **Ustawienia → Poczta i powiadomienia → Automatyczne e-maile** administrator
 może włączyć osobno przypomnienia o dokumentach i płatnościach. Domyślnie obie
-reguły są wyłączone. Najpierw skonfiguruj konto nadawcy w **Konto systemowe i kalendarz**.
+reguły są wyłączone. W **Konta e-mail** wybierz nadawcę i kliknij **Ustaw jako
+główne do wysyłania**. Biuro używa tego konta do automatycznych i ręcznych
+przypomnień. Ręczna wysyłka wymaga dostępu pracownika do tego konta.
 
 - Dokumenty: termin za poprzedni miesiąc wynika z dnia dostarczania dokumentów
   w kartotece firmy. Domyślnie jest to 7. dzień następnego miesiąca. Domyślne
@@ -44,8 +46,8 @@ w następnym dozwolonym terminie.
 
 Zainstaluj komponent **Biuro Worker** z instalatora i skonfiguruj wspólną bazę
 PostgreSQL oraz klucz szyfrowania. W **Zadaniach** włącz worker i **Przypomnienia
-e-mail**, a w ustawieniach automatycznych e-maili odpowiednie reguły oraz konto
-systemowe. Ustawienia są wspólne z programem. Nie trzeba dodawać osobnego zadania
+e-mail**, a w ustawieniach automatycznych e-maili odpowiednie reguły. Główne konto
+do wysyłania jest wspólne z programem. Nie trzeba dodawać osobnego zadania
 Windows dla przypomnień. Szczegóły w [konfiguracji workera](worker-configuration.md).
 
 Historia w ustawieniach pokazuje 100 ostatnich prób. `sent` oznacza potwierdzoną

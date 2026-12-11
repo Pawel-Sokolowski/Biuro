@@ -565,6 +565,13 @@ class CompaniesSettings(QWidget):
         from app.utils.import_progress import run_import
         from app.utils.item_table import ItemTableModel
         from app.utils.table_records import TableRecord
+        from app.remote.state import client
+
+        connection = client()
+        if connection is not None and 'contract_register_authorizations' not in connection.server_features:
+            QMessageBox.information(self, 'Import rejestru umów',
+                                    'Zaktualizuj serwer Biuro i zaloguj się ponownie, aby importować pełnomocnictwa UPL i PEL.')
+            return
 
         path, _ = QFileDialog.getOpenFileName(self, "Wybierz rejestr umów", "", "Excel (*.xlsx *.xlsm)")
         if not path:

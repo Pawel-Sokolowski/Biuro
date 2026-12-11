@@ -15,6 +15,14 @@ LOG = """  2026-10-15 01:15 The file "E:\\backup_baz\\Alfa_S_C__20261014.BAK" ha
     2026-10-15 01:16 The file "E:\\backup_baz\\Nowak_Anna_20261014.BAK" has been compressed
     2026-10-15 01:16 Compressing the file "E:\\backup_baz\\Wisniewska_Ewa_20261014.BAK" into "\\\\nas6t\\backup\\x.zip"
 """
+COBIAN_LOG = r'''This is an automatic mail message from Cobian Reflector.
+Cobian Reflector 2026-12-10.txt
+    2026-12-10 22:30:01 Backing up the task "enova"
+Cobian Reflector 2026-12-11.txt
+    2026-12-11 00:30:01 The directory "E:\backup_baz" is being added to the monolithic archive...
+    2026-12-11 00:30:24 The file "E:\backup_baz\Alfa_S_C__20261210.BAK" has been added to the monolithic archive.
+    2026-12-11 00:30:48 The file "E:\backup_baz\Kowalski_Jan_20261210.BAK" has been added to the monolithic archive.
+'''
 
 
 def plain_message(body):
@@ -27,6 +35,12 @@ def plain_message(body):
 class MailBodyTests(unittest.TestCase):
     def test_plain_body(self):
         self.assertIn("Kowalski_Jan", backup_mail.message_log_text(plain_message(LOG)))
+
+    def test_reads_files_added_to_cobian_archive_after_midnight(self):
+        parsed = parse_backup_log(backup_mail.message_log_text(plain_message(COBIAN_LOG)))
+        self.assertEqual(parsed['files'], 2)
+        self.assertEqual(str(parsed['last_success']), '2026-12-11 00:30:48')
+        self.assertEqual(str(parsed['databases']['Alfa_S_C']['file_date']), '2026-12-10')
 
     def test_html_body_keeps_lines(self):
         msg = EmailMessage()
@@ -137,6 +151,22 @@ class MailRefreshTests(DbTestCase):
         self.assertEqual(get_setting("backup_mail_ref"), "1:mail:3")
         set_setting("backup_log_path", "/missing/backup.log")
         self.assertTrue(get_backup_status()["ostatnia_kopia"])
+
+    def test_new_cobian_report_supersedes_cached_report_with_enova_in_subject(self):
+        from app.utils.backup_status import stored_backup_dates
+
+        company = self.make_company('ALFA S.C.')
+        with get_conn() as conn:
+            conn.execute("UPDATE wiadomosci_email SET temat='Backup ENOVA' WHERE uid='3'")
+            conn.execute("INSERT INTO wiadomosci_email(konto_id, folder_id, uid, temat, data) "
+                         "VALUES (1, 1, '4', 'Cobian Reflector', '2026-12-11 04:00')")
+        set_setting('backup_mail_ref', '1:mail:3')
+        set_setting('backup_mail_log_text', LOG)
+        with mock.patch('app.email.email_sync.fetch_message_from_imap', return_value=plain_message(COBIAN_LOG)) as fetch:
+            result = backup_mail.refresh_backup_log_from_mail(sync_headers=False)
+        self.assertTrue(result['ok'])
+        self.assertEqual(fetch.call_args.args[2], '4')
+        self.assertEqual(stored_backup_dates()[company], ('2026-12-10', '2026-12-11 00:30'))
 
     def test_missing_account_reports_clearly(self):
         conn = get_conn()

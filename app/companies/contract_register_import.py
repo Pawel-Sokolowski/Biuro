@@ -31,7 +31,8 @@ COLUMNS = {
     'upl': 'UPL', 'pel': 'PEL', 'ceidg': 'CEIDG', 'saldeo': 'Saldeo',
 }
 REMARK_HEADERS = {'uwagi', 'uwagi wycofanie pelnomonictw', 'uwagi wycofanie pelnomocnictw'}
-INITIALS = r'[^\W\d_]{2}\b'
+INITIALS = r'[^\W\d_]{2,3}\b'
+AUTHORIZATION_COLUMNS = {'upl': 37, 'pel': 38}  # Excel AL and AM
 REVOCATION = re.compile(rf'\b(PEL[-_ ]?O|OPL(?:-1)?)[-_ ]+({INITIALS}(?:\s*(?:,|\bi\b)\s*{INITIALS})*)',
                         re.IGNORECASE)
 POLISH = str.maketrans('ł', 'l')
@@ -83,6 +84,18 @@ def _header(values):
     return None
 
 
+def _field_columns(name_column, keys):
+    columns = [(index, key) for index, key in enumerate(keys) if key and index != name_column and key != 'lp']
+    # In the full register, prefer AL/AM over duplicate headings elsewhere.
+    # AN (CEIDG) identifies the layout when the authorization headers are blank.
+    for key, index in AUTHORIZATION_COLUMNS.items():
+        heading = keys[index]
+        if heading == key or (keys[39] == 'ceidg' and heading in ('', f'{key} 1', f'{key}1')):
+            columns = [(column, field) for column, field in columns if field != key and column != index]
+            columns.append((index, key))
+    return sorted(columns)
+
+
 def _load_rows(filepath):
     source = Path(filepath)
     if source.suffix.lower() not in ('.xlsx', '.xlsm'):
@@ -106,8 +119,7 @@ def _load_rows(filepath):
                 continue
             found_header = True
             name_column, keys = header
-            field_columns = [(index, key) for index, key in enumerate(keys)
-                             if key and key != keys[name_column] and key != 'lp']
+            field_columns = _field_columns(name_column, keys)
             for number, values in rows:
                 name = _text(values[name_column])
                 fields = {key: text for index, key in field_columns if (text := _text(values[index]))}
@@ -193,7 +205,9 @@ def _authorization_updates(rows, employees, granted):
                        for label, markers in REVOCATION.findall(remarks.upper())
                        for initials in re.findall(INITIALS, markers))
         for typ in PELNOMOCNICTWO_TYPES:
-            initials_by_type[typ].update(filter(None, re.split(r'[,.;/\s]+', fields.get(typ.lower(), '').upper())))
+            value = normalize('NFC', fields.get(typ.lower(), '').upper())
+            initials_by_type[typ].update(token for token in re.split(r'[,.;/\s]+', value)
+                                         if re.fullmatch(INITIALS, token))
     assignments = []
     messages = []
     for typ, initials_list in initials_by_type.items():
@@ -255,7 +269,12 @@ def _build_plan(conn, source_rows):
             known[note['firma_id']].add(note['tresc'])
         if any(fields.get('upl') or fields.get('pel') for rows in grouped.values() for fields in rows):
             for entry in conn.execute('SELECT id, imie, nazwisko FROM pracownicy WHERE COALESCE(aktywny, 1) = 1 ORDER BY id'):
-                employees[employee_initials(entry['imie'], entry['nazwisko'])].append(entry['id'])
+                names = re.findall(r'[^\W\d_]+', f"{entry['imie'] or ''} {entry['nazwisko'] or ''}")
+                aliases = {employee_initials(entry['imie'], entry['nazwisko'])}
+                if len(names) == 3:
+                    aliases.add(''.join(name[0] for name in names).upper())
+                for alias in aliases:
+                    employees[normalize('NFC', alias)].append(entry['id'])
             for entry in conn.execute(
                 'SELECT firma_id, typ, pracownik_id FROM pelnomocnictwa WHERE firma_id = ANY(%s)', (sorted(grouped),),
             ):

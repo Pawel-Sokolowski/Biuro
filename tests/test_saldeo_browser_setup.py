@@ -49,7 +49,7 @@ class BrowserSetupTests(TestCase):
 
 
 class HistoryReadTests(TestCase):
-    def run_history(self, *, empty_marker=False):
+    def run_history(self, *, empty_marker=False, last_page=1, max_pages=1):
         from types import SimpleNamespace
         from app.integrations.saldeo_web.browser import read_history
         from app.integrations.saldeo_web.settings import DEFAULTS
@@ -69,7 +69,7 @@ class HistoryReadTests(TestCase):
         paginator.nth.return_value = paginator
         paginator.input_value.return_value = '1'
         paginator.evaluate.return_value = 'input'
-        paginator.get_attribute.return_value = '1'
+        paginator.get_attribute.return_value = str(last_page)
         paginator.is_visible.return_value = True
         page.locator.side_effect = lambda selector: {
             DEFAULTS['logged_in_selector']: marker,
@@ -81,7 +81,8 @@ class HistoryReadTests(TestCase):
         context.pages = [page]
         playwright = MagicMock()
         playwright.return_value.__enter__.return_value.chromium.launch_persistent_context.return_value = context
-        config = {**DEFAULTS, 'enabled': True, 'empty_selector': '#empty' if empty_marker else ''}
+        config = {**DEFAULTS, 'enabled': True, 'max_pages': max_pages,
+                  'empty_selector': '#empty' if empty_marker else ''}
         updates = []
         with patch.dict('sys.modules', {
             'playwright.sync_api': SimpleNamespace(sync_playwright=playwright),
@@ -101,6 +102,15 @@ class HistoryReadTests(TestCase):
     def test_configured_empty_history_marker_allows_confirmed_empty_result(self):
         result, _updates, _context = self.run_history(empty_marker=True)
         self.assertEqual((result['state'], result['pages'], result['rows_seen']), ('ok', 1, 0))
+
+    def test_page_limit_does_not_open_another_page_or_pause(self):
+        result, updates, context = self.run_history(empty_marker=True, last_page=2)
+        self.assertEqual((result['state'], result['reason'], result['pages']), ('partial', 'page_limit', 1))
+        self.assertEqual(updates[-1][0], 'page_limit')
+        page = context.pages[0]
+        paginator = page.locator('input[qa-id="paginatorPage"]')
+        paginator.press.assert_not_called()
+        page.wait_for_timeout.assert_not_called()
 
     def test_history_reads_beyond_the_old_twenty_page_default_until_last_page(self):
         from types import SimpleNamespace
@@ -149,7 +159,7 @@ class HistoryReadTests(TestCase):
         from app.integrations.saldeo_web.browser import _next_page
         page = Mock()
         page.locator.return_value.first.count.return_value = 0
-        self.assertIsNone(_next_page(page, {'next_selector': '#next', 'item_selector': '.row'}, []))
+        self.assertIsNone(_next_page(page, {'next_selector': '#next', 'item_selector': '.row'}))
 
     def test_failed_page_change_is_not_mistaken_for_the_last_page(self):
         from app.integrations.saldeo_web.browser import _next_page
@@ -170,7 +180,7 @@ class HistoryReadTests(TestCase):
         }[selector]
         page.wait_for_function.side_effect = TimeoutError('page did not change')
         with self.assertRaisesRegex(TimeoutError, 'page did not change'):
-            _next_page(page, {'next_selector': '#page', 'item_selector': '.row'}, [])
+            _next_page(page, {'next_selector': '#page', 'item_selector': '.row'})
 
     def test_paginator_page_number_is_used_as_the_loop_marker(self):
         from app.integrations.saldeo_web.browser import _history_page_marker

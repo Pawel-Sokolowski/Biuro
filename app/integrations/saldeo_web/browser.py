@@ -145,7 +145,7 @@ def read_history(config, stop=None, progress=None):
                     summary_page.close()
             if config.get('open_selector'):
                 page.locator(config['open_selector']).first.click()
-            for _ in range(config['max_pages']):
+            while True:
                 if stop and stop.is_set():
                     report('interrupted')
                     return result('interrupted', reason='stopped')
@@ -221,21 +221,23 @@ def read_history(config, stop=None, progress=None):
                 if not config['next_selector']:
                     # Explicitly partial: absence of a configured paginator does not prove full history.
                     return result('partial', reason='paginator_not_configured')
-                has_next_page = _next_page(page, config, items)
+                advance = pages < config['max_pages']
+                has_next_page = _next_page(page, config, advance=advance)
                 if has_next_page is None:
                     report('paginator_not_found')
                     return result('partial', reason='paginator_not_found')
                 if not has_next_page:
                     report('history_complete')
                     return result('ok')
+                if not advance:
+                    report('page_limit')
+                    return result('partial', reason='page_limit')
                 if stop:
                     if stop.wait(config['pause_seconds']):
                         report('interrupted')
                         return result('interrupted', reason='stopped')
                 else:
                     page.wait_for_timeout(config['pause_seconds'] * 1000)
-            report('page_limit')
-            return result('partial', reason='page_limit')
         finally:
             context.close()
 
@@ -483,8 +485,10 @@ def _verify_operation(page, config, operation, *, today=None):
     return completions, reason, restored and not pair_restore_failed
 
 
-def _next_page(page, config, items):
-    """Advance a page; False means complete and None means the control is missing.
+def _next_page(page, config, *, advance=True):
+    """Check for a next page and optionally open it.
+
+    False means complete and None means the control could not be verified.
 
     Saldeo has two paginators: a page-number input (qa-id=paginatorPage with a max) and,
     for custom views, a next/prev button. Both are supported so an existing installation
@@ -493,7 +497,8 @@ def _next_page(page, config, items):
     control = page.locator(config['next_selector']).first
     if not control.count() or not control.is_visible():
         return None
-    if control.evaluate('e => e.tagName.toLowerCase()') == 'input':
+    is_input = control.evaluate('e => e.tagName.toLowerCase()') == 'input'
+    if is_input:
         maximum = str(control.get_attribute('max') or '').strip()
         current = str(control.input_value() or '1').strip()
         paginators = page.locator('input[qa-id="paginatorPage"]')
@@ -505,19 +510,17 @@ def _next_page(page, config, items):
                 return None
         if maximum.isdigit() and current.isdigit() and int(current) >= int(maximum):
             return False
-        previous = page.locator(config['item_selector']).all_inner_texts()
+    elif control.is_disabled() or control.get_attribute('aria-disabled') == 'true':
+        return False
+    if not advance:
+        return True
+    previous = page.locator(config['item_selector']).all_inner_texts()
+    if is_input:
         next_page = str(int(current) + 1 if current.isdigit() else 2)
         control.fill(next_page)
         control.press('Enter')
-        page.wait_for_function('''s => {
-            const rows = JSON.stringify(Array.from(document.querySelectorAll(s.selector)).map(e=>e.innerText));
-            return rows !== JSON.stringify(s.previous);
-        }''', arg={'selector': config['item_selector'], 'previous': previous})
-        return True
-    if control.is_disabled() or control.get_attribute('aria-disabled') == 'true':
-        return False
-    previous = page.locator(config['item_selector']).all_inner_texts()
-    control.click()
+    else:
+        control.click()
     page.wait_for_function('''s => JSON.stringify(Array.from(document.querySelectorAll(s.selector)).map(e=>e.innerText)) !== JSON.stringify(s.previous)''',
                            arg={'selector': config['item_selector'], 'previous': previous})
     return True

@@ -126,6 +126,7 @@ def enable_header_sort(
     view,
     *legacy_indicator_headers,
     indicator_headers=(),
+    exclude_columns=(),
 ):
     """
     Enable guarded sorting on the main table header.
@@ -178,6 +179,8 @@ def enable_header_sort(
     main_header.setSectionsClickable(True)
 
     def sort_from_main_header(column):
+        if column in exclude_columns:
+            return
         apply_header_sort(
             view,
             column=column,

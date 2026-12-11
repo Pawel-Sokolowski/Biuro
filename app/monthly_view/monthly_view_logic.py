@@ -279,7 +279,7 @@ class MonthlyViewLogic:
 
         sql = f"""
             WITH selected_firms AS (SELECT f.id FROM firmy f {where})
-            SELECT f.id, {company_label_sql('f')} AS nazwa,
+            SELECT f.id, {company_label_sql('f')} AS nazwa, f.numer_klienta,
                    {short_company_name_sql('f')} AS nazwa_podstawowa,
                    f.status, f.uslugi_zawieszone, f.ksiegowa_id, f.kadrowa_id,
                    f.nip, f.data_koniec_zus_start, f.data_koniec_zus_pref, f.data_koniec_maly_zus,

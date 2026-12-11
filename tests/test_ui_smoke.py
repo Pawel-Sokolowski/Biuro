@@ -37,7 +37,7 @@ class ServerLoginAddressTests(unittest.TestCase):
                 mock.patch('app.remote.login_ui.QTimer.singleShot'),
                 mock.patch.object(sys, 'frozen', True, create=True),
                 mock.patch.object(sys, 'executable', str(root / 'Biuro.exe')),
-                mock.patch.dict(os.environ, {'BIO_SERVER_URL': ''}),
+                mock.patch.dict(os.environ, {'BIO_SERVER_URL': '', 'LOCALAPPDATA': ''}),
             ):
                 settings_type.Format = QSettings.Format
                 settings_type.side_effect = lambda org, app: preferences if org == 'Biuro' else QSettings(org, app)
@@ -46,6 +46,38 @@ class ServerLoginAddressTests(unittest.TestCase):
                 self.assertEqual(ServerLoginDialog().server.text(), 'https://override.example:8443')
                 preferences.setValue('office_server', 'https://saved.example:8443')
                 self.assertEqual(ServerLoginDialog().server.text(), 'https://saved.example:8443')
+
+    def test_server_address_and_http_choice_survive_a_fresh_install_profile(self):
+        from app.remote.login_ui import ServerLoginDialog
+
+        address = 'http://192.168.1.116:8443'
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            profiles = [QSettings(str(root / 'first.ini'), QSettings.Format.IniFormat)]
+            with (
+                mock.patch('app.remote.login_ui.QSettings') as settings_type,
+                mock.patch('app.remote.login_ui.QTimer.singleShot'),
+                mock.patch('app.remote.login_ui.configure'),
+                mock.patch.object(sys, 'frozen', True, create=True),
+                mock.patch.object(sys, 'executable', str(root / 'old' / 'Biuro.exe')),
+                mock.patch.dict(os.environ, {'BIO_SERVER_URL': '', 'LOCALAPPDATA': directory}),
+            ):
+                settings_type.Format = QSettings.Format
+                settings_type.side_effect = lambda org, app: profiles[-1] if org == 'Biuro' else QSettings(org, app)
+                dialog = ServerLoginDialog()
+                dialog.allow_http.setChecked(True)
+                dialog.email.setText('pracownik@example.test')
+                dialog.connected(mock.Mock(server=address, employee_id=1), store=False)
+
+                profiles.append(QSettings(str(root / 'second.ini'), QSettings.Format.IniFormat))
+                sys.executable = str(root / 'new' / 'Biuro.exe')
+                updated = ServerLoginDialog()
+                self.assertEqual(updated.server.text(), address)
+                self.assertTrue(updated.allow_http.isChecked())
+                updated.close()
+
+            saved = QSettings(str(root / 'Biuro' / 'office-login.ini'), QSettings.Format.IniFormat)
+            self.assertEqual(saved.allKeys(), ['Office/AllowPlainHttp', 'Office/ServerUrl'])
 
     def test_http_requires_and_uses_the_login_dialog_opt_in(self):
         from app.remote.login_ui import ServerLoginDialog
@@ -57,7 +89,7 @@ class ServerLoginAddressTests(unittest.TestCase):
                 mock.patch('app.remote.login_ui.QSettings') as settings_type,
                 mock.patch('app.remote.login_ui.QTimer.singleShot'),
                 mock.patch('app.remote.login_ui.allow_plain_http', return_value=False),
-                mock.patch.dict(os.environ, {'BIO_SERVER_URL': ''}),
+                mock.patch.dict(os.environ, {'BIO_SERVER_URL': '', 'LOCALAPPDATA': ''}),
             ):
                 settings_type.Format = QSettings.Format
                 settings_type.side_effect = lambda org, app: preferences
@@ -97,6 +129,40 @@ class UiSmokeTests(DbTestCase):
             self.addCleanup(patcher.stop)
         self.emp = self.make_employee()
         self.firma = self.make_company("Alfa")
+
+    def test_monthly_numbering_tracks_filters_and_client_number_stays_with_company(self):
+        from app.db.dao_monthly import save_month_status
+        from app.monthly_view.monthly_view_ui import MonthlyViewPage
+        from tests.test_review_optimizations import wait_until
+
+        first = self.make_company('Delta', numer_klienta='5-S', ksiegowa_id=self.emp)
+        second = self.make_company('Echo', numer_klienta='07-K', ksiegowa_id=self.emp)
+        page = MonthlyViewPage(self.emp)
+        self.addCleanup(page.close)
+        self.assertTrue(wait_until(lambda: not page._monthly_reads._jobs))
+        month = page.month_combo.monthText()
+        save_month_status(second, month, {'etap': 'Zaksięgowane'})
+        page._reload_rows()
+        self.assertTrue(wait_until(lambda: not page._monthly_reads._jobs))
+
+        model = page.model_ks
+        header = page.table_ks.horizontalHeader()
+        captions = [model.headerData(header.logicalIndex(index), Qt.Orientation.Horizontal) for index in range(5)]
+        self.assertEqual(captions, ['LP.', 'Firma', 'Nr klienta', 'VAT', 'EU'])
+        self.assertEqual(page.company_count_label.text(), 'Firmy: 2')
+        self.assertEqual([model.index(row, model.COL_POSITION).data() for row in range(2)], [1, 2])
+        header.sectionDoubleClicked.emit(0)
+        header.sectionDoubleClicked.emit(0)
+        self.assertEqual([model.get_row(row)['id'] for row in range(2)], [second, first])
+        self.assertEqual([model.index(row, model.COL_CLIENT_NUMBER).data() for row in range(2)], ['07-K', '5-S'])
+        self.assertEqual([model.index(row, model.COL_POSITION).data() for row in range(2)], [1, 2])
+        header.sectionDoubleClicked.emit(model.COL_POSITION)
+        self.assertEqual(header.sortIndicatorSection(), 0)
+
+        page.stage_combo.setCurrentText('Zaksięgowane')
+        self.assertEqual(page.company_count_label.text(), 'Firmy: 1')
+        self.assertEqual(model.get_row(0)['id'], second)
+        self.assertEqual(model.index(0, model.COL_POSITION).data(), 1)
 
     def test_dashboard_shows_live_data(self):
         from app.dashboard.dashboard_ui import DashboardPage

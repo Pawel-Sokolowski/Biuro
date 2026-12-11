@@ -619,7 +619,12 @@ class MonthlyViewPage(QWidget):
         font = self.activity_label.font()
         font.setBold(True)
         self.activity_label.setFont(font)
-        main_layout.addWidget(self.activity_label)
+        counters = QHBoxLayout()
+        counters.addWidget(self.activity_label)
+        self.company_count_label = QLabel('Firmy: 0')
+        counters.addWidget(self.company_count_label)
+        counters.addStretch()
+        main_layout.addLayout(counters)
 
         self.tabs = QTabWidget()
         main_layout.addWidget(self.tabs)
@@ -649,7 +654,8 @@ class MonthlyViewPage(QWidget):
         self.table_kadry.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.tabs.addTab(self.table_kadry, "Kadry")
         for table in (self.table_ks, self.table_kadry):
-            enable_header_sort(table)
+            table.verticalHeader().hide()
+            enable_header_sort(table, exclude_columns=(table.model().COL_POSITION,))
         self.model_ks.layoutChanged.connect(self._resize_accounting_rows)
 
         self.table_ks.setItemDelegateForColumn(7, IconButtonDelegate(self.table_ks, "start.png", "stoper_ks"))
@@ -754,10 +760,10 @@ class MonthlyViewPage(QWidget):
             etap_width = max(metrics.horizontalAdvance(text) for text in ETAP_CHOICES) + 40
             header.setSectionResizeMode(etap_col, QHeaderView.ResizeMode.Fixed)
             table.setColumnWidth(etap_col, etap_width)
-            vat_cols = table.model()._vat_cols()
-            if vat_cols:
-                header.moveSection(header.visualIndex(vat_cols[0]), 1)
-                header.moveSection(header.visualIndex(vat_cols[1]), 2)
+            model = table.model()
+            first_columns = (model.COL_POSITION, 0, model.COL_CLIENT_NUMBER, *model._vat_cols())
+            for position, column in enumerate(first_columns):
+                header.moveSection(header.visualIndex(column), position)
 
     def _load_initial_data(self):
         try:
@@ -852,6 +858,7 @@ class MonthlyViewPage(QWidget):
         self.btn_remind_documents.setVisible(not whole)
         self.tabs.setVisible(not whole)
         self.activity_label.setVisible(not whole)
+        self.company_count_label.setVisible(not whole)
         self.year_end_page.setVisible(whole)
         if whole:
             self._monthly_reads.invalidate()
@@ -876,6 +883,7 @@ class MonthlyViewPage(QWidget):
             return
         if index not in self._months_by_tab:
             return
+        self._show_company_count()
         month = self._months_by_tab[index]
         if self.month_combo.currentText() != month and not self.month_combo.isWholeYear():
             self.month_combo.setCurrentText(month)
@@ -987,6 +995,11 @@ class MonthlyViewPage(QWidget):
             self._resize_accounting_rows()
         total = sum(int(r.get("ilosc_dok") or 0) for r in ks_rows)
         self.activity_label.setText(f"Aktywność pracownika: {total}")
+        self._show_company_count()
+
+    def _show_company_count(self):
+        model = self.model_kadry if self.tabs.currentIndex() == 1 else self.model_ks
+        self.company_count_label.setText(f'Firmy: {model.rowCount()}')
 
     def _stage_matches(self, row: Dict[str, Any], stage_field: str) -> bool:
         choice = self.stage_combo.currentText()

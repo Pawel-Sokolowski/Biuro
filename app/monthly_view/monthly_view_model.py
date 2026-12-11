@@ -22,6 +22,9 @@ class MonthlyViewModel(QAbstractTableModel):
         self._sort = None
         self.COL_DOCS = 3 if mode == "ksiegowosc" else 1
         self.COL_ETAP = 4 if mode == "ksiegowosc" else 2
+        # Keep the existing logical columns for delegates and their edit actions.
+        self.COL_CLIENT_NUMBER = 14 if mode == "ksiegowosc" else 13
+        self.COL_POSITION = self.COL_CLIENT_NUMBER + 1
 
     def set_rows(self, rows: List[Dict[str, Any]]):
         if self._sort is not None:
@@ -69,7 +72,7 @@ class MonthlyViewModel(QAbstractTableModel):
                       reverse=order == DESCENDING)
 
     def sort(self, column, order=Qt.SortOrder.AscendingOrder):
-        if not 0 <= column < self.columnCount():
+        if not 0 <= column < self.columnCount() or column == self.COL_POSITION:
             return
         self._sort = column, order
         rows = self._sorted_rows(self._rows, column, order)
@@ -119,7 +122,7 @@ class MonthlyViewModel(QAbstractTableModel):
         return len(self._rows)
 
     def columnCount(self, parent: QModelIndex = QModelIndex()) -> int:
-        return 14 if self._mode == "ksiegowosc" else 13
+        return self.COL_POSITION + 1
 
     def _vat_cols(self):
         return (12, 13) if self._mode == "ksiegowosc" else ()
@@ -144,6 +147,8 @@ class MonthlyViewModel(QAbstractTableModel):
         return QVariant()
 
     def _display_value(self, row, col):
+        if col == self.COL_CLIENT_NUMBER:
+            return row.get('numer_klienta') or ''
         if col == 0:
             if self._mode == 'kadry' and row.get('nazwa_podstawowa'):
                 return row['nazwa_podstawowa']
@@ -170,6 +175,11 @@ class MonthlyViewModel(QAbstractTableModel):
 
         row = self._rows[index.row()]
         col = index.column()
+        if col == self.COL_POSITION:
+            if role == Qt.ItemDataRole.DisplayRole:
+                return index.row() + 1
+            if role == Qt.ItemDataRole.TextAlignmentRole:
+                return Qt.AlignmentFlag.AlignCenter
 
         if col == 0 and role == Qt.ItemDataRole.ToolTipRole:
             details = []
@@ -253,6 +263,10 @@ class MonthlyViewModel(QAbstractTableModel):
         if role != Qt.ItemDataRole.DisplayRole:
             return QVariant()
         if orientation == Qt.Orientation.Horizontal:
+            if section == self.COL_POSITION:
+                return 'LP.'
+            if section == self.COL_CLIENT_NUMBER:
+                return 'Nr klienta'
             if self._mode == "ksiegowosc":
                 headers = ["Firma", "Nr faktury", "Zapłacona", "Komplet", "Etap", "Ilość dokumentów", "Czas", "Stoper", "Notatki", "Usługa", "Edytuj", "⋯", "VAT", "EU"]
             else:

@@ -1,14 +1,40 @@
 """Regresja: raporty księgowości liczą dokumenty niezależnie od limitu firmy."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import unittest
 from unittest.mock import Mock, patch
 
+from app.config import schema_context
 from app.db.dao_conn import get_conn
 from app.db.dao_monthly import save_month_status
-from app.reports.reports_logic import annual_document_limit_check, build_report, build_yearly_report
+from app.reports.reports_logic import (
+    annual_document_limit_check, build_report, build_yearly_report, generate_annual_document_limit_activities,
+)
 from tests.base import DbTestCase, QT_APP
 
 
 class AnnualDocumentLimitReportTests(unittest.TestCase):
+    @unittest.skipUnless(QT_APP, "Requires Qt")
+    def test_generate_button_uses_the_report_year_and_selected_billing_month(self):
+        from app.accounting.annual_document_limit_ui import AnnualDocumentLimitPanel
+
+        panel = AnnualDocumentLimitPanel(42)
+        self.addCleanup(panel.close)
+        with patch.object(panel.reader, 'submit'):
+            panel.year.setValue(2025)
+        self.assertEqual(panel.billing_month.monthText(), '2026-01')
+        panel.billing_month.setCurrentText('2026-02')
+        response = {'created': 1, 'existing': 0, 'missing_prices': ['Bez stawki']}
+        with patch('app.accounting.annual_document_limit_ui.generate_annual_document_limit_activities',
+                   return_value=response) as generate, patch.object(panel.writer, 'submit') as submit:
+            panel.generate_button.click()
+            work, done, _ = submit.call_args.args
+            self.assertFalse(panel.generate_button.isEnabled())
+            done(work())
+        generate.assert_called_once_with(42, 2025, '2026-02')
+        self.assertTrue(panel.generate_button.isEnabled())
+        self.assertIn('Bez stawki', panel.generation_status.text())
+
     @unittest.skipUnless(QT_APP, "Requires Qt")
     def test_panel_shows_yearly_allowance_with_older_server_payload(self):
         from app.accounting.annual_document_limit_ui import AnnualDocumentLimitPanel
@@ -153,6 +179,72 @@ class AccountingDocumentReportsTests(DbTestCase):
         report = annual_document_limit_check(1, 2026)
         row = next(item for item in report['companies'] if item['id'] == company)
         self.assertEqual(row['dokumenty'], 2)
+
+    def test_annual_overage_creates_only_billable_prepaid_activities_once(self):
+        from app.db.dao_invoices import get_invoice_for_company_month, get_invoice_positions
+        from app.db.dao_services import list_extra_activities
+        from app.invoices.faktury_logic import FakturyLogic
+
+        with get_conn() as conn:
+            conn.execute("INSERT INTO cenniki(klucz, cena_netto_ksiegowosc, cena_za_dokument_ponad_limit) "
+                         "VALUES ('Roczny', 450, 3.25)")
+            actor = conn.execute('SELECT id FROM pracownicy WHERE is_admin = 1').fetchone()[0]
+        prepaid = self.make_company('Opłacona z góry', fakturowac=0, limit_dokumentow=100,
+                                    cena_ponad_limit=2.5, glowny_cennik='Roczny')
+        from_catalogue = self.make_company('Stawka z cennika', fakturowac=0, limit_dokumentow=100,
+                                           glowny_cennik='Roczny')
+        regular = self.make_company('Miesięczne faktury', fakturowac=1, limit_dokumentow=100,
+                                    glowny_cennik='Roczny')
+        within_limit = self.make_company('W limicie', fakturowac=0, limit_dokumentow=100, cena_ponad_limit=5)
+        without_rate = self.make_company('Bez stawki', fakturowac=0, limit_dokumentow=100)
+        for company in (prepaid, from_catalogue, regular, without_rate):
+            self._status(company, '2026-01', 1208)
+        self._status(within_limit, '2026-01', 1200)
+        self._status(self.firma_bez_limitu, '2026-01', 1400)
+
+        billing_month = '2027-01'
+        result = generate_annual_document_limit_activities(actor, 2026, billing_month)
+        self.assertEqual(result, {'created': 2, 'existing': 0, 'missing_prices': ['Bez stawki']})
+        activities = {item['firma_id']: item for item in list_extra_activities(actor)}
+        self.assertEqual(set(activities), {prepaid, from_catalogue})
+        for company, price in ((prepaid, 2.5), (from_catalogue, 3.25)):
+            item = activities[company]
+            self.assertEqual(item['nazwa'], 'Roczne rozliczenie limitu dokumentów')
+            self.assertEqual((item['miesiac'], item['ilosc'], item['cena_netto'], item['fakturowac'], item['state']),
+                             (billing_month, 8, price, 1, 'done'))
+        self.assertIsNone(get_invoice_for_company_month(prepaid, billing_month))
+
+        logic = FakturyLogic()
+        invoices = logic.generate_and_save_invoices_for_month(billing_month, firma_id=prepaid)
+        self.assertEqual((invoices['created'], invoices['errors']), (1, []))
+        invoice = get_invoice_for_company_month(prepaid, billing_month)
+        positions = get_invoice_positions(invoice['id'])
+        self.assertEqual([(line['extra_service_row_id'], line['netto']) for line in positions],
+                         [(activities[prepaid]['id'], 20.0)])
+        monthly = logic.generate_invoice_positions(regular, '2026-02')
+        self.assertEqual([line['ilosc'] for line in monthly if line['nazwa'].startswith('Cena ponad limit')], [1108])
+
+        repeated = generate_annual_document_limit_activities(actor, 2026, '2027-02')
+        self.assertEqual(repeated, {'created': 0, 'existing': 2, 'missing_prices': ['Bez stawki']})
+        self.assertEqual(len(list_extra_activities(actor)), 2)
+
+    def test_concurrent_generation_with_different_billing_months_creates_one_activity(self):
+        company = self.make_company('Rozliczenie równoległe', fakturowac=0, limit_dokumentow=100, cena_ponad_limit=2)
+        self._status(company, '2026-01', 1201)
+        with get_conn() as conn:
+            actor = conn.execute('SELECT id FROM pracownicy WHERE is_admin = 1').fetchone()[0]
+        ready = Barrier(2, timeout=10)
+
+        def generate(month):
+            with schema_context(self.schema_name):
+                ready.wait()
+                return generate_annual_document_limit_activities(actor, 2026, month)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(generate, ['2027-01', '2027-02']))
+        self.assertCountEqual([(result['created'], result['existing']) for result in results], [(1, 0), (0, 1)])
+        with get_conn() as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM zadania WHERE firma_id = %s', (company,)).fetchone()[0], 1)
 
 
 if __name__ == "__main__":

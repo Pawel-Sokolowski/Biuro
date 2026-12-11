@@ -8,8 +8,11 @@ from PyQt6.QtWidgets import (
 )
 
 from app.companies.company_names import company_display_name
+from app.monthly_view.month_picker import MonthPicker
 from app.remote.state import client
-from app.reports.reports_logic import annual_document_limit_check, annual_document_limit_totals
+from app.reports.reports_logic import (
+    annual_document_limit_check, annual_document_limit_totals, generate_annual_document_limit_activities,
+)
 from app.utils.background import TaskRunner
 from app.utils.frozen_table import FrozenFirstColumnTable
 from app.utils.table_sorting import SortableItem, apply_header_sort
@@ -20,6 +23,7 @@ class AnnualDocumentLimitPanel(QWidget):
         super().__init__(parent)
         self.actor_id = actor_id
         self.reader = TaskRunner(self)
+        self.writer = TaskRunner(self)
         self.rows = []
         self.query = []
 
@@ -29,7 +33,6 @@ class AnnualDocumentLimitPanel(QWidget):
         self.year = QSpinBox()
         self.year.setRange(2000, 2100)
         self.year.setValue(datetime.now(ZoneInfo('Europe/Warsaw')).year)
-        self.year.valueChanged.connect(self.refresh)
         filters.addWidget(self.year)
         refresh = QPushButton('Odśwież')
         refresh.clicked.connect(self.refresh)
@@ -50,6 +53,52 @@ class AnnualDocumentLimitPanel(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table)
+
+        actions = QHBoxLayout()
+        actions.addWidget(QLabel('Miesiąc fakturowania:'))
+        self.billing_month = MonthPicker(f'{self.year.value() + 1}-01')
+        actions.addWidget(self.billing_month)
+        self.generate_button = QPushButton('Wygeneruj roczne dopłaty')
+        self.generate_button.setToolTip('Obejmuje wszystkie firmy z wyłączoną opcją „Fakturować” i przekroczonym limitem rocznym.')
+        self.generate_button.clicked.connect(self._generate)
+        actions.addWidget(self.generate_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        self.generation_status = QLabel()
+        self.generation_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.generation_status.setWordWrap(True)
+        layout.addWidget(self.generation_status)
+        self.year.valueChanged.connect(self._year_changed)
+
+    def _year_changed(self, year):
+        self.billing_month.setCurrentText(f'{year + 1}-01')
+        self.refresh()
+
+    def _generate(self):
+        connection = client()
+        if connection is not None and 'annual_document_limit_activities' not in connection.server_features:
+            self.generation_status.setText('Aby generować dopłaty, zaktualizuj usługę Biuro (worker/API) i zaloguj się ponownie.')
+            return
+        year, month = self.year.value(), self.billing_month.monthText()
+        self.generate_button.setEnabled(False)
+        self.generation_status.setText(f'Generowanie dopłat za {year}…')
+
+        def loaded(payload):
+            message = (f"Rozliczenie za {year} w miesiącu {month}. "
+                       f"Utworzono: {payload['created']}. Już utworzone: {payload['existing']}.")
+            if payload['missing_prices']:
+                message += ' Brak dodatniej stawki za dokument ponad limit — ' + ', '.join(payload['missing_prices']) + '.'
+            self.generation_status.setText(message)
+            self.generate_button.setEnabled(True)
+
+        def failed(error):
+            message = f'Nie udało się wygenerować dopłat za {year}.'
+            if isinstance(error, (ValueError, PermissionError)) and str(error):
+                message += f' {error}'
+            self.generation_status.setText(message)
+            self.generate_button.setEnabled(True)
+
+        self.writer.submit(lambda: generate_annual_document_limit_activities(self.actor_id, year, month), loaded, failed)
 
     def set_search(self, text):
         self.query = text.casefold().split()

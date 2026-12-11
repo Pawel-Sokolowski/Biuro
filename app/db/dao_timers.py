@@ -202,18 +202,22 @@ def add_extra_service_to_catalogue(nazwa: str, actor_id: Optional[int], cena_net
     nazwa = (nazwa or "").strip()
     if not nazwa:
         raise ValueError("Nazwa czynności jest wymagana.")
-    conn = get_conn()
-    try:
-        row = conn.execute("SELECT id FROM uslugi_dodatkowe WHERE LOWER(nazwa) = LOWER(%s)", (nazwa,)).fetchone()
-        if row:
-            return row["id"]
-        row = conn.execute(
-            "INSERT INTO uslugi_dodatkowe (nazwa, cena_netto, stawka_vat, kategoria) "
-            "VALUES (%s, %s, %s, 'księgowość') RETURNING id", (nazwa, cena_netto, stawka_vat)).fetchone()
-        conn.commit()
+    with get_conn() as conn:
+        return _get_or_add_extra_service(conn, nazwa, cena_netto, stawka_vat)
+
+
+def _get_or_add_extra_service(conn, nazwa, cena_netto, stawka_vat):
+    # A catalogue name can be created from multiple parts of the application.
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(lower(%s), 0))", (nazwa,))
+    row = conn.execute(
+        "SELECT id FROM uslugi_dodatkowe WHERE LOWER(nazwa) = LOWER(%s) ORDER BY id LIMIT 1", (nazwa,),
+    ).fetchone()
+    if row:
         return row["id"]
-    finally:
-        conn.close()
+    return conn.execute(
+        "INSERT INTO uslugi_dodatkowe (nazwa, cena_netto, stawka_vat, kategoria) "
+        "VALUES (%s, %s, %s, 'księgowość') RETURNING id", (nazwa, cena_netto, stawka_vat),
+    ).fetchone()["id"]
 
 
 @office_endpoint('app.db.dao_timers.update_company_timer')

@@ -3327,6 +3327,12 @@ OPERATIONS = {
                                                            'capability': 'tab:Sprawdzanie',
                                                            'function': 'annual_document_limit_check',
                                                            'module': 'app.reports.reports_logic'},
+ 'app.reports.reports_logic.generate_annual_document_limit_activities': {
+     'actors': ['pracownik_id'],
+     'arguments': ['pracownik_id', 'year', 'miesiac'],
+     'capability': 'tab:Sprawdzanie',
+     'function': 'generate_annual_document_limit_activities',
+     'module': 'app.reports.reports_logic'},
  'app.reports.reports_logic.compare_companies': {'actors': ['pracownik_id'],
                                                  'arguments': ['firma_ids', 'miesiac', 'pracownik_id'],
                                                  'capability': 'tab:Raporty|Widok miesięczny',

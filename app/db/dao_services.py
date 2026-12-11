@@ -31,9 +31,13 @@ def _check_task(conn, task_id: int, firma_id: int, actor_id: int):
     return task
 
 
-def _validate_activity(miesiac, ilosc, cena_netto):
+def _validate_activity_month(miesiac):
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(miesiac)):
         raise ValueError("Podaj miesiąc w formacie RRRR-MM.")
+
+
+def _validate_activity(miesiac, ilosc, cena_netto):
+    _validate_activity_month(miesiac)
     try:
         quantity, price = Decimal(str(ilosc)), Decimal(str(cena_netto))
         if not quantity.is_finite() or quantity <= 0 or not price.is_finite() or price < 0:
@@ -106,12 +110,13 @@ def delete_extra_activity(service_id: int, actor_id: int) -> None:
         conn.execute("DELETE FROM uslugi_dodatkowe_firma WHERE id = %s", (service_id,))
 
 
-def _insert_activity(conn, firma_id, miesiac, usluga_id, ilosc, cena_netto, fakturowac, jednostka, zadanie_id):
+def _insert_activity(conn, firma_id, miesiac, usluga_id, ilosc, cena_netto, fakturowac, jednostka, zadanie_id,
+                     *, annual_limit_year=None):
     return int(conn.execute(
         "INSERT INTO uslugi_dodatkowe_firma "
-        "(firma_id, miesiac, usluga_id, ilosc, cena_netto, fakturowac, jednostka, zadanie_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
-        (firma_id, miesiac, usluga_id, ilosc, cena_netto, 1 if fakturowac else 0, jednostka, zadanie_id),
+        "(firma_id, miesiac, usluga_id, ilosc, cena_netto, fakturowac, jednostka, zadanie_id, rozliczenie_limitu_rok) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        (firma_id, miesiac, usluga_id, ilosc, cena_netto, int(bool(fakturowac)), jednostka, zadanie_id, annual_limit_year),
     ).fetchone()[0])
 
 

@@ -1,12 +1,16 @@
 from datetime import date
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from playwright.sync_api import TimeoutError
 
 from app.integrations.saldeo_web.settlement_summary import (
     PERIOD, PREVIOUS_PERIOD, RANGE, ROWS, SUMMARY_PATH, TABLE_REFRESHED, _range_parts, read_summary, summarize,
 )
+from app.integrations.saldeo_web.settlement_results import apply_summary
+from app.db.dao_monthly import get_month_status
+from app.db.dao_conn import get_conn
+from tests.base import DbTestCase
 
 
 class SettlementSummaryTests(TestCase):
@@ -38,7 +42,10 @@ class SettlementSummaryPeriodTests(TestCase):
         self.expected = self.period.filter.return_value
         self.page.locator(RANGE).inner_text.return_value = '1–1 z 1'
         self.rows = self.page.locator(ROWS).evaluate_all
-        self.rows.return_value = [{'id': '1', 'accounting': True, 'payroll': False, 'documents': True}]
+        self.rows.return_value = [
+            {'id': '1', 'company_name': 'Firma w Saldeo (DEMO.)',
+             'accounting': True, 'payroll': False, 'documents': True}
+        ]
 
     def test_selects_previous_month_across_year_boundary(self):
         self.period.inner_text.side_effect = ['Styczeń 2027', 'Grudzień 2026']
@@ -61,6 +68,8 @@ class SettlementSummaryPeriodTests(TestCase):
 
         self.previous.click.assert_not_called()
         self.assertEqual((result['state'], result['period']), ('ok', '2026-11'))
+        self.assertEqual(result['rows'], self.rows.return_value)
+        self.assertEqual(result['detected_on'], '2026-12-10')
 
     def test_does_not_read_current_month_if_change_cannot_be_confirmed(self):
         self.period.inner_text.return_value = 'Grudzień 2026'
@@ -101,3 +110,81 @@ class SettlementSummaryPeriodTests(TestCase):
         self.assertEqual(result, {'state': 'period_unverified'})
         self.previous.click.assert_not_called()
         self.rows.assert_not_called()
+
+
+class SettlementResultTests(DbTestCase):
+    month = '2026-11'
+
+    def stage_requests(self):
+        with get_conn() as conn:
+            return {row['company_id']: row['revision'] for row in conn.execute(
+                'SELECT company_id, revision FROM enova_stage_requests WHERE period = %s', (self.month,),
+            )}
+
+    def test_saves_separate_stages_and_first_detection_days_and_queues_enova(self):
+        company = self.make_company('Nazwa w Biuro', nazwa_saldeo_firmy='DEMO.', nip='1234567890')
+        row = {'company_name': 'Inna nazwa (DEMO.)', 'accounting': False, 'payroll': True}
+        snapshot = {'state': 'ok', 'period': self.month, 'detected_on': '2026-12-10', 'rows': [row]}
+
+        result = apply_summary(snapshot)
+        self.assertEqual((result['new_accounting'], result['new_payroll']), (0, 1))
+        self.assertNotIn('rows', result)
+        status = get_month_status(company, self.month)
+        self.assertEqual((status['etap'], status['etap_kadry']), ('Brak', 'Wysłane wyniki'))
+        self.assertEqual(status['saldeo_kadry_wykryto'], date(2026, 12, 10))
+        self.assertIsNone(status['saldeo_ksiegowosc_wykryto'])
+        first_request = self.stage_requests()[company]
+
+        row['accounting'] = True
+        snapshot['detected_on'] = '2026-12-11'
+        result = apply_summary(snapshot)
+        status = get_month_status(company, self.month)
+        self.assertEqual((result['new_accounting'], result['new_payroll']), (1, 0))
+        self.assertEqual((status['etap'], status['etap_kadry']), ('Wysłane wyniki', 'Wysłane wyniki'))
+        self.assertEqual(status['saldeo_ksiegowosc_wykryto'], date(2026, 12, 11))
+        self.assertEqual(status['saldeo_kadry_wykryto'], date(2026, 12, 10))
+        requests = self.stage_requests()
+        self.assertNotEqual(requests[company], first_request)
+
+        result = apply_summary({**snapshot, 'detected_on': '2026-12-12'})
+        self.assertEqual((result['new_accounting'], result['new_payroll']), (0, 0))
+        self.assertEqual(get_month_status(company, self.month), status)
+        self.assertEqual(self.stage_requests(), requests)
+
+        from app.services.enova_stage import run
+        config = {'enabled': True, 'monthly_counts_from': self.month,
+                  'sources': [{'database': 'Demo', 'nip': '1234567890', 'accounting_type': 'KH'}]}
+        with patch('app.integrations.enova.connection_settings.load_connection', return_value=config), \
+                patch('app.integrations.enova.document_counts.fetch_counts', return_value=[
+                    {'nip': '1234567890', 'miesiac': self.month, 'dokumenty': 42, 'pozycje_bankowe': 0},
+                ]) as fetch:
+            self.assertEqual(run()['mode'], 'applied')
+        fetch.assert_called_once()
+        self.assertEqual(get_month_status(company, self.month)['ilosc_dok'], 42)
+
+        from PyQt6.QtCore import Qt
+        from app.monthly_view.monthly_view_logic import MonthlyViewLogic
+        from app.monthly_view.monthly_view_model import MonthlyViewModel
+
+        row = next(row for row in MonthlyViewLogic(1).get_monthly_rows(self.month, 0, 'Wszystkie')
+                   if row['id'] == company)
+        for mode, expected in (('ksiegowosc', '11.12.2026'), ('kadry', '10.12.2026')):
+            model = MonthlyViewModel([row], mode)
+            stage = model.index(0, model.COL_ETAP)
+            self.assertEqual(model.data(stage), 'Wysłane wyniki')
+            self.assertEqual(model.data(stage, Qt.ItemDataRole.ToolTipRole), f'Wykryto w Saldeo {expected}')
+
+    def test_partial_summary_and_unmatched_or_duplicate_codes_do_not_change_stages(self):
+        company = self.make_company('Znana firma', nazwa_saldeo_firmy='DEMO.')
+        row = {'company_name': 'Firma w Saldeo (DEMO.)', 'accounting': True, 'payroll': False}
+        snapshot = {'state': 'partial', 'period': self.month, 'detected_on': '2026-12-10', 'rows': [row]}
+        apply_summary(snapshot)
+        self.assertIsNone(get_month_status(company, self.month))
+        result = apply_summary({
+            **snapshot, 'state': 'ok',
+            'rows': [row, {**row, 'company_name': 'Druga firma (DEMO.)', 'accounting': False},
+                     {**row, 'company_name': 'Firma bez kropki (DEMO)'}],
+        })
+        self.assertEqual((result['unknown_company'], result['ambiguous_company']), (1, 1))
+        self.assertIsNone(get_month_status(company, self.month))
+        self.assertEqual(self.stage_requests(), {})

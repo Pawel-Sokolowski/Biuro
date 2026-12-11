@@ -49,7 +49,7 @@ class BrowserSetupTests(TestCase):
 
 
 class HistoryReadTests(TestCase):
-    def run_history(self, *, empty_marker=False, operations=(), settings=None):
+    def run_history(self, *, empty_marker=False, operations=(), settings=None, summary_ready=None):
         from types import SimpleNamespace
         from app.integrations.saldeo_web.browser import read_history
         from app.integrations.saldeo_web.settings import DEFAULTS
@@ -84,12 +84,13 @@ class HistoryReadTests(TestCase):
         config = {**DEFAULTS, 'enabled': True, 'empty_selector': '#empty' if empty_marker else '', **(settings or {})}
         updates = []
         with patch.dict('sys.modules', {
-            'playwright.sync_api': SimpleNamespace(sync_playwright=playwright),
+            'playwright.sync_api': SimpleNamespace(sync_playwright=playwright, Error=RuntimeError),
         }), patch('app.integrations.saldeo_web.browser.open_authenticated_history', return_value=True), \
              patch('app.integrations.saldeo_web.settings.validate'), \
              patch('app.integrations.saldeo_web.browser.profile_path', return_value='profile'), \
              patch('app.integrations.saldeo_web.browser.resolve_browser', return_value='browser.exe'):
-            result = read_history(config, progress=lambda stage, counts: updates.append((stage, counts)))
+            result = read_history(config, progress=lambda stage, counts: updates.append((stage, counts)),
+                                  summary_ready=summary_ready)
         return result, updates, context
 
     def test_unmatched_row_selector_is_reported_as_partial_not_empty_success(self):
@@ -101,6 +102,18 @@ class HistoryReadTests(TestCase):
     def test_configured_empty_history_marker_allows_confirmed_empty_result(self):
         result, _updates, _context = self.run_history(empty_marker=True)
         self.assertEqual((result['state'], result['pages'], result['rows_seen']), ('ok', 1, 0))
+
+    def test_confirmed_summary_is_delivered_before_an_incomplete_history_scan(self):
+        snapshot = {'state': 'ok', 'period': '2026-11', 'rows': [{'company_name': 'Firma (DEMO.)'}]}
+        summary = {'state': 'ok', 'period': '2026-11', 'new_accounting': 1}
+        ready = Mock(return_value=summary)
+        with patch('app.integrations.saldeo_web.settlement_summary.read_summary', return_value=snapshot):
+            result, updates, _ = self.run_history(settings={'summary_enabled': True}, summary_ready=ready)
+        ready.assert_called_once_with(snapshot)
+        self.assertEqual(result['reason'], 'rows_not_found')
+        self.assertEqual(result['settlement_summary'], summary)
+        self.assertEqual(updates[-2][0], 'settlement_summary_read')
+        self.assertEqual(updates[-2][1]['settlement_summary'], summary)
 
     def test_publishes_separate_counts_for_unverified_operations(self):
         operations = [

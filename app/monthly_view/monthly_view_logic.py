@@ -287,6 +287,8 @@ class MonthlyViewLogic:
                    f.vat_ue_status, f.vat_ue_sprawdzono, f.vat_ue_sprawdzil,
                    COALESCE(sm.etap, 'Brak') AS etap,
                    COALESCE(sm.etap_kadry, 'Brak') AS etap_kadry,
+                   sm.saldeo_ksiegowosc_wykryto::text AS saldeo_ksiegowosc_wykryto,
+                   sm.saldeo_kadry_wykryto::text AS saldeo_kadry_wykryto,
                    COALESCE(sm.dokumenty_dostarczone, 0) AS dokumenty_dostarczone,
                    sm.data_dostarczenia AS data_dostarczenia,
                    COALESCE({effective_document_count_sql('doc.ilosc_dok')}, 0) AS ilosc_dok,

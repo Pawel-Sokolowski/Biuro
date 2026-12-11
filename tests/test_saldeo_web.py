@@ -18,7 +18,7 @@ class WorkerRunTests(TestCase):
              patch('app.integrations.saldeo_web.sync.browser_lock', lock), \
              patch('app.integrations.saldeo_web.sync.apply_pending', return_value=2) as apply, \
              patch('app.integrations.saldeo_web.sync.read_history',
-                   side_effect=lambda _config, _stop, progress: (
+                   side_effect=lambda _config, _stop, progress, **_options: (
                        progress('history_page_read', {'pages': 3, 'rows_seen': 8, 'items': 1}),
                        {'state': 'ok', 'items': [item], 'pages': 3, 'rows_seen': 8,
                         'operations': 1, 'verified': 1, 'unverified': 0})[1]), \

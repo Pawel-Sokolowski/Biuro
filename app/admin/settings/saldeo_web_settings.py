@@ -17,6 +17,7 @@ LABELS = {'pending':'Oczekuje', 'applied':'Zapisano komplet', 'needs_mapping':'D
           'running':'Sprawdzanie w toku'}
 STAGES = {'starting':'Przygotowanie', 'opening_history':'Otwieranie historii Saldeo',
           'opening_summary':'Odczyt zbiorczych rozliczeń firm',
+          'settlement_summary_read':'Odczytano zbiorcze rozliczenie firm',
           'login_required':'Wymagane logowanie', 'history_page_read':'Odczytano stronę historii',
           'verifying_operations':'Sprawdzanie zaznaczenia kompletu w widokach firm',
           'rows_not_found':'Nie znaleziono wpisów zgodnych z selektorem',
@@ -82,9 +83,14 @@ def status_summary(status, fallback):
         if settlement.get('state') == 'ok':
             summary += (
                 f"\nZbiorcze rozliczenie za {settlement['period']} obejmuje {settlement['companies']} firm. "
-                f"Komplet księgowy ma {settlement['accounting']} firm, kadrowy {settlement['payroll']}, "
+                f"Wyniki księgowe wysłano dla {settlement['accounting']} firm, kadrowe dla {settlement['payroll']}, "
                 f"a dokumenty dostarczyło {settlement['documents']}."
             )
+            if 'new_accounting' in settlement:
+                summary += (f"\nNowo wykryte wysyłki księgowe {settlement['new_accounting']}, "
+                            f"kadrowe {settlement['new_payroll']}.")
+                if unmatched := settlement['unknown_company'] + settlement['ambiguous_company']:
+                    summary += f" Wyniki do przypisania dla {unmatched} wierszy."
         elif settlement.get('state') == 'partial':
             summary += f"\nZbiorcze rozliczenie odczytano częściowo ({settlement['visible']} z {settlement['total']} firm)."
         elif settlement.get('state') == 'period_unverified':
@@ -201,7 +207,7 @@ class SaldeoWebSettings(QWidget):
         layout.addWidget(self.enabled)
         self.settlement_summary = QCheckBox('Odczytuj też zbiorcze rozliczenie firm')
         self.settlement_summary.setChecked(config.get('summary_enabled', False))
-        self.settlement_summary.setToolTip('Pokaż dane o kompletności rozliczeń i dostarczeniu dokumentów za poprzedni miesiąc.')
+        self.settlement_summary.setToolTip('Przepisz wysłane wyniki do Księgowości i Kadr za poprzedni miesiąc.')
         layout.addWidget(self.settlement_summary)
         form = QFormLayout()
         self.fields = {}

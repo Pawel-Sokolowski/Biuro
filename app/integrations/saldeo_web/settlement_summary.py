@@ -30,6 +30,7 @@ EXTRACT_STATES = r"""rows => rows.map(row => {
     };
     return {
         id,
+        company_name: company[0].textContent.trim(),
         accounting: state('complete-account', 'complete-account', 'incomplete-account'),
         payroll: state('complete-personnel', 'complete-personnel', 'incomplete-personnel'),
         documents: state('documents-received', 'documents-received', 'documents-not-received'),
@@ -131,4 +132,7 @@ def read_summary(page, config, *, today=None):
     confirmed_period = period.inner_text()
     if _period_parts(confirmed_period) != target:
         return {'state': 'period_unverified'}
-    return summarize(confirmed_period, bounds, rows)
+    summary = summarize(confirmed_period, bounds, rows)
+    if summary['state'] == 'ok':
+        summary.update(rows=rows, detected_on=today.isoformat())
+    return summary

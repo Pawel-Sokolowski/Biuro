@@ -133,9 +133,13 @@ nie zamieniamy na wymyśloną pełną datę źródłową.
 Opcja **Odczytuj też zbiorcze rozliczenie firm** korzysta z tej samej sesji Chrome
 lub Edge. Odczytuje poprzedni miesiąc według czasu polskiego. Jeśli Saldeo otworzy
 bieżący miesiąc, worker używa lewej strzałki i czeka na zmianę okresu oraz tabeli.
-Biuro pokazuje liczbę firm z kompletnym rozliczeniem księgowym, kompletnym
-rozliczeniem kadrowym i dostarczonymi dokumentami.
+Biuro dopasowuje skrót z ostatniego nawiasu w nazwie firmy. Zaznaczenie rozliczenia
+księgowego ustawia etap **Wysłane wyniki** w Księgowości. Zaznaczenie rozliczenia
+kadrowego ustawia etap w Kadrach za ten sam miesiąc. Dymek etapu pokazuje datę
+pierwszego wykrycia w danym dziale.
+Zmiana etapu trafia do kolejki Enovy. Do zliczenia dokumentów w widoku miesięcznym
+potrzebny jest etap **Wysłane wyniki** w Księgowości oraz okres objęty importem.
 Gdy firmy mieszczą się na jednej stronie, worker korzysta z jej bieżącego rozmiaru.
 W razie potrzeby wybiera 300 wierszy na stronę.
-Przy częściowej tabeli Biuro pokazuje liczbę odczytanych wierszy. Ustawienie
-etapu **Wysłane wyniki** nadal opiera się na informacji o wysłaniu wyników.
+Przy częściowej tabeli Biuro pokazuje liczbę odczytanych wierszy. Do ustawienia
+etapów używa pełnego odczytu za potwierdzony miesiąc.

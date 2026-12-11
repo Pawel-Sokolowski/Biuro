@@ -12,6 +12,11 @@ from app.services.email_reminders import DEFAULTS,save_settings,run_reminders
 class ManualReminderTests(DbTestCase):
     def setUp(self):
         super().setUp()
+        from app.email.signature import set_default_sender_id
+
+        with get_conn() as conn:
+            conn.execute("INSERT INTO konta_email (id, email, aktywne, systemowe) VALUES (99, 'office@example.com', 1, 0)")
+        set_default_sender_id(99)
         with get_conn() as conn:
             self.admin = conn.execute('SELECT id FROM pracownicy WHERE is_admin=1').fetchone()[0]
         self.company = self.make_company(adres_email='client@example.com',email_faktury='billing@example.com',ksiegowa_id=self.admin)
@@ -151,6 +156,13 @@ class ManualReminderTests(DbTestCase):
             send(plan,self.admin,self.message(plan))
         self.sender.assert_not_called()
 
+    def test_reminder_rejects_another_assigned_sender(self):
+        plan = prepare('documents', self.company, self.admin, '2026-10')
+        self.accounts.return_value = [{'id': 99}, {'id': 100}]
+        with self.assertRaises(PermissionError):
+            send(plan, self.admin, {**self.message(plan), 'account_id': 100})
+        self.sender.assert_not_called()
+
     def test_failed_delivery_is_not_retried_and_worker_skips_manual_attempt_today(self):
         settings = deepcopy(DEFAULTS)
         settings['documents']['enabled'] = True
@@ -160,8 +172,7 @@ class ManualReminderTests(DbTestCase):
         self.assertFalse(send(plan,self.admin,self.message(plan))['ok'])
         with self.assertRaises(ValueError):
             send(plan,self.admin,self.message(plan))
-        with patch('app.utils.system_mailbox.get_system_account',return_value={'id':99,'aktywne':1}):
-            self.assertEqual(run_reminders(self.clock),0)
+        self.assertEqual(run_reminders(self.clock),0)
         self.assertEqual(self.sender.call_count,1)
         with get_conn() as conn:
             self.assertEqual(conn.execute('SELECT status FROM email_reminder_log').fetchone()[0],'failed')

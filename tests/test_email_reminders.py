@@ -6,7 +6,9 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from app.services.email_reminders import DEFAULTS, polish_holiday, scheduled_slot, run_reminders, save_settings
+from app.db.dao_app_settings import set_setting
 from app.db.dao_conn import get_conn
+from app.email.signature import set_default_sender_id
 from tests.base import DbTestCase
 
 
@@ -54,9 +56,11 @@ class ReminderDeliveryTests(DbTestCase):
         self.sender_patch = patch('app.email.email_actions.send_email_smtp', return_value=(True, 'OK'))
         self.sender = self.sender_patch.start()
         self.addCleanup(self.sender_patch.stop)
-        account_patch = patch('app.utils.system_mailbox.get_system_account', return_value={'id': 999, 'aktywne': 1})
-        account_patch.start()
-        self.addCleanup(account_patch.stop)
+        with get_conn() as conn:
+            conn.execute("INSERT INTO konta_email (id, email, aktywne, systemowe) "
+                         "VALUES (999, 'office@example.com', 1, 0), (998, 'system@example.com', 1, 1)")
+        set_default_sender_id(999)
+        set_setting('password_reset_account_id', '998')
 
     def enable(self, kind):
         self.settings[kind]['enabled'] = True
@@ -80,6 +84,17 @@ class ReminderDeliveryTests(DbTestCase):
             conn.execute('INSERT INTO statusy_miesieczne (firma_id, miesiac, dokumenty_dostarczone) VALUES (%s, %s, 1)', (self.company, '2026-10'))
         self.assertEqual(run_reminders(at('2026-11-16')), 0)
         self.assertEqual(self.sender.call_count, 1)
+        self.assertEqual(self.sender.call_args.args[0], 999)
+
+    def test_missing_or_unusable_main_account_does_not_send_from_system_mailbox(self):
+        self.enable('documents')
+        for account_id in (None, 998):
+            set_default_sender_id(account_id)
+            self.assertEqual(run_reminders(at('2026-11-12')), 0)
+        self.sender.assert_not_called()
+        set_default_sender_id(999)
+        self.assertEqual(run_reminders(at('2026-11-12')), 1)
+        self.assertEqual(self.sender.call_args.args[0], 999)
 
     def test_failed_smtp_is_reported_and_the_same_reminder_is_not_retried(self):
         from app.services.email_reminders import run_reminder_batch

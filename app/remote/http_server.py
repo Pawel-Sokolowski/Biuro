@@ -13,7 +13,8 @@ from app.remote.service import OfficeService, _limit
 from app.remote.state import service_scope
 
 MAX_BODY = 48*1024*1024
-UI_FEATURES = ('mail_sidebar_snapshot', 'calendar_view_snapshot', 'checking_run_now', 'checking_request_status',
+UI_FEATURES = ('contract_register_authorizations', 'dashboard_date_counts',
+               'mail_sidebar_snapshot', 'calendar_view_snapshot', 'checking_run_now', 'checking_request_status',
                'invoice_selection', 'bulk_mail_history', 'file_release', 'company_form_snapshot',
                'bulk_mail_document_deadline', 'bulk_mail_individual_delivery', 'document_reminders_bcc',
                'bank_invoice_paging', 'bank_invoice_account_lookup', 'platnik_link_review',

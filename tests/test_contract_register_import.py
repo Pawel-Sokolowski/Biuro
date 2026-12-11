@@ -82,6 +82,28 @@ class ContractRegisterImportTests(DbTestCase):
         self.assertEqual(grants['UPL'], [attorney])
         self.assertEqual(import_contract_register(path, 1)['updated'], 0)
 
+    def test_reads_authorizations_from_al_and_am_in_the_full_register(self):
+        company = self.make_company('Firma Archiwalna', status='Archiwalne')
+        ms = self.make_employee('ms@example.test', 'Maria', 'Sowa')
+        kc = self.make_employee('kc@example.test', 'Karol', 'Cichy')
+        azi = self.make_employee('azi@example.test', 'Alicja', 'Zając-Iwicka')
+        path = Path(self._tmp) / 'pel-upl.xlsx'
+        book = Workbook()
+        sheet = book.active
+        sheet.append(['LP.', 'Nazwisko, imię', 'Numer', 'Numer Umowy', 'Umowa aktywna'])
+        sheet['AL1'], sheet['AN1'], sheet['AQ1'] = 'UPL\xa0', 'CEIDG', 'UPL'
+        sheet.append([1, 'Firma Archiwalna', '', 'A1', 'N'])
+        sheet['AL2'], sheet['AM2'], sheet['AQ2'] = '\xa0MS.   KC, ?', 'MS,    AZI', 'AA'
+        book.save(path)
+        book.close()
+
+        report = import_contract_register(path, 1)
+        self.assertEqual(report['authorizations'], 4)
+        import_contract_register(path, 1, confirmation=report['confirmation'])
+        grants = get_pelnomocnictwa(company)
+        self.assertCountEqual(grants['UPL'], [ms, kc])
+        self.assertCountEqual(grants['PEL'], [ms, azi])
+
     def test_skips_ambiguous_and_missing_names(self):
         one = self.make_company('Ewa Nowak', status='Archiwalne')
         two = self.make_company('Druga Ewa', nazwa_skrocona='Ewa Nowak')

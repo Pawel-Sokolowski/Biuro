@@ -78,15 +78,20 @@ def prepare(kind, target_id, actor_id, month=None):
 
 @office_endpoint('app.services.manual_reminders.send')
 def send(plan, actor_id, message):
+    from app.email.signature import default_sender_id
+
     # Check eligibility, reviewed contact details and sender access again.
     fresh = prepare(plan['kind'],plan['target_id'],actor_id,plan['month'])
     if (fresh['target']!=plan['target'] or fresh['recipients']!=plan['recipients']
             or fresh['context']!=plan['context']
             or fresh.get('recipient_choices',[])!=plan.get('recipient_choices',[])):
         raise ValueError('Dane firmy lub faktury zmieniły się. Otwórz ponownie przypomnienie.')
-    accounts = get_email_accounts_for_employee(actor_id)
-    if message.get('account_id') not in {account['id'] for account in accounts}:
-        raise PermissionError('Brak dostępu do wybranego konta pocztowego.')
+    sender_id = default_sender_id()
+    if sender_id is None:
+        raise ValueError('Ustaw główne konto do wysyłania w ustawieniach kont e-mail.')
+    if (message.get('account_id') != sender_id
+            or sender_id not in {account['id'] for account in get_email_accounts_for_employee(actor_id)}):
+        raise PermissionError('Przypomnienie wymaga dostępu do aktualnego głównego konta do wysyłania.')
     cc, bcc = message.get('cc') or None, message.get('bcc') or None
     if plan['kind'] == 'documents':
         from app.email.address_book import normalize_email

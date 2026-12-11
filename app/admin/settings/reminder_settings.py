@@ -6,8 +6,8 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QGroupBox, QHBox
     QTableWidgetItem, QTextEdit, QTimeEdit, QVBoxLayout, QWidget, QHeaderView)
 
 from app.db.dao_conn import get_conn
+from app.email.signature import default_sender_id
 from app.services.email_reminders import load_settings, save_settings, validate_settings
-from app.utils.system_mailbox import get_system_account_id
 
 
 class RuleEditor(QGroupBox):
@@ -95,7 +95,8 @@ class ReminderSettings(QWidget):
         layout = QVBoxLayout(self)
         note = QLabel('Automatyczne e-maile — dokumenty i płatności')
         layout.addWidget(note)
-        note = QLabel('Wysyłka z konta systemowego. Harmonogram działa co minutę, gdy aplikacja jest uruchomiona. '
+        note = QLabel('Przypomnienia są wysyłane z konta oznaczonego jako główne do wysyłania. '
+                      'Harmonogram działa co minutę, gdy aplikacja jest uruchomiona. '
                       'Wysyłkę przy zamkniętej aplikacji można skonfigurować na serwerze. '
                       'Zmiany obowiązują po zapisaniu. Podgląd nie wysyła wiadomości.')
         note.setWordWrap(True)
@@ -189,8 +190,8 @@ class ReminderSettings(QWidget):
     def _save(self):
         try:
             settings = self._value()
-            if any(settings[k]['enabled'] for k in self.rules) and get_system_account_id() is None:
-                raise ValueError('Najpierw skonfiguruj konto systemowe w „Konto systemowe i kalendarz”.')
+            if any(settings[k]['enabled'] for k in self.rules) and default_sender_id() is None:
+                raise ValueError('W „Konta e-mail” wybierz konto i użyj „Ustaw jako główne do wysyłania”.')
             save_settings(settings)
         except Exception as exc:
             QMessageBox.warning(self, 'Przypomnienia', str(exc))

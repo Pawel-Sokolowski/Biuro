@@ -54,7 +54,7 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
         data["dokumenty_miesiac"] = _scalar(
             conn,
             "SELECT COUNT(*) FROM dokumenty WHERE data_wyst >= %s AND data_wyst < %s",
-            (previous_start, current_start),
+            (previous_start.isoformat(), current_start.isoformat()),
         )
         data["sekundy_miesiac"] = _scalar(
             conn,

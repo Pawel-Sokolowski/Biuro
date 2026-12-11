@@ -25,6 +25,7 @@ ACTION = 'Aktualizuj komponenty programu i dane płatnika'
 UPDATE_TITLE = 'Aktualizacja programu i danych płatnika'
 DOWNLOAD = ('Pobierz aktualizację', 'Pobierz aktualizacje')
 REPORT = 'Przebieg aktualizacji'
+UPDATE_RESULT = 'Płatnik wyświetlił wynik aktualizacji.'
 UPDATE_QUESTION = 'Dane płatnika nie są aktualne. Czy chcesz zaktualizować dane?'
 MISSING_REQUEST_DATA = 'brak danych wymaganych do weryfikacji'
 REQUEST_CLASS = 'tfrmpobieraniedanychzus'
@@ -160,11 +161,11 @@ def _request_agreement_checkbox(dialog):
 
 
 def _is_update_result(dialog):
-    if not dialog.is_enabled():
+    if not dialog.is_enabled() or _update_button(dialog, 'Zamknij') is None:
         return False
-    titled = _is_update_dialog(dialog)
-    return bool((_update_button(dialog, REPORT) if titled else _known_updater(dialog))
-                and _update_button(dialog, 'Zamknij'))
+    if any(_update_button(dialog, *captions) for captions in (DOWNLOAD, ('Anuluj',), ('Przerwij',))):
+        return False
+    return bool((_is_update_dialog(dialog) and _update_button(dialog, REPORT)) or _known_updater(dialog))
 
 
 class _DownloadAuthorization:
@@ -354,7 +355,15 @@ def _read_result(main, dialog, dialogs, message, *, close_result, skipped=False)
         close = _update_button(live, 'Zamknij')
         if close is None or menu_label(close.window_text()) != menu_label('Zamknij'):
             return interrupted
-        _press_update_button(live, close)
+        if (live.element_info.class_name.casefold() == 'tfaktualizacja'
+                and _update_button(live, 'Anuluj', enabled=False) is not None):
+            from pywinauto.win32defines import WM_CLOSE
+
+            # The completed Delphi dialog supports window close. Address the
+            # verified window directly instead of depending on screen focus.
+            live.post_message(WM_CLOSE)
+        else:
+            _press_update_button(live, close)
         deadline = monotonic() + 10
         while monotonic() < deadline:
             windows = dialogs()
@@ -392,6 +401,8 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
                 handle = update.handle
                 _press_download(update, button)
                 break
+            if titled and _is_update_result(update):
+                return _read_result(main, update, dialogs, UPDATE_RESULT, close_result=close_result)
             if _known_updater(update):
                 # This version starts the update immediately after the menu command.
                 handle = update.handle
@@ -485,18 +496,14 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
         elif waiting_for_operator and stop is not None and stop.is_set():
             return _UpdateOutcome('Przerwano oczekiwanie. Płatnik pozostawił otwarty komunikat.')
         titled = _is_update_dialog(update)
-        if titled and _is_update_result(update):
-            message = (authorization.message if authorization.skipped or authorization.already_current else
-                       'Płatnik wyświetlił wynik aktualizacji. Szczegóły są pod przyciskiem „Przebieg aktualizacji”.')
+        if _is_update_result(update):
+            details = ('Szczegóły są pod przyciskiem „Przebieg aktualizacji”.' if titled
+                       else 'Sprawdź raport w Płatniku.')
+            message = (authorization.message if authorization.skipped or authorization.already_current
+                       else f'{UPDATE_RESULT} {details}')
             return _read_result(main, update, dialogs,
                                 message, close_result=close_result, skipped=authorization.skipped)
-        updater = _known_updater(update)
-        if updater and update.is_enabled() and _update_button(update, 'Zamknij'):
-            message = (authorization.message if authorization.skipped or authorization.already_current else
-                       'Płatnik wyświetlił wynik aktualizacji. Sprawdź raport w Płatniku.')
-            return _read_result(main, update, dialogs,
-                                message, close_result=close_result, skipped=authorization.skipped)
-        if not (titled or updater):
+        if not (titled or _known_updater(update)):
             return _UpdateOutcome(MANUAL)
         sleep(POLL_INTERVAL)
     if waiting_for_operator:

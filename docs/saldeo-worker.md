@@ -53,9 +53,10 @@ informuje o dostarczeniu kompletu dokumentów za 10/2026”. Brak lub powielona
 nazwa oznacza „Do przypisania”; po poprawieniu mapowania worker ponawia wpis.
 
 Przy sprawdzaniu zaznaczenia kompletu Biuro może dopasować nazwę z Listy operacji
-do pełnej nazwy wyświetlanej w dokumentach. Obie nazwy muszą jednoznacznie wskazywać
-tę samą kartotekę Biuro. Dla zapisu „Nazwa firmy (skrót Saldeo)” Biuro zapisuje
-sprawdzony skrót, zachowując jego interpunkcję. Panel Saldeo pokazuje liczbę niepotwierdzonych wpisów
+do pełnej nazwy wyświetlanej w dokumentach. Dla zapisu „Nazwa firmy (skrót Saldeo)”
+Biuro szuka skrótu z ostatniego nawiasu w polu `nazwa_saldeo_firmy`.
+Dopasowanie zachowuje interpunkcję i wymaga unikalnego skrótu w kartotekach Biuro.
+Panel Saldeo pokazuje liczbę niepotwierdzonych wpisów
 według powodów, między innymi niezgodność firmy, miesiąca lub brak widoku dokumentów.
 Ten sam zapis z nawiasem działa w e-mailach z wynikami, podglądzie adresów z tych
 e-maili i powiadomieniach Windows. Import skrótów z CSV lub XLSX pomija konflikty,

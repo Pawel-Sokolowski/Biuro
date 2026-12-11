@@ -118,7 +118,7 @@ class HistoryReadTests(TestCase):
         self.assertEqual(updates[-1][1]['unverified_reasons'], result['unverified_reasons'])
 
     def test_uses_registered_short_name_for_combined_notification_label(self):
-        operation = {'company': 'Przykładowa Firma (DEMOCO.)', 'period': 'Listopad 2026', 'action_count': 1}
+        operation = {'company': 'Nowa nazwa (oddział) (DEMOCO.)', 'period': 'Listopad 2026', 'action_count': 1}
         settings = {'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}
         with patch('app.integrations.saldeo_web.browser._verify_operation',
                    return_value=([], 'completion_unchecked', True)) as verify:
@@ -312,14 +312,14 @@ class CompletionVerificationTests(TestCase):
         self.assertEqual(_inspect_document_list(page, config, {**operation, 'period': 'Listopad 2026'}),
                          ('unverified', 'destination_period_mismatch'))
 
-    def test_checked_document_view_accepts_combined_label_with_matching_full_and_short_names(self):
+    def test_checked_document_view_uses_abbreviation_without_requiring_the_full_name(self):
         from app.integrations.saldeo_web.browser import _inspect_document_list
 
         operation = {'company': 'DEMOCO.', 'period': 'Październik 2026'}
         config = {**self.config(), 'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}
-        matched = self.document_page(company='Przykładowa Firma (DEMOCO.)')
+        matched = self.document_page(company='Nowa nazwa (oddział) (DEMOCO.)')
         self.assertEqual(_inspect_document_list(matched, config, operation), ('complete', None))
-        for label in ('Inna firma (DEMOCO.)', 'Przykładowa Firma (DEMOCO)'):
+        for label in ('Inna firma (OTHER.)', 'Przykładowa Firma (DEMOCO)'):
             with self.subTest(label=label):
                 self.assertEqual(_inspect_document_list(self.document_page(company=label), config, operation),
                                  ('unverified', 'destination_company_mismatch'))

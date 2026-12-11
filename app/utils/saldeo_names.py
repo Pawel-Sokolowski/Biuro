@@ -37,14 +37,13 @@ def load_company_name_index(conn):
 
 
 def notification_company_name(value, aliases):
-    """Use the registered abbreviation of a matched 'full name (abbreviation)' label."""
+    """Prefer the registered Saldeo abbreviation in the final parentheses."""
     name = str(value or '').strip()
-    if name_key(name) not in aliases:
-        parts = re.fullmatch(r'(.+?)\s*\(([^()]+)\)', name)
-        if parts:
-            full, short = parts.groups()
-            if name_key(full) in aliases.get(name_key(short), ()):
-                return short.strip()
+    parts = re.fullmatch(r'.+?\s*\(([^()]+)\)', name)
+    if parts:
+        short = parts[1].strip()
+        if name_key(short) in aliases:
+            return short
     return name
 
 

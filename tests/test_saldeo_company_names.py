@@ -169,12 +169,12 @@ class SaldeoCompanyNamesTests(DbTestCase):
         from app.utils.saldeo_push import mark_documents_complete, parse_notification
 
         import_saldeo_company_names(self._xlsx([["x", "DEMOŻ.", "demo-" + NIP]]), 1)
-        label = "Biuro Rachunkowe DEMO sp. z o.o. (DEMOZ\u0307.)"
+        label = "Aktualna pełna nazwa w Saldeo (DEMOZ\u0307.)"
         with get_conn() as conn:
             account = conn.execute("INSERT INTO konta_email (email) VALUES ('mail@example.test') RETURNING id").fetchone()[0]
             folder = conn.execute("INSERT INTO foldery_email (konto_id, server_name) VALUES (%s, 'INBOX') RETURNING id",
                                   (account,)).fetchone()[0]
-            for uid, name in enumerate((label, "Inna firma (DEMOŻ.)"), 1):
+            for uid, name in enumerate((label, "Aktualna pełna nazwa w Saldeo (DEMOŻ)"), 1):
                 conn.execute("INSERT INTO wiadomosci_email(konto_id, folder_id, uid, temat) VALUES (%s, %s, %s, %s)",
                              (account, folder, str(uid), f"{name} Rozliczenie ZUS za miesiąc grudzień 2026"))
         result = saldeo_status.rescan_saldeo_emails({"2026-12"})
@@ -182,7 +182,7 @@ class SaldeoCompanyNamesTests(DbTestCase):
         notification = parse_notification(f"Klient ({label}) informuje o dostarczeniu kompletu dokumentów za 11/2026")
         self.assertEqual(notification, (label, "2026-11"))
         self.assertEqual(mark_documents_complete(*notification), "ok")
-        self.assertEqual(mark_documents_complete("Inna firma (DEMOŻ.)", "2026-10"), "brak_firmy")
+        self.assertEqual(mark_documents_complete("Aktualna pełna nazwa w Saldeo (DEMOŻ)", "2026-10"), "brak_firmy")
 
     def test_sent_results_automatically_tick_complete_documents(self):
         from app.db.dao_monthly import get_month_status, save_month_status

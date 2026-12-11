@@ -40,14 +40,14 @@ class SaldeoClientEmailTests(unittest.TestCase):
         subject_tail = " Rozliczenie ZUS za miesiąc listopad 2026"
         row = {"temat": "TEST." + subject_tail, "nadawca": saldeo.SALDEO_SENDER}
         message = EmailMessage()
-        message["Subject"] = "Firma Testowa (TEST.)" + subject_tail
+        message["Subject"] = "Aktualna nazwa w Saldeo (TEST.)" + subject_tail
         message["From"] = saldeo.SALDEO_SENDER
         message["To"] = "kontakt@example.com"
 
         result = saldeo.collect_client_emails([company], set(), [row], lambda _row: message)
         self.assertEqual(result["rows"][0]["company_id"], 1)
         self.assertEqual(result["rows"][0]["addresses"], ["kontakt@example.com"])
-        message.replace_header("Subject", "Inna Firma (TEST.)" + subject_tail)
+        message.replace_header("Subject", "Aktualna nazwa w Saldeo (TEST)" + subject_tail)
         self.assertEqual(saldeo.collect_client_emails([company], set(), [row], lambda _row: message)["rows"], [])
 
     def test_apply_only_updates_the_empty_contact_field(self):

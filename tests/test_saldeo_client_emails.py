@@ -35,6 +35,21 @@ class SaldeoClientEmailTests(unittest.TestCase):
             self.assertEqual(run([{**company, "adres_email": "istniejacy@example.com"}]), [])
         fetch.assert_called_once_with(2, "INBOX", "5", expected_row_id=10)
 
+    def test_contact_preview_matches_full_and_short_labels_to_the_same_company(self):
+        company = {"id": 1, "nazwa": "Firma Testowa", "nazwa_saldeo_firmy": "TEST.", "adres_email": ""}
+        subject_tail = " Rozliczenie ZUS za miesiąc listopad 2026"
+        row = {"temat": "TEST." + subject_tail, "nadawca": saldeo.SALDEO_SENDER}
+        message = EmailMessage()
+        message["Subject"] = "Firma Testowa (TEST.)" + subject_tail
+        message["From"] = saldeo.SALDEO_SENDER
+        message["To"] = "kontakt@example.com"
+
+        result = saldeo.collect_client_emails([company], set(), [row], lambda _row: message)
+        self.assertEqual(result["rows"][0]["company_id"], 1)
+        self.assertEqual(result["rows"][0]["addresses"], ["kontakt@example.com"])
+        message.replace_header("Subject", "Inna Firma (TEST.)" + subject_tail)
+        self.assertEqual(saldeo.collect_client_emails([company], set(), [row], lambda _row: message)["rows"], [])
+
     def test_apply_only_updates_the_empty_contact_field(self):
         with patch.object(saldeo, "is_administrator", return_value=True), \
              patch.object(saldeo, "get_conn") as connect:

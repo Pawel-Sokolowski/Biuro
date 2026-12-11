@@ -18,6 +18,7 @@ LABELS = {'pending':'Oczekuje', 'applied':'Zapisano komplet', 'needs_mapping':'D
 STAGES = {'starting':'Przygotowanie', 'opening_history':'Otwieranie historii Saldeo',
           'opening_summary':'Odczyt zbiorczych rozliczeń firm',
           'login_required':'Wymagane logowanie', 'history_page_read':'Odczytano stronę historii',
+          'verifying_operations':'Sprawdzanie zaznaczenia kompletu w widokach firm',
           'rows_not_found':'Nie znaleziono wpisów zgodnych z selektorem',
           'paginator_not_found':'Nie znaleziono kontrolki stronicowania',
           'history_complete':'Historia odczytana', 'interrupted':'Przerwano',
@@ -30,6 +31,22 @@ REASONS = {'rows_not_found':'Historia pokazała stronę/paginator, ale nie wpisy
            'history_restore_failed':'Nie udało się wrócić do właściwej strony historii po sprawdzeniu kompletu.',
            'page_limit':'Zwiększ maksymalną liczbę stron.',
            'item_limit':'Osiągnięto limit 5000 wyników; odczyt nie jest pełny.'}
+
+VERIFICATION_REASONS = {
+    'operation_context_missing': 'brak firmy lub miesiąca w operacji',
+    'action_ambiguous': 'brak jednoznacznego przycisku „Przejdź”',
+    'destination_mismatch': 'otwarto inny widok',
+    'destination_timeout': 'widok dokumentów nie załadował się na czas',
+    'destination_context_ambiguous': 'niejednoznaczny widok dokumentów',
+    'destination_context_mismatch': 'brak danych firmy lub okresu w adresie widoku',
+    'destination_company_mismatch': 'nazwa firmy w widoku nie pasuje do operacji ani kartoteki Biuro',
+    'destination_period_mismatch': 'otwarto inny miesiąc',
+    'completion_marker_ambiguous': 'niejednoznaczne oznaczenie kompletu',
+    'completion_not_confirmed': 'nie rozpoznano zaznaczenia kompletu',
+    'previous_period_unverified': 'brak potwierdzenia poprzedniego miesiąca',
+    'previous_period_restore_failed': 'nie udało się wrócić z poprzedniego miesiąca',
+    'history_restore_failed': 'nie udało się wrócić do Listy operacji',
+}
 
 
 def status_summary(status, fallback):
@@ -54,6 +71,12 @@ def status_summary(status, fallback):
     if status.get('checked_at'):
         summary += '; ostatnie sprawdzenie: ' + str(status['checked_at'])
     summary += ('\n' + '; '.join(details)) if details else ''
+    reasons = status.get('unverified_reasons')
+    if isinstance(reasons, dict):
+        counts = [f'{count} — {VERIFICATION_REASONS[key]}' for key, count in reasons.items()
+                  if key in VERIFICATION_REASONS and type(count) is int and count > 0]
+        if counts:
+            summary += '\nPowody braku potwierdzenia\n' + '\n'.join(counts)
     settlement = status.get('settlement_summary')
     if isinstance(settlement, dict):
         if settlement.get('state') == 'ok':

@@ -238,10 +238,11 @@ class CompanyForm(QDialog):
 
         if is_administrator(self.actor_id):
             nazwa_saldeo = QLineEdit()
-            nazwa_saldeo.setPlaceholderText("Nazwa kontrahenta z Saldeo (eksport faktur)")
+            nazwa_saldeo.setPlaceholderText("Nazwa kontrahenta z eksportu Saldeo")
             nazwa_saldeo_firmy = QLineEdit()
-            nazwa_saldeo_firmy.setPlaceholderText("Nazwa firmy w Saldeo, np. DEMOCO (rozpoznawanie maili)")
-            add_row(["Nazwa skrócona w Saldeo:", "Nazwa firmy w Saldeo (maile):"],
+            nazwa_saldeo_firmy.setPlaceholderText("Np. DEMOCO.")
+            nazwa_saldeo_firmy.setToolTip("Skrót z Listy operacji i wiadomości Saldeo. Zachowaj kropki ze skrótu.")
+            add_row(["Kontrahent Saldeo (faktury):", "Skrót firmy w Saldeo:"],
                     [nazwa_saldeo, nazwa_saldeo_firmy])
             self.inputs["nazwa_saldeo"] = nazwa_saldeo
             self.inputs["nazwa_saldeo_firmy"] = nazwa_saldeo_firmy

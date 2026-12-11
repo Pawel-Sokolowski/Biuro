@@ -52,6 +52,15 @@ w wielkości liter i odstępach; kropki są zachowane. Obsługiwane przykłady:
 informuje o dostarczeniu kompletu dokumentów za 10/2026”. Brak lub powielona
 nazwa oznacza „Do przypisania”; po poprawieniu mapowania worker ponawia wpis.
 
+Przy sprawdzaniu zaznaczenia kompletu Biuro może dopasować nazwę z Listy operacji
+do pełnej nazwy wyświetlanej w dokumentach. Obie nazwy muszą jednoznacznie wskazywać
+tę samą kartotekę Biuro. Dla zapisu „Nazwa firmy (skrót Saldeo)” Biuro zapisuje
+sprawdzony skrót, zachowując jego interpunkcję. Panel Saldeo pokazuje liczbę niepotwierdzonych wpisów
+według powodów, między innymi niezgodność firmy, miesiąca lub brak widoku dokumentów.
+Ten sam zapis z nawiasem działa w e-mailach z wynikami, podglądzie adresów z tych
+e-maili i powiadomieniach Windows. Import skrótów z CSV lub XLSX pomija konflikty,
+gdy jeden skrót wskazuje kilka różnych firm.
+
 Każdy wpis ma trwały klucz. Duplikaty są pomijane; nieudana transakcja pozostawia
 zdarzenia do ponowienia. Status kompletu i potwierdzenie obsługi zapisują się
 atomowo. Nie są zmieniane ręczne liczniki ani etap „Wysłane wyniki”. Data dostarczenia
@@ -107,8 +116,9 @@ Historia Biuro pokazuje miesiąc sprawdzony w Saldeo. W starszych wpisach
 może pokazać miesiąc z zapisanego powiadomienia z odpowiednią podpowiedzią.
 Ponowne potwierdzenie tego samego zdarzenia uzupełnia historię miesiąca.
 
-Starsze domyślne ustawienia dzwonka na standardowym adresie są aktualizowane
-przy odczycie ustawień. Własne selektory użytkownika są zachowane. Własny
+Starsze domyślne ustawienia dzwonka na stronach Saldeo przechodzą na pełną Listę
+operacji. Przy tej zmianie limit jednej strony wraca do domyślnego limitu Listy
+operacji. Własne selektory użytkownika są zachowane. Własny
 widok dzwonka może nadal używać `div[qa-id^="row-bo-id-"]` jako selektora karty.
 
 Numer row-bo-id-0 opisuje pozycję, a nie tożsamość zdarzenia. Etykieta godziny

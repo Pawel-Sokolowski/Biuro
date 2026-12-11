@@ -49,7 +49,7 @@ class BrowserSetupTests(TestCase):
 
 
 class HistoryReadTests(TestCase):
-    def run_history(self, *, empty_marker=False):
+    def run_history(self, *, empty_marker=False, operations=(), settings=None):
         from types import SimpleNamespace
         from app.integrations.saldeo_web.browser import read_history
         from app.integrations.saldeo_web.settings import DEFAULTS
@@ -57,8 +57,8 @@ class HistoryReadTests(TestCase):
         page = Mock()
         row_locator = Mock()
         row_locator.filter.return_value = row_locator
-        row_locator.count.return_value = 0
-        row_locator.evaluate_all.return_value = []
+        row_locator.count.return_value = len(operations)
+        row_locator.evaluate_all.return_value = operations
         empty_locator = Mock()
         empty_locator.filter.return_value = empty_locator
         empty_locator.count.return_value = int(empty_marker)
@@ -81,7 +81,7 @@ class HistoryReadTests(TestCase):
         context.pages = [page]
         playwright = MagicMock()
         playwright.return_value.__enter__.return_value.chromium.launch_persistent_context.return_value = context
-        config = {**DEFAULTS, 'enabled': True, 'empty_selector': '#empty' if empty_marker else ''}
+        config = {**DEFAULTS, 'enabled': True, 'empty_selector': '#empty' if empty_marker else '', **(settings or {})}
         updates = []
         with patch.dict('sys.modules', {
             'playwright.sync_api': SimpleNamespace(sync_playwright=playwright),
@@ -101,6 +101,33 @@ class HistoryReadTests(TestCase):
     def test_configured_empty_history_marker_allows_confirmed_empty_result(self):
         result, _updates, _context = self.run_history(empty_marker=True)
         self.assertEqual((result['state'], result['pages'], result['rows_seen']), ('ok', 1, 0))
+
+    def test_publishes_separate_counts_for_unverified_operations(self):
+        operations = [
+            {'company': 'FIRST', 'period': ''},
+            {'company': 'SECOND', 'period': 'Listopad 2026', 'action_count': 0},
+            {'company': 'THIRD', 'period': 'Listopad 2026', 'action_count': 1},
+        ]
+        with patch('app.integrations.saldeo_web.browser._verify_operation',
+                   return_value=([], 'destination_company_mismatch', True)):
+            result, updates, _ = self.run_history(operations=operations)
+        self.assertEqual(result['unverified'], 3)
+        self.assertEqual(result['unverified_reasons'], {
+            'operation_context_missing': 1, 'action_ambiguous': 1, 'destination_company_mismatch': 1,
+        })
+        self.assertEqual(updates[-1][1]['unverified_reasons'], result['unverified_reasons'])
+
+    def test_uses_registered_short_name_for_combined_notification_label(self):
+        operation = {'company': 'Przykładowa Firma (DEMOCO.)', 'period': 'Listopad 2026', 'action_count': 1}
+        settings = {'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}
+        with patch('app.integrations.saldeo_web.browser._verify_operation',
+                   return_value=([], 'completion_unchecked', True)) as verify:
+            result, _updates, _context = self.run_history(
+                operations=[operation, {**operation, 'company': 'Democo.'}], settings=settings,
+            )
+        verify.assert_called_once()
+        self.assertEqual(verify.call_args.args[2]['company'], 'DEMOCO.')
+        self.assertEqual((result['operations'], result['incomplete']), (2, 1))
 
     def test_history_reads_beyond_the_old_twenty_page_default_until_last_page(self):
         from types import SimpleNamespace
@@ -255,6 +282,32 @@ class CompletionVerificationTests(TestCase):
             self.document_page(period='Wrzesień 2026'), self.config(), operation)[0], 'unverified')
         self.assertEqual(_inspect_document_list(
             self.document_page(icon='radio_button_unchecked'), self.config(), operation)[0], 'unchecked')
+
+    def test_full_company_name_passes_only_with_the_matching_registered_alias(self):
+        from app.integrations.saldeo_web.browser import _inspect_document_list
+
+        operation = {'company': 'DEMOCO', 'period': 'Październik 2026'}
+        page = self.document_page(company='Demonstracyjna Firma sp. z o.o.')
+        self.assertEqual(_inspect_document_list(page, self.config(), operation),
+                         ('unverified', 'destination_company_mismatch'))
+        config = {**self.config(), 'verification_company_names': {
+            'democo': {'democo', 'demonstracyjna firma sp. z o.o.'},
+        }}
+        self.assertEqual(_inspect_document_list(page, config, operation), ('complete', None))
+        self.assertEqual(_inspect_document_list(page, config, {**operation, 'period': 'Listopad 2026'}),
+                         ('unverified', 'destination_period_mismatch'))
+
+    def test_checked_document_view_accepts_combined_label_with_matching_full_and_short_names(self):
+        from app.integrations.saldeo_web.browser import _inspect_document_list
+
+        operation = {'company': 'DEMOCO.', 'period': 'Październik 2026'}
+        config = {**self.config(), 'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}
+        matched = self.document_page(company='Przykładowa Firma (DEMOCO.)')
+        self.assertEqual(_inspect_document_list(matched, config, operation), ('complete', None))
+        for label in ('Inna firma (DEMOCO.)', 'Przykładowa Firma (DEMOCO)'):
+            with self.subTest(label=label):
+                self.assertEqual(_inspect_document_list(self.document_page(company=label), config, operation),
+                                 ('unverified', 'destination_company_mismatch'))
 
     def test_missing_ambiguous_or_wrong_origin_markers_are_unverified(self):
         from app.integrations.saldeo_web.browser import _inspect_document_list, DOCUMENT_LIST_PATH
@@ -612,6 +665,29 @@ class SavedLoginTests(TestCase):
             config = load()
         self.assertEqual(config['item_selector'], LEGACY_ITEM_SELECTOR)
         self.assertEqual(config['next_selector'], '#custom-next')
+
+    def test_bell_on_another_saldeo_page_moves_to_full_history_and_uses_pagination(self):
+        import json
+        from app.integrations.saldeo_web.settings import (
+            LEGACY_ITEM_SELECTOR, OPERATIONS_NEXT, OPERATIONS_ROWS, OPERATIONS_URL, SALDEO_ORIGIN,
+            SESSION_SELECTOR, load,
+        )
+
+        saved = {**DEFAULTS, 'history_url': SALDEO_ORIGIN + '/biuro/dokumenty/lista-dokumentow.hta',
+                 'item_selector': LEGACY_ITEM_SELECTOR, 'open_selector': SESSION_SELECTOR,
+                 'next_selector': '', 'max_pages': 1, 'pause_seconds': 60, 'summary_enabled': True}
+        with patch('app.integrations.saldeo_web.settings.get_setting', return_value=json.dumps(saved)):
+            config = load()
+        self.assertEqual(config['history_url'], OPERATIONS_URL)
+        self.assertEqual((config['item_selector'], config['next_selector'], config['open_selector']),
+                         (OPERATIONS_ROWS, OPERATIONS_NEXT, ''))
+        self.assertEqual(config['max_pages'], DEFAULTS['max_pages'])
+        self.assertEqual(config['pause_seconds'], 60)
+        self.assertTrue(config['summary_enabled'])
+
+        custom = {**saved, 'next_selector': '#custom-next'}
+        with patch('app.integrations.saldeo_web.settings.get_setting', return_value=json.dumps(custom)):
+            self.assertEqual(load(), custom)
 
     def test_saved_navigation_next_selector_moves_to_the_page_number_input(self):
         from app.integrations.saldeo_web.settings import (OPERATIONS_NEXT, OPERATIONS_NEXT_LEGACY, OPERATIONS_ROWS,

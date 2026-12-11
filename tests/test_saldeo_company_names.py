@@ -52,6 +52,24 @@ class SaldeoCompanyNamesTests(DbTestCase):
         with self.assertRaises(PermissionError):
             import_saldeo_company_names(self._xlsx([["x", "DEMOCO", "demo-" + NIP]]), employee)
 
+    def test_import_rejects_short_names_shared_by_separate_companies(self):
+        other_nip = "1111111111"
+        other = self.make_company("Drugi klient", nip=other_nip)
+        result = import_saldeo_company_names(self._xlsx([
+            ["Pierwszy klient", "DEMO Ż.", "demo-" + NIP],
+            ["Drugi klient", "demo\u00a0z\u0307.", "demo-" + other_nip],
+        ]), 1)
+        self.assertEqual((result["updated"], result["ambiguous"]), (0, 2))
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET nazwa_saldeo_firmy=%s WHERE id=%s", ("DEMO Ż.", other))
+        result = import_saldeo_company_names(self._xlsx([["x", "demo ż.", "demo-" + NIP]]), 1)
+        self.assertEqual((result["updated"], result["ambiguous"]), (0, 1))
+        self.assertFalse(self._names()["nazwa_saldeo_firmy"])
+
+    def test_import_does_not_read_ten_digits_from_the_end_of_a_longer_number(self):
+        result = import_saldeo_company_names(self._xlsx([["x", "DEMOCO", "demo-0" + NIP]]), 1)
+        self.assertEqual((result["updated"], result["invalid_login"]), (0, 1))
+
     def test_mail_subject_is_matched_by_company_name_not_contractor_name(self):
         import_saldeo_company_names(self._xlsx([["x", "DEMOCO", "demo-" + NIP]]), 1)
         conn = get_conn()
@@ -146,6 +164,25 @@ class SaldeoCompanyNamesTests(DbTestCase):
                          (account, folder, "DEMOCO Rozliczenie ZUS za miesiąc grudzień 2026"))
         result = saldeo_status.rescan_saldeo_emails({"2026-12"})
         self.assertEqual((result["ambiguous_company"], result["changed"]), (1, 0))
+
+    def test_mail_and_windows_notification_match_the_same_combined_company_name(self):
+        from app.utils.saldeo_push import mark_documents_complete, parse_notification
+
+        import_saldeo_company_names(self._xlsx([["x", "DEMOŻ.", "demo-" + NIP]]), 1)
+        label = "Biuro Rachunkowe DEMO sp. z o.o. (DEMOZ\u0307.)"
+        with get_conn() as conn:
+            account = conn.execute("INSERT INTO konta_email (email) VALUES ('mail@example.test') RETURNING id").fetchone()[0]
+            folder = conn.execute("INSERT INTO foldery_email (konto_id, server_name) VALUES (%s, 'INBOX') RETURNING id",
+                                  (account,)).fetchone()[0]
+            for uid, name in enumerate((label, "Inna firma (DEMOŻ.)"), 1):
+                conn.execute("INSERT INTO wiadomosci_email(konto_id, folder_id, uid, temat) VALUES (%s, %s, %s, %s)",
+                             (account, folder, str(uid), f"{name} Rozliczenie ZUS za miesiąc grudzień 2026"))
+        result = saldeo_status.rescan_saldeo_emails({"2026-12"})
+        self.assertEqual((result["matched"], result["unknown_company"], result["changed"]), (1, 1, 1))
+        notification = parse_notification(f"Klient ({label}) informuje o dostarczeniu kompletu dokumentów za 11/2026")
+        self.assertEqual(notification, (label, "2026-11"))
+        self.assertEqual(mark_documents_complete(*notification), "ok")
+        self.assertEqual(mark_documents_complete("Inna firma (DEMOŻ.)", "2026-10"), "brak_firmy")
 
     def test_sent_results_automatically_tick_complete_documents(self):
         from app.db.dao_monthly import get_month_status, save_month_status

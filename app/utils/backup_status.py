@@ -159,6 +159,13 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
     }
 
 
+def backup_log_order(parsed):
+    """Order by the last copy or reported backup failure, not by routine log activity."""
+    last_seen = parsed['last_seen'] or datetime.min
+    event_time = last_seen if parsed['error'] else parsed['last_success'] or datetime.min
+    return event_time, last_seen
+
+
 def find_log_file(path: str) -> Optional[Path]:
     """Przyjmuje plik logu albo folder; w folderze wybiera najnowszy log."""
     if not path:
@@ -298,7 +305,7 @@ def get_backup_status(now: Optional[datetime] = None, from_mail: bool = False) -
                 result.update(stan="brak_logu", komunikat=str(exc))
                 return result
         else:
-            if parsed is None or (file_log["last_seen"] or datetime.min) >= (parsed["last_seen"] or datetime.min):
+            if parsed is None or backup_log_order(file_log) >= backup_log_order(parsed):
                 parsed = file_log
     if parsed is not None:
         return _status_from_log(parsed, now)

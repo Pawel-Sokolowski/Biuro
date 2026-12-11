@@ -107,6 +107,13 @@ class StatusTests(DbTestCase):
         status = get_backup_status(datetime(2026, 10, 16, 10, 0))
         self.assertEqual(status["ostatnia_kopia"].day, 16)
 
+    def test_recent_file_activity_cannot_hide_a_newer_backup_from_mail(self):
+        self.log.write_text(SAMPLE + '\n2026-10-17 12:44:00 Checking for updates...\n', encoding='utf-8')
+        set_setting('backup_log_path', str(self.log))
+        set_setting('backup_mail_log_text', SAMPLE.replace('2026-10-15 01:', '2026-10-16 01:'))
+        status = get_backup_status(datetime(2026, 10, 17, 15, 0))
+        self.assertEqual(status['ostatnia_kopia'].day, 16)
+
 
 if __name__ == "__main__":
     unittest.main()

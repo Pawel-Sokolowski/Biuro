@@ -176,7 +176,8 @@ class DashboardPage(QWidget):
 
     def _backup_mail_done(self, result):
         self.backup_refresh_btn.setEnabled(True)
-        self._backup_mail_notice = "" if result.get("ok") else result.get("komunikat", "")
+        manual = self._backup_worker is not None and self._backup_worker.force
+        self._backup_mail_notice = result.get('komunikat', '') if manual or not result.get('ok') else ''
         self._refresh_backup()
 
     def _refresh_backup(self):

@@ -52,8 +52,10 @@ konfiguracji wskazujących je jawnie.
   symbole, m.in. SPR oraz ZP. Przy nieustalonym statusie VAT importer zachowuje
   poprzedni wynik. Raport pokazuje Sprzedaż, Zakup, DW i Razem.
 
-W ewidencji środków trwałych odpis AMO jest widoczny osobno, a OT i LT są
-pomijane. Podtypy bierze się z `DokumentyST` (OT=1301, LT=1302, AMO=1303).
+W zestawieniu odczytu odpis AMO jest widoczny osobno. W KH symbole OT i LT
+trafiają do podziału rozliczeniowego i są uwzględniane w domyślnej liście
+dokumentów do zliczenia. Podtypy bierze się z `DokumentyST`
+(OT=1301, LT=1302, AMO=1303).
 W KH dzielnik obejmuje pozycje WBEW i raportów kasowych, a w KPiR pozycje
 kasowe. RKEW i RKVE powiązane z `RaportyESP` liczą ich pozycje `Zaplaty`.
 Pojedynczy wpis RKVE bez powiązania z raportem wnosi jedną pozycję kasową.

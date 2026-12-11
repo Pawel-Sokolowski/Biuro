@@ -1,64 +1,99 @@
 # Biuro
 
-Biuro to aplikacja Windows dla biura rachunkowego. Łączy kartotekę firm, widok miesięczny, kontrolę deklaracji, faktury i rozliczenia bankowe z pocztą, zadaniami, kalendarzem i raportami czasu pracy. Stanowiska pracowników łączą się przez HTTPS ze wspólną usługą Biuro.
+Biuro to aplikacja Windows dla biura rachunkowego. Pracownicy obsługują klientów, rozliczenia, kadry, faktury i pocztę w jednym oknie. Wspólna usługa Biuro łączy stanowiska przez HTTPS z PostgreSQL i uruchamia zadania integracyjne w tle.
 
-![Pulpit Biuro z przykładowymi danymi](docs/screenshots/pulpit.png)
+[Instalacja i aktualizacja](#instalacja-i-aktualizacja) · [Integracje](#integracje-i-automatyzacja) · [Instrukcja modułów](docs/user-guide.md)
+
+## Widok miesięczny
+
+W Księgowości i Kadrach wybierasz miesiąc, pracownika i etap. Licznik nad tabelą i numeracja **LP.** pokazują aktualnie wyświetlane firmy. W jednym wierszu widać komplet dokumentów, etap i przypisany czas pracy. Księgowość pokazuje również VAT, numer faktury i datę rozliczenia.
+
+[![Księgowość w Biuro z numerami klientów, filtrami i statusem dokumentów](docs/screenshots/widok-miesieczny.png)](docs/screenshots/widok-miesieczny.png)
+
+## Galeria
+
+Zrzuty pochodzą z Biuro uruchomionego na fikcyjnych danych. Kliknij obraz, żeby zobaczyć pełny rozmiar.
+
+| Pulpit | Sprawdzanie |
+| --- | --- |
+| [![Pulpit Biuro z zadaniami, kalendarzem i kompletnością dokumentów](docs/screenshots/pulpit.png)](docs/screenshots/pulpit.png) | [![Tabela Sprawdzania z dokumentami pogrupowanymi według typu](docs/screenshots/sprawdzanie.png)](docs/screenshots/sprawdzanie.png) |
+| Podsumowanie miesiąca, zadania i nadchodzące terminy. | Zestawienia dokumentów, porównanie okresów oraz kontrola deklaracji i UPO. |
+| **Klienci → Kartoteki** | **Faktury** |
+| [![Kartoteki środków trwałych, pojazdów i lokali wybranej firmy](docs/screenshots/kartoteki.png)](docs/screenshots/kartoteki.png) | [![Faktury wystawione z numerami, kwotami i saldem](docs/screenshots/faktury.png)](docs/screenshots/faktury.png) |
+| Środki trwałe, pozostała amortyzacja, pojazdy i udziały w kosztach lokali. | Faktury robocze i wystawione, rozliczanie płatności, KSeF i eksport PDF. |
+
+<details>
+<summary>Kadry — widok miesięczny</summary>
+
+[![Kadry w Biuro z liczbą umów, etapem i czasem pracy](docs/screenshots/kadry.png)](docs/screenshots/kadry.png)
+
+</details>
+
+## Integracje i automatyzacja
+
+- **SaldeoSMART.** Worker sprawdza listę operacji i potwierdza komplety dokumentów. Zbiorcze rozliczenie poprzedniego miesiąca zasila etap **Wysłane wyniki** osobno w Księgowości i Kadrach. Biuro dopasowuje skrót firmy z ostatniego nawiasu i zachowuje datę pierwszego wykrycia. [Monitoring Saldeo](docs/saldeo-worker.md)
+- **Enova365.** Worker odczytuje dokumenty po zmianie etapu dla wskazanej firmy i miesiąca. Reguły liczenia zależą od formy księgowości i ustawień firmy. Domyślna lista dla KH obejmuje m.in. OT i LT. Sprawdzanie pokazuje status JPK oraz odrębne daty wysłania i UPO. W Kartotekach można pobrać dane środków trwałych i odliczeń. [Konfiguracja i reguły Enovy](docs/enova/README.md)
+- **Płatnik i e-ZLA.** Sprawdzanie obsługuje m.in. DRA, RCA, zgłoszenia i roczne IWA oraz ZSWA. Administrator może zatwierdzić powiązania kartotek, a zakres roczny ustawić dla firmy i jej wspólników. [Płatnik](docs/platnik/README.md) · [e-ZLA](docs/ezla-service.md) · [Deklaracje roczne](docs/annual-declarations.md)
+- **Poczta i przypomnienia.** Biuro synchronizuje skrzynki i przypisania wiadomości. Dokumenty do dostarczenia oraz nierozliczone faktury można objąć przypomnieniami, a czynności planować w zadaniach i kalendarzu. [Poczta i powiadomienia](docs/user-guide.md#poczta-i-powiadomienia) · [Automatyczne przypomnienia](docs/automatic-email-reminders.md)
+
+### Rozliczanie faktur z wyciągiem MT940
+
+W **Faktury → Rozlicz ING MT940** wybierz wyciąg banku. Biuro wczytuje go w tle i podsumowuje nowe operacje, duplikaty oraz pominięte przelewy własne. Otwarta faktura jest wyszukiwana po numerze z tytułu przelewu. Wybierz fakturę, sprawdź kwotę i potwierdź przypisanie. [Instrukcja faktur i płatności](docs/user-guide.md#rozliczenia-i-ksef) · [Uprawnienia do faktur](docs/invoice-permissions.md)
 
 ## Instalacja i aktualizacja
 
-| Miejsce | Co działa |
+| Gdzie | Co jest potrzebne |
 | --- | --- |
-| Stanowisko pracownika | Klient Biuro, adres HTTPS usługi i konto pracownika |
-| Serwer workera, np. VM Enova | Usługa HTTPS, zadania w tle i połączenia z systemami zewnętrznymi |
-| Serwer bazy, np. VM Biuro | Wspólna baza PostgreSQL |
-| VM Płatnik | Źródłowa baza SQL Server programu Płatnik |
+| Stanowisko pracownika | Program Biuro, adres HTTPS i konto pracownika |
+| Serwer | Worker Biuro, usługa HTTPS i dostęp do źródeł używanych przez biuro |
+| Baza Biuro | PostgreSQL dostępny z serwera workera |
 
-1. Pobierz pakiet `Biuro-Windows-installer` z zakończonego zadania **windows-release** i uruchom `Biuro-Setup-<wersja>.exe`. Na stanowiskach wybierz **Program Biuro**. Na serwerze wybierz składnik workera. [Pakiety z GitHub Actions](https://github.com/Pawel-Sokolowski/Biuro/actions/workflows/tests.yml)
-2. Na serwerze ustaw adres PostgreSQL oraz wspólny klucz Biuro w panelu `Biuro.exe --worker-setup`. Worker przechowuje konfigurację pod kontem Windows, na którym działa. Przy aktualizacji użyj dotychczasowego klucza. [Konfiguracja workera](docs/worker-configuration.md)
-3. W panelu workera włącz usługę HTTPS i ustaw certyfikat odpowiadający adresowi używanemu na stanowiskach. Przy połączeniu na adres IP certyfikat musi zawierać ten adres IP w polu SAN. Domyślny port usługi to `8443`. [Połączenie stanowisk z serwerem](docs/office-server.md)
-4. Uruchom Biuro na stanowisku, podaj adres HTTPS workera i zaloguj się kontem pracownika. Przy kompilacji instalatora parametr `DefaultServerUrl` może uzupełnić adres na nowych stanowiskach. Adres zapisany wcześniej przez użytkownika ma pierwszeństwo. [Budowanie instalatora](packaging/README.md)
+1. Pobierz pakiet `Biuro-Windows-installer` z zakończonego zadania **windows-release**. Na stanowisku wybierz **Program Biuro**, a na koncie Windows serwera zainstaluj również składnik workera. [Pakiety z GitHub Actions](https://github.com/Pawel-Sokolowski/Biuro/actions/workflows/tests.yml)
+2. Na serwerze otwórz `Biuro.exe --worker-setup`. Ustaw PostgreSQL i wspólny klucz Biuro. Przy aktualizacji zachowaj dotychczasowy klucz i konfigurację konta workera. [Konfiguracja workera](docs/worker-configuration.md)
+3. Włącz usługę HTTPS. Domyślny port to `8443`. Certyfikat powinien odpowiadać nazwie lub adresowi IP używanemu przez pracowników. Jeżeli używasz adresu IP, musi on występować w polu SAN certyfikatu. [Połączenie stanowisk z serwerem](docs/office-server.md)
+4. Zaloguj się na stanowisku adresem usługi i kontem pracownika. Biuro zapamiętuje ostatni działający adres. Instalator przygotowany z parametrem `DefaultServerUrl` może uzupełnić go już przy pierwszym uruchomieniu. [Budowanie instalatora](packaging/README.md)
 
 ### Migracja PostgreSQL
 
-`python migrate_db.py` wykonuje oczekujące migracje Alembic w bazie wskazanej przez `DB_URL`. Można uruchomić go z dowolnego komputera z bezpośrednim dostępem do tej bazy i odpowiednimi uprawnieniami. Zainstalowany worker udostępnia `Biuro.exe --worker-migrate`, które korzysta z konfiguracji workera. Przy kolejnych aktualizacjach schematu kod migracji znajduje się w `app/db/migrations/versions`.
+Podczas aktualizacji schematu na serwerze z wgraną konfiguracją workera uruchom `Biuro.exe --worker-migrate`. Ze źródeł użyj `python migrate_db.py` z połączeniem `DB_URL` wskazującym bazę Biuro. Polecenia wykonują zaległe migracje Alembic dla skonfigurowanej bazy i schematu. Przed migracją zachowaj kopię PostgreSQL i klucz Biuro. [Kopia zapasowa i odtworzenie](docs/database-recovery.md) · [Migracje w repozytorium](app/db/migrations/versions)
 
-Przed aktualizacją schematu zachowaj kopię PostgreSQL i klucz Biuro oraz sprawdź procedurę odzyskania. [Kopia zapasowa i odtworzenie](docs/database-recovery.md)
+<details>
+<summary>Wybrane wcześniejsze migracje</summary>
 
-Migracja `20261121_02` przenosi historię Sprawdzania i oczekujące odczyty do indeksowanych tabel PostgreSQL. Zachowuje daty JPK i UPO, zaznaczenia deklaracji oraz szyfrowanie raportów Płatnika. Na czas tej migracji zatrzymaj usługę HTTPS i zadania workera, które korzystają ze wspólnej bazy. Po migracji uruchom zaktualizowanego workera.
+- `20261121_02` przenosi historię Sprawdzania i oczekujące odczyty do indeksowanych tabel. Na czas tej migracji zatrzymaj HTTPS i zadania workera używające bazy.
+- `20261121_03` dodaje indeksy dla MT940, rachunków własnych, faktur i wyszukiwania po NIP.
+- `20261121_05` indeksuje wyszukiwanie faktur po numerze i zapisuje terminy ponowień odczytów Enovy.
+- `20261121_06` zapisuje zatwierdzone powiązania kartotek Płatnika.
+- `20261211_01` dodaje datę pierwszego wykrycia wyników Saldeo osobno dla Księgowości i Kadr.
 
-Migracja `20261121_03` dodaje indeksy dla kolejki MT940, rozpoznawania rachunków własnych, faktur według miesiąca i wyszukiwania firmy po znormalizowanym NIP.
+</details>
 
-Migracja `20261121_05` dodaje indeks wyszukiwania faktur po numerze w MT940 oraz zapisuje terminy ponowień odczytów Enovy.
+## Dokumentacja
 
-Migracja `20261121_06` zapisuje zatwierdzone przez administratora powiązania kartotek Płatnika.
+| Temat | Instrukcje |
+| --- | --- |
+| Praca w Biuro | [Moduły programu](docs/user-guide.md) · [Przypomnienia](docs/manual-reminders.md) · [Komplety dokumentów](docs/client-document-packs.md) |
+| Rozliczenia | [Zakres deklaracji miesięcznych i kwartalnych](docs/monthly-obligations.md) · [Deklaracje roczne](docs/annual-declarations.md) · [Liczba dokumentów z Excela](docs/historical-document-counts.md) |
+| Serwer | [Zadania workera i diagnostyka](docs/background-worker.md) · [Połączenie HTTPS](docs/office-server.md) · [Odzyskiwanie bazy](docs/database-recovery.md) |
+| Rozwój | [Budowa pakietu Windows](packaging/README.md) · [Pomiary klienta HTTPS](docs/remote-performance.md) |
 
-## Sprawdzanie i deklaracje
+<details>
+<summary>Odtworzenie zaznaczeń deklaracji z Enovy i Płatnika</summary>
 
-- **Enova365.** Zmiana etapu na **Wysłane wyniki** zleca odczyt dokumentów dla danej firmy i miesiąca. Reguły licznika zależą od KPiR, ksiąg handlowych lub ryczałtu i statusu VAT. KPiR i ryczałt mają zestawienie **Sprzedaż | Zakup | DW | Razem**. Raporty kasowe podlegają ustawionemu dzielnikowi, a LT i OT są wyłączone z licznika środków trwałych. [Reguły i konfiguracja Enova](docs/enova/README.md)
-- **JPK.** Sprawdzanie pokazuje status, datę wysłania i odrębną datę UPO w zakresie danych zwracanych przez Enovę. Pobranie statusu służy kontroli deklaracji. [Kontrakt odczytu Enova](docs/enova/README.md)
-- **Płatnik.** Odczyt obejmuje m.in. DRA, RCA, zgłoszenia ZUS oraz roczne IWA i ZSWA. W Sprawdzaniu można uruchomić miesięczny albo roczny odczyt dla wybranych firm. Administrator rozstrzyga niejednoznaczne kartoteki w **Płatnik → Powiązania z Płatnikiem**. [Zatwierdzanie powiązań](docs/platnik/README.md#powiązania-z-płatnikiem)
-- **Ustawienia deklaracji.** Karta firmy pozwala ustawić zakres miesięczny i kwartalny od wybranego okresu oraz deklaracje roczne osobno dla firmy i wspólników. [Zakres miesięczny i kwartalny](docs/monthly-obligations.md) · [Deklaracje roczne](docs/annual-declarations.md)
-
-### Jednorazowe odtworzenie zaznaczeń
-
-Na serwerze workera uruchom z katalogu repozytorium Biuro i podaj rok rozliczeń. Pierwsza komenda pokazuje podgląd. Druga zapisuje wynik po poprawnym odczycie z obu źródeł.
+Na serwerze workera uruchom podgląd odtworzenia CIT-8, ZUS IWA i ZUS ZSWA. Po sprawdzeniu wyniku użyj `--apply`. Zapisane złożenia, daty i UPO są zachowywane, a poprzednie ustawienia trafiają do audytu.
 
 ```powershell
 python -m scripts.odtworz_zaznaczenia_deklaracji --year 2025
 python -m scripts.odtworz_zaznaczenia_deklaracji --year 2025 --apply
 ```
 
-`--company-id` ogranicza operację do wskazanej firmy, a `--worker-env` pozwala podać ścieżkę konfiguracji workera. Zapisane złożenia, daty i UPO są zachowywane. Standardowe adaptery pozwalają odtworzyć roczne zaznaczenia CIT-8, ZUS IWA i ZUS ZSWA. Skrypt zapisuje poprzednie ustawienia w audycie. [Skrypt odtworzenia deklaracji](scripts/odtworz_zaznaczenia_deklaracji.py)
+`--company-id` ogranicza operację do jednej firmy, a `--worker-env` wskazuje plik konfiguracji workera. [Skrypt odtworzenia deklaracji](scripts/odtworz_zaznaczenia_deklaracji.py)
 
-## Faktury i wyciągi ING MT940
-
-W **Faktury → Rozlicz ING MT940** wybierz plik banku i ewentualnie ustaw kodowanie. Plik jest odczytywany w tle, a operacje są zapisywane zbiorczo w PostgreSQL. Podsumowanie pokazuje nowe operacje, duplikaty i pominięte przelewy własne. Przycisk **Odśwież** wczytuje kolejkę uzgodnień partiami. Numery z tytułów przelewów są sprawdzane również w otwartych fakturach spoza pierwszej strony. Fakturę możesz też wyszukać po pełnym numerze lub wczytać kolejną stronę. Aby rozliczyć przelew, wybierz fakturę, sprawdź kwotę i potwierdź zapis.
-
-Biuro obsługuje też wystawianie faktur, korekty, wysyłkę KSeF, podgląd PDF i płatności gotówkowe. [Instrukcja faktur i płatności](docs/user-guide.md#rozliczenia-i-ksef) · [Uprawnienia do faktur](docs/invoice-permissions.md)
+</details>
 
 ## Uruchomienie ze źródeł
 
-Potrzebne są Python 3.14 i zależności z `requirements.lock`. PostgreSQL jest wymagany po stronie serwera i podczas testów bazodanowych. Do odczytu Enovy i Płatnika serwer potrzebuje też sterownika ODBC dla SQL Server.
+Klient używa Pythona 3.14 i zależności z `requirements.lock`. PostgreSQL jest potrzebny na serwerze i w testach bazodanowych. Serwer odczytujący bazy Enovy i Płatnika potrzebuje sterownika ODBC dla SQL Server.
 
 ```powershell
 py -3.14 -m venv .venv
@@ -67,27 +102,19 @@ python -m pip install --require-hashes -r requirements.lock
 python main.py
 ```
 
-`python main.py` otwiera klienta HTTPS. Na serwerze odpowiednio `python main.py --worker-setup` konfiguruje workera, a `python main.py --worker` uruchamia jego zadania. Szczegóły konfiguracji zadań i konta Windows opisuje [instrukcja workera](docs/background-worker.md).
+`python main.py` otwiera klienta HTTPS. `python main.py --worker-setup` otwiera konfigurację serwera, a `python main.py --worker` uruchamia zadania w tle. [Instrukcja workera](docs/background-worker.md)
 
-### Testy
+### Testy i zrzuty
 
-Skieruj `DB_URL` na osobną testową bazę PostgreSQL i ustaw tymczasowy `BIO_ENCRYPTION_KEY`. Testy zakładają izolowane schematy, a GitHub Actions uruchamia również natywne testy SQL Server oraz buduje i testuje instalator Windows.
+Skieruj `DB_URL` na testową bazę PostgreSQL i ustaw tymczasowy `BIO_ENCRYPTION_KEY`. Testy i generator zrzutów tworzą izolowane schematy. GitHub Actions uruchamia też testy SQL Server oraz buduje i sprawdza instalator Windows.
 
 ```powershell
 python -m pip install --require-hashes -r requirements.lock -r requirements-test.lock
 python run_tests.py
 python -m unittest tests.test_payment_safety tests.test_payment_ui_safety tests.test_remote_rendering
+python scripts/make_screenshots.py widok-miesieczny pulpit sprawdzanie kartoteki faktury kadry
 ```
 
 [Workflow Python i Windows](.github/workflows/tests.yml) · [Workflow SQL Server](.github/workflows/import-sql.yml)
-
-## Dokumentacja
-
-- [Instrukcja modułów](docs/user-guide.md) obejmuje m.in. pocztę, raporty, KSeF, kopie zapasowe i książkę adresową.
-- [Worker i zadania w tle](docs/background-worker.md) opisuje wdrożenie, harmonogram oraz diagnostykę pracy.
-- [Płatnik](docs/platnik/README.md), [Enova](docs/enova/README.md) i [e-ZLA](docs/ezla-service.md) opisują konfigurację źródeł.
-- [Import historycznych liczników z Excela](docs/historical-document-counts.md) opisuje format i sposób zapisu danych.
-- [Wydajność klienta HTTPS](docs/remote-performance.md) opisuje pomiary operacji i pracy w tle.
-- [Budowanie i sprawdzanie instalatora](packaging/README.md) opisuje PyInstaller, Inno Setup oraz dołączony sterownik ODBC.
 
 Kod aplikacji jest w `app/`, narzędzia administracyjne w `scripts/`, a testy w `tests/`. Wersja aplikacji i instalatora pochodzi z `app/VERSION`.

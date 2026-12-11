@@ -253,11 +253,13 @@ class SaldeoWebSettings(QWidget):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
         for title, action in (('Zapisz ustawienia Saldeo', self.save),
-                              ('Otwórz przeglądarkę — zaloguj się na tym komputerze', self.login),
-                              ('Sprawdź i zapisz powiadomienia teraz', self.check)):
+                              ('Otwórz przeglądarkę — zaloguj się na tym komputerze', self.login)):
             button = QPushButton(title)
             button.clicked.connect(action)
             layout.addWidget(button)
+        self.check_button = QPushButton('Sprawdź i zapisz powiadomienia teraz')
+        self.check_button.clicked.connect(self.check)
+        layout.addWidget(self.check_button)
         layout.addWidget(SaldeoHistory(actor_id))
 
     def persist(self):
@@ -338,18 +340,23 @@ class SaldeoWebSettings(QWidget):
         self.status.setText(message+' Po potwierdzeniu sesji okno zamknie się automatycznie.')
 
     def check(self):
-        from app.integrations.saldeo_web.sync import run
-        from app.security.authorization import is_administrator
-        def work():
-            if not is_administrator(self.actor_id):
-                raise PermissionError()
-            return run()
-        self.runner.submit(work, self.done, self.failed)
+        from app.integrations.saldeo_web.sync import run_now
+        from app.remote.state import client
+
+        connection = client()
+        if connection is not None and 'saldeo_run_now' not in connection.server_features:
+            self.status.setText('Zaktualizuj usługę Biuro na serwerze i zaloguj się ponownie, aby zlecić odczyt Saldeo.')
+            return
+        self.check_button.setEnabled(False)
+        self.status.setText('Uruchamianie odczytu Saldeo…')
+        self.runner.submit(lambda: run_now(self.actor_id), self.done, self.failed)
 
     def done(self, result):
+        self.check_button.setEnabled(True)
         self.status.setText(status_summary(result, 'Sprawdzono Saldeo'))
 
     def failed(self, _):
+        self.check_button.setEnabled(True)
         try:
             status = json.loads(get_setting('saldeo_web_status') or '{}')
             if not isinstance(status, dict):

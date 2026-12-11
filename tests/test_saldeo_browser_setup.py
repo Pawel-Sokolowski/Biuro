@@ -49,7 +49,7 @@ class BrowserSetupTests(TestCase):
 
 
 class HistoryReadTests(TestCase):
-    def run_history(self, *, empty_marker=False, operations=(), settings=None, summary_ready=None):
+    def run_history(self, *, empty_marker=False, operations=(), settings=None, summary_ready=None, items_ready=None):
         from types import SimpleNamespace
         from app.integrations.saldeo_web.browser import read_history
         from app.integrations.saldeo_web.settings import DEFAULTS
@@ -90,8 +90,25 @@ class HistoryReadTests(TestCase):
              patch('app.integrations.saldeo_web.browser.profile_path', return_value='profile'), \
              patch('app.integrations.saldeo_web.browser.resolve_browser', return_value='browser.exe'):
             result = read_history(config, progress=lambda stage, counts: updates.append((stage, counts)),
-                                  summary_ready=summary_ready)
+                                  summary_ready=summary_ready, items_ready=items_ready)
         return result, updates, context
+
+    def test_saves_first_confirmation_before_verifying_the_next_company(self):
+        first = {'company': 'ALFA', 'period': 'Listopad 2026', 'action_count': 1}
+        second = {**first, 'company': 'BETA'}
+        confirmed = {**first, 'completion_basis': 'verified'}
+        persist = Mock()
+
+        def verify(_page, _config, operation):
+            if operation['company'] == 'BETA':
+                persist.assert_called_once_with([confirmed])
+                return [], 'destination_timeout', False
+            return [confirmed], None, True
+
+        with patch('app.integrations.saldeo_web.browser._verify_operation', side_effect=verify):
+            result, _updates, _context = self.run_history(operations=[first, second], items_ready=persist)
+        self.assertEqual((result['state'], result['items']), ('partial', [confirmed]))
+        persist.assert_called_once_with([confirmed])
 
     def test_unmatched_row_selector_is_reported_as_partial_not_empty_success(self):
         result, updates, context = self.run_history()

@@ -67,6 +67,40 @@ def verified_event_keys(items, source):
     return keys
 
 
+def _source_datetime(stamp):
+    value = ' '.join((stamp or '').split())
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        for pattern in ('%d-%m-%Y, %H:%M', '%d-%m-%Y, %H:%M:%S'):
+            try:
+                parsed = datetime.strptime(value, pattern)
+                break
+            except ValueError:
+                continue
+        else:
+            return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=ZoneInfo('Europe/Warsaw'))
+
+
+def _refresh_source_time(conn, key, stamp):
+    current_time = _source_datetime(stamp)
+    if current_time is None:
+        return
+    event = conn.execute('SELECT source_time, detected_at FROM saldeo_web_events WHERE event_key=%s FOR UPDATE',
+                         (key,)).fetchone()
+    if event is None:
+        return
+    previous_time = _source_datetime(event['source_time'])
+    if previous_time is not None and current_time <= previous_time:
+        return
+    conn.execute('''UPDATE saldeo_web_events SET source_time=%s,
+        detected_at=CASE WHEN %s THEN now() ELSE detected_at END WHERE event_key=%s''',
+                 (stamp, current_time > (previous_time or event['detected_at']), key))
+
+
 def ingest(items, source):
     """A failed page/batch rolls back its records, allowing a full retry next poll."""
     inserted = 0
@@ -87,6 +121,8 @@ def ingest(items, source):
                 (key, body, stamp, parsed[0] if parsed else None, parsed[1] if parsed else None,
                  source_period, basis, 'pending' if parsed else 'ignored'))
             inserted += result.rowcount
+            if not result.rowcount and parsed and basis == 'verified':
+                _refresh_source_time(conn, key, stamp)
     return inserted
 
 

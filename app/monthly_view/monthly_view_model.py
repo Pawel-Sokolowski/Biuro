@@ -219,6 +219,11 @@ class MonthlyViewModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.EditRole and col == self._etap_col():
             return row.get(self._etap_key(), "Brak")
 
+        if role == Qt.ItemDataRole.ToolTipRole and col == self._etap_col() and row.get(self._etap_key()) == "Wysłane wyniki":
+            field = 'saldeo_kadry_wykryto' if self._mode == 'kadry' else 'saldeo_ksiegowosc_wykryto'
+            if detected_on := row.get(field):
+                return f"Wykryto w Saldeo {datetime.date.fromisoformat(detected_on).strftime('%d.%m.%Y')}"
+
         if role == Qt.ItemDataRole.UserRole:
             return row
 

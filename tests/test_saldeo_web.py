@@ -18,7 +18,7 @@ class WorkerRunTests(TestCase):
              patch('app.integrations.saldeo_web.sync.browser_lock', lock), \
              patch('app.integrations.saldeo_web.sync.apply_pending', return_value=2) as apply, \
              patch('app.integrations.saldeo_web.sync.read_history',
-                   side_effect=lambda _config, _stop, progress: (
+                   side_effect=lambda _config, _stop, progress, **_options: (
                        progress('history_page_read', {'pages': 3, 'rows_seen': 8, 'items': 1}),
                        {'state': 'ok', 'items': [item], 'pages': 3, 'rows_seen': 8,
                         'operations': 1, 'verified': 1, 'unverified': 0})[1]), \
@@ -159,7 +159,7 @@ class HistoryTests(DbTestCase):
         self.assertEqual(verification_company_names()['merit.'], {'merit.', 'firma testowa sp. z o.o.'})
 
     def test_pending_event_with_nested_company_label_resolves_to_existing_mapping(self):
-        item = {'text': 'Klient (Firma Testowa (MERIT.)) informuje o dostarczeniu kompletu dokumentów za 10/2026'}
+        item = {'text': 'Klient (Inna nazwa (oddział) (MERIT.)) informuje o dostarczeniu kompletu dokumentów za 10/2026'}
         self.assertEqual(ingest([item], 'source'), 1)
         self.assertEqual(apply_pending(), 1)
         self.assertEqual(list_history(self.admin)[0]['firma_id'], self.company)
@@ -188,7 +188,8 @@ class HistoryTests(DbTestCase):
     def test_unknown_and_ambiguous_names_wait_for_mapping(self):
         with get_conn() as conn:
             conn.execute('UPDATE firmy SET nazwa_saldeo_firmy=NULL WHERE id=%s',(self.company,))
-        ingest(self.items,'source')
+        item = {'text': 'Nazwa z Saldeo (MERIT.) informuje o dostarczeniu dokumentów za 10/2026'}
+        ingest([item], 'source')
         self.assertEqual(apply_pending(),0)
         self.assertEqual(list_history(self.admin)[0]['state'],'needs_mapping')
         with get_conn() as conn:

@@ -49,7 +49,7 @@ class BrowserSetupTests(TestCase):
 
 
 class HistoryReadTests(TestCase):
-    def run_history(self, *, empty_marker=False, operations=(), settings=None):
+    def run_history(self, *, empty_marker=False, operations=(), settings=None, summary_ready=None):
         from types import SimpleNamespace
         from app.integrations.saldeo_web.browser import read_history
         from app.integrations.saldeo_web.settings import DEFAULTS
@@ -84,12 +84,13 @@ class HistoryReadTests(TestCase):
         config = {**DEFAULTS, 'enabled': True, 'empty_selector': '#empty' if empty_marker else '', **(settings or {})}
         updates = []
         with patch.dict('sys.modules', {
-            'playwright.sync_api': SimpleNamespace(sync_playwright=playwright),
+            'playwright.sync_api': SimpleNamespace(sync_playwright=playwright, Error=RuntimeError),
         }), patch('app.integrations.saldeo_web.browser.open_authenticated_history', return_value=True), \
              patch('app.integrations.saldeo_web.settings.validate'), \
              patch('app.integrations.saldeo_web.browser.profile_path', return_value='profile'), \
              patch('app.integrations.saldeo_web.browser.resolve_browser', return_value='browser.exe'):
-            result = read_history(config, progress=lambda stage, counts: updates.append((stage, counts)))
+            result = read_history(config, progress=lambda stage, counts: updates.append((stage, counts)),
+                                  summary_ready=summary_ready)
         return result, updates, context
 
     def test_unmatched_row_selector_is_reported_as_partial_not_empty_success(self):
@@ -101,6 +102,18 @@ class HistoryReadTests(TestCase):
     def test_configured_empty_history_marker_allows_confirmed_empty_result(self):
         result, _updates, _context = self.run_history(empty_marker=True)
         self.assertEqual((result['state'], result['pages'], result['rows_seen']), ('ok', 1, 0))
+
+    def test_confirmed_summary_is_delivered_before_an_incomplete_history_scan(self):
+        snapshot = {'state': 'ok', 'period': '2026-11', 'rows': [{'company_name': 'Firma (DEMO.)'}]}
+        summary = {'state': 'ok', 'period': '2026-11', 'new_accounting': 1}
+        ready = Mock(return_value=summary)
+        with patch('app.integrations.saldeo_web.settlement_summary.read_summary', return_value=snapshot):
+            result, updates, _ = self.run_history(settings={'summary_enabled': True}, summary_ready=ready)
+        ready.assert_called_once_with(snapshot)
+        self.assertEqual(result['reason'], 'rows_not_found')
+        self.assertEqual(result['settlement_summary'], summary)
+        self.assertEqual(updates[-2][0], 'settlement_summary_read')
+        self.assertEqual(updates[-2][1]['settlement_summary'], summary)
 
     def test_publishes_separate_counts_for_unverified_operations(self):
         operations = [
@@ -118,7 +131,7 @@ class HistoryReadTests(TestCase):
         self.assertEqual(updates[-1][1]['unverified_reasons'], result['unverified_reasons'])
 
     def test_uses_registered_short_name_for_combined_notification_label(self):
-        operation = {'company': 'Przykładowa Firma (DEMOCO.)', 'period': 'Listopad 2026', 'action_count': 1}
+        operation = {'company': 'Nowa nazwa (oddział) (DEMOCO.)', 'period': 'Listopad 2026', 'action_count': 1}
         settings = {'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}
         with patch('app.integrations.saldeo_web.browser._verify_operation',
                    return_value=([], 'completion_unchecked', True)) as verify:
@@ -312,14 +325,14 @@ class CompletionVerificationTests(TestCase):
         self.assertEqual(_inspect_document_list(page, config, {**operation, 'period': 'Listopad 2026'}),
                          ('unverified', 'destination_period_mismatch'))
 
-    def test_checked_document_view_accepts_combined_label_with_matching_full_and_short_names(self):
+    def test_checked_document_view_uses_abbreviation_without_requiring_the_full_name(self):
         from app.integrations.saldeo_web.browser import _inspect_document_list
 
         operation = {'company': 'DEMOCO.', 'period': 'Październik 2026'}
         config = {**self.config(), 'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}
-        matched = self.document_page(company='Przykładowa Firma (DEMOCO.)')
+        matched = self.document_page(company='Nowa nazwa (oddział) (DEMOCO.)')
         self.assertEqual(_inspect_document_list(matched, config, operation), ('complete', None))
-        for label in ('Inna firma (DEMOCO.)', 'Przykładowa Firma (DEMOCO)'):
+        for label in ('Inna firma (OTHER.)', 'Przykładowa Firma (DEMOCO)'):
             with self.subTest(label=label):
                 self.assertEqual(_inspect_document_list(self.document_page(company=label), config, operation),
                                  ('unverified', 'destination_company_mismatch'))

@@ -95,7 +95,7 @@ def open_authenticated_history(page, config):
     return same_origin(page, config)
 
 
-def read_history(config, stop=None, progress=None):
+def read_history(config, stop=None, progress=None, *, summary_ready=None):
     from playwright.sync_api import sync_playwright
     from app.integrations.saldeo_web.settings import OPERATIONS_ROWS, validate
     validate(config)
@@ -122,6 +122,7 @@ def read_history(config, stop=None, progress=None):
                              'operations': operations, 'verified': verified,
                              'inferred': inferred, 'incomplete': incomplete,
                              'unverified': unverified.total(),
+                             **({'settlement_summary': summary} if summary is not None else {}),
                              **({'unverified_reasons': dict(unverified)} if unverified else {})})
 
     with sync_playwright() as pw:
@@ -143,11 +144,14 @@ def read_history(config, stop=None, progress=None):
                 summary_page = context.new_page()
                 summary_page.set_default_timeout(20000)
                 try:
-                    summary = read_summary(summary_page, config)
+                    snapshot = read_summary(summary_page, config)
                 except BrowserError:
-                    summary = {'state': 'unavailable'}
+                    snapshot = {'state': 'unavailable'}
                 finally:
                     summary_page.close()
+                summary = (summary_ready(snapshot) if summary_ready is not None else
+                           {key: value for key, value in snapshot.items() if key != 'rows'})
+                report('settlement_summary_read')
             if config.get('open_selector'):
                 page.locator(config['open_selector']).first.click()
             while True:

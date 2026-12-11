@@ -5,6 +5,7 @@ from app.db.dao_app_settings import get_setting, set_setting
 from .settings import OPERATIONS_ROWS, load
 from .browser import browser_lock, read_history
 from .history import ingest, apply_pending, parse, verified_event_keys, verification_company_names
+from .settlement_results import apply_summary
 
 
 def run(stop=None):
@@ -31,7 +32,8 @@ def run(stop=None):
             reader_config = config
             if config.get('item_selector') == OPERATIONS_ROWS:
                 reader_config = {**config, 'verification_company_names': verification_company_names()}
-            result = read_history(reader_config, stop, progress=update_progress)
+            result = read_history(reader_config, stop, progress=update_progress,
+                                  summary_ready=apply_summary if config.get('summary_enabled') else None)
             items_to_ingest = []
             recognized = inferred = suppressed_unverified = 0
             for item in result['items']:

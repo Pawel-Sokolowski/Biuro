@@ -53,9 +53,10 @@ informuje o dostarczeniu kompletu dokumentów za 10/2026”. Brak lub powielona
 nazwa oznacza „Do przypisania”; po poprawieniu mapowania worker ponawia wpis.
 
 Przy sprawdzaniu zaznaczenia kompletu Biuro może dopasować nazwę z Listy operacji
-do pełnej nazwy wyświetlanej w dokumentach. Obie nazwy muszą jednoznacznie wskazywać
-tę samą kartotekę Biuro. Dla zapisu „Nazwa firmy (skrót Saldeo)” Biuro zapisuje
-sprawdzony skrót, zachowując jego interpunkcję. Panel Saldeo pokazuje liczbę niepotwierdzonych wpisów
+do pełnej nazwy wyświetlanej w dokumentach. Dla zapisu „Nazwa firmy (skrót Saldeo)”
+Biuro szuka skrótu z ostatniego nawiasu w polu `nazwa_saldeo_firmy`.
+Dopasowanie zachowuje interpunkcję i wymaga unikalnego skrótu w kartotekach Biuro.
+Panel Saldeo pokazuje liczbę niepotwierdzonych wpisów
 według powodów, między innymi niezgodność firmy, miesiąca lub brak widoku dokumentów.
 Ten sam zapis z nawiasem działa w e-mailach z wynikami, podglądzie adresów z tych
 e-maili i powiadomieniach Windows. Import skrótów z CSV lub XLSX pomija konflikty,
@@ -132,9 +133,13 @@ nie zamieniamy na wymyśloną pełną datę źródłową.
 Opcja **Odczytuj też zbiorcze rozliczenie firm** korzysta z tej samej sesji Chrome
 lub Edge. Odczytuje poprzedni miesiąc według czasu polskiego. Jeśli Saldeo otworzy
 bieżący miesiąc, worker używa lewej strzałki i czeka na zmianę okresu oraz tabeli.
-Biuro pokazuje liczbę firm z kompletnym rozliczeniem księgowym, kompletnym
-rozliczeniem kadrowym i dostarczonymi dokumentami.
+Biuro dopasowuje skrót z ostatniego nawiasu w nazwie firmy. Zaznaczenie rozliczenia
+księgowego ustawia etap **Wysłane wyniki** w Księgowości. Zaznaczenie rozliczenia
+kadrowego ustawia etap w Kadrach za ten sam miesiąc. Dymek etapu pokazuje datę
+pierwszego wykrycia w danym dziale.
+Zmiana etapu trafia do kolejki Enovy. Do zliczenia dokumentów w widoku miesięcznym
+potrzebny jest etap **Wysłane wyniki** w Księgowości oraz okres objęty importem.
 Gdy firmy mieszczą się na jednej stronie, worker korzysta z jej bieżącego rozmiaru.
 W razie potrzeby wybiera 300 wierszy na stronę.
-Przy częściowej tabeli Biuro pokazuje liczbę odczytanych wierszy. Ustawienie
-etapu **Wysłane wyniki** nadal opiera się na informacji o wysłaniu wyników.
+Przy częściowej tabeli Biuro pokazuje liczbę odczytanych wierszy. Do ustawienia
+etapów używa pełnego odczytu za potwierdzony miesiąc.

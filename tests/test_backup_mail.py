@@ -42,6 +42,12 @@ class MailBodyTests(unittest.TestCase):
         self.assertEqual(str(parsed['last_success']), '2026-12-11 00:30:48')
         self.assertEqual(str(parsed['databases']['Alfa_S_C']['file_date']), '2026-12-10')
 
+    def test_prefers_new_backup_attachment_over_old_report_in_body(self):
+        msg = plain_message(LOG)
+        msg.add_attachment(COBIAN_LOG.encode('utf-8'), maintype='text', subtype='plain', filename='Cobian.log')
+        parsed = parse_backup_log(backup_mail.message_log_text(msg))
+        self.assertEqual(str(parsed['last_success']), '2026-12-11 00:30:48')
+
     def test_html_body_keeps_lines(self):
         msg = EmailMessage()
         msg.set_content("x")
@@ -87,8 +93,8 @@ class MailRefreshTests(DbTestCase):
         conn.execute("INSERT INTO konta_email (email, systemowe) VALUES ('Powiadomienia@demo.example', 1)")
         conn.execute("INSERT INTO foldery_email (konto_id, server_name) VALUES (1, 'INBOX')")
         rows = [
-            ("1", "Backup <noreply@enova.pl>", "Wed, 14 Oct 2026 09:00:00 +0200"),
-            ("2", "powiadomienia@demo.example", "Wed, 14 Oct 2026 02:00:00 +0200"),
+            ("1", "Backup <noreply@enova.pl>", "Tue, 13 Oct 2026 09:00:00 +0200"),
+            ("2", "powiadomienia@demo.example", "Tue, 13 Oct 2026 02:00:00 +0200"),
             ("3", "powiadomienia@demo.example", "Thu, 15 Oct 2026 02:00:00 +0200"),
         ]
         for uid, sender, date in rows:
@@ -167,6 +173,33 @@ class MailRefreshTests(DbTestCase):
         self.assertTrue(result['ok'])
         self.assertEqual(fetch.call_args.args[2], '4')
         self.assertEqual(stored_backup_dates()[company], ('2026-12-10', '2026-12-11 00:30'))
+
+    def test_refresh_chooses_newest_copy_when_most_recent_mail_contains_an_old_log(self):
+        from app.utils.backup_status import stored_backup_dates
+
+        company = self.make_company('ALFA S.C.')
+        with get_conn() as conn:
+            conn.execute("INSERT INTO wiadomosci_email(konto_id, folder_id, uid, temat, data) VALUES "
+                         "(1, 1, '4', 'Cobian Reflector', '2026-12-11 04:00'), "
+                         "(1, 1, '5', 'Raport kopii', '2026-12-11 06:00')")
+        with mock.patch('app.email.email_sync.fetch_message_from_imap',
+                        side_effect=[plain_message(LOG), plain_message(COBIAN_LOG)]) as fetch:
+            result = backup_mail.refresh_backup_log_from_mail(sync_headers=False, force=True)
+        self.assertTrue(result['ok'])
+        self.assertIn('2026-12-11 04:00', result['komunikat'])
+        self.assertEqual([call.args[2] for call in fetch.call_args_list], ['5', '4'])
+        self.assertEqual(stored_backup_dates()[company], ('2026-12-10', '2026-12-11 00:30'))
+
+    def test_cached_log_displays_header_failure_without_overwriting_the_copy(self):
+        set_setting('backup_mail_ref', '1:mail:3')
+        set_setting('backup_mail_log_text', LOG)
+        set_setting('backup_mail_date', '2026-10-15 02:00')
+        with mock.patch.object(backup_mail, '_sync_inbox', return_value=False):
+            result = backup_mail.refresh_backup_log_from_mail()
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['zmieniono'])
+        self.assertIn('2026-10-15 02:00', result['komunikat'])
+        self.assertIn('Odświeżenie nagłówków IMAP nie powiodło się', result['komunikat'])
 
     def test_missing_account_reports_clearly(self):
         conn = get_conn()

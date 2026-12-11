@@ -796,7 +796,7 @@ def get_message_by_uid(
             WHERE konto_id = %s
               AND uid = %s
               AND (%s::integer IS NULL OR folder_id = %s)
-            LIMIT 1
+            LIMIT 2
             """,
             (
                 konto_id,
@@ -806,9 +806,8 @@ def get_message_by_uid(
             ),
         )
 
-        row = cur.fetchone()
-
-        return dict(row) if row else None
+        rows = cur.fetchall()
+        return dict(rows[0]) if len(rows) == 1 else None
 
     finally:
         conn.close()
@@ -939,6 +938,16 @@ def get_message_row_id(
     finally:
         conn.close()
 
+def _unique_message_id(conn, konto_id, uid):
+    rows = conn.execute(
+        "SELECT id FROM wiadomosci_email WHERE konto_id = %s AND uid = %s LIMIT 2",
+        (konto_id, uid),
+    ).fetchall()
+    if len(rows) > 1:
+        raise ValueError("Ten identyfikator wiadomości występuje w kilku folderach. Wybierz folder.")
+    return rows[0][0] if rows else None
+
+
 @office_endpoint('app.email.email_storage.update_message_read_flag')
 def update_message_read_flag(
     konto_id: int,
@@ -950,6 +959,10 @@ def update_message_read_flag(
     conn = get_conn()
 
     try:
+        if folder_id is None and expected_row_id is None:
+            expected_row_id = _unique_message_id(conn, konto_id, uid)
+            if expected_row_id is None:
+                return False
         cursor = conn.execute(
             """
             UPDATE wiadomosci_email
@@ -986,6 +999,10 @@ def mark_deleted(
     conn = get_conn()
 
     try:
+        if folder_id is None and expected_row_id is None:
+            expected_row_id = _unique_message_id(conn, konto_id, uid)
+            if expected_row_id is None:
+                return
         conn.execute(
             """
             UPDATE wiadomosci_email
@@ -1010,6 +1027,30 @@ def mark_deleted(
     finally:
         conn.close()
 
+
+def mark_deleted_many(konto_id, folder_id, uids, *, expected_rows=None):
+    """Apply a successful IMAP move to the source folder in one transaction."""
+    if folder_id is None or not uids:
+        return
+    with get_conn() as conn:
+        if expected_rows is None:
+            conn.execute(
+                "UPDATE wiadomosci_email SET usunieta = 1 WHERE konto_id = %s AND folder_id = %s AND uid = ANY(%s)",
+                (konto_id, folder_id, uids),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE wiadomosci_email AS w
+                SET usunieta = 1
+                FROM unnest(%s::text[], %s::integer[]) AS selected(uid, id)
+                WHERE w.konto_id = %s AND w.folder_id = %s
+                  AND w.uid = selected.uid AND w.id = selected.id
+                """,
+                (uids, [expected_rows.get(uid) for uid in uids], konto_id, folder_id),
+            )
+
+
 def move_local_message(
     konto_id: int,
     uid: str,
@@ -1018,18 +1059,16 @@ def move_local_message(
     conn = get_conn()
 
     try:
+        row_id = _unique_message_id(conn, konto_id, uid)
+        if row_id is None:
+            return
         conn.execute(
             """
             UPDATE wiadomosci_email
             SET folder_id = %s
-            WHERE konto_id = %s
-              AND uid = %s
+            WHERE id = %s
             """,
-            (
-                target_folder_id,
-                konto_id,
-                uid,
-            ),
+            (target_folder_id, row_id),
         )
 
         conn.commit()

@@ -95,7 +95,7 @@ def open_authenticated_history(page, config):
     return same_origin(page, config)
 
 
-def read_history(config, stop=None, progress=None, *, summary_ready=None):
+def read_history(config, stop=None, progress=None, *, summary_ready=None, items_ready=None):
     from playwright.sync_api import sync_playwright
     from app.integrations.saldeo_web.settings import OPERATIONS_ROWS, validate
     validate(config)
@@ -108,6 +108,7 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None):
     seen_completions = set()
     summary = None
     company_names = config.get('verification_company_names', {})
+    published = 0
 
     def result(state, *, reason=None):
         return {'state': state, 'items': items[:5000], 'pages': pages,
@@ -117,6 +118,11 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None):
                 'reason': reason, **({'settlement_summary': summary} if summary is not None else {})}
 
     def report(stage):
+        nonlocal published
+        if items_ready and published < min(len(items), 5000):
+            batch = items[published:5000]
+            items_ready(batch)
+            published += len(batch)
         if progress:
             progress(stage, {'pages': pages, 'rows_seen': rows_seen, 'items': len(items),
                              'operations': operations, 'verified': verified,
@@ -225,6 +231,8 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None):
                                 inferred += 1
                             else:
                                 verified += 1
+                        if items_ready and items and not published:
+                            report('verifying_operations')
                 else:
                     batch = rows.evaluate_all('''nodes => nodes.slice(0,1000).map(e => ({
                     id: e.getAttribute('data-notification-id') || e.getAttribute('data-id') || '',

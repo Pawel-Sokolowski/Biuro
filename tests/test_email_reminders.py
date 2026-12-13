@@ -53,7 +53,7 @@ class ReminderDeliveryTests(DbTestCase):
         super().setUp()
         self.settings = deepcopy(DEFAULTS)
         self.company = self.make_company(adres_email='company@example.com', email_faktury='billing@example.com', ksiegowa_id=1)
-        self.sender_patch = patch('app.email.email_actions.send_email_smtp', return_value=(True, 'OK'))
+        self.sender_patch = patch('app.email.email_actions.send_email_smtp_outcome', return_value=('sent', 'OK'))
         self.sender = self.sender_patch.start()
         self.addCleanup(self.sender_patch.stop)
         with get_conn() as conn:
@@ -100,11 +100,27 @@ class ReminderDeliveryTests(DbTestCase):
         from app.services.email_reminders import run_reminder_batch
 
         self.enable('documents')
-        self.sender.return_value = False, 'SMTP niedostępny'
+        self.sender.return_value = 'uncertain', 'SMTP niedostępny'
         outcome = run_reminder_batch(at('2026-11-12'))
         self.assertEqual(outcome, {'sent': 0, 'failed': 1, 'mode': 'failed'})
         self.assertEqual(run_reminders(at('2026-11-12', 10)), 0)
         self.sender.assert_called_once()
+
+    def test_confirmed_smtp_authentication_failure_can_retry_after_recovery(self):
+        from app.services.email_reminders import run_reminder_batch
+
+        self.enable('documents')
+        self.sender.side_effect = [('failed_before_send', 'Authentication failed'), ('sent', 'OK')]
+        self.assertEqual(run_reminder_batch(at('2026-11-12'))['failed'], 1)
+        with get_conn() as conn:
+            row = conn.execute('SELECT status, retryable FROM email_reminder_log').fetchone()
+            self.assertEqual(tuple(row), ('failed', True))
+        self.assertEqual(run_reminder_batch(at('2026-11-12', 10))['sent'], 1)
+        self.assertEqual(run_reminder_batch(at('2026-11-12', 11))['sent'], 0)
+        self.assertEqual(self.sender.call_count, 2)
+        with get_conn() as conn:
+            rows = conn.execute('SELECT status, retryable FROM email_reminder_log').fetchall()
+            self.assertEqual([tuple(row) for row in rows], [('sent', False)])
 
     def test_payment_uses_remaining_amount_and_stops_after_settlement(self):
         invoice = self.invoice()
@@ -180,7 +196,7 @@ class ReminderDeliveryTests(DbTestCase):
 
             def send(*args, **kwargs):
                 clock.now.return_value = saturday
-                return True, 'OK'
+                return 'sent', 'OK'
 
             self.sender.side_effect = send
             self.assertEqual(run_reminders(), 1)
@@ -201,7 +217,7 @@ class ReminderDeliveryTests(DbTestCase):
 
         def send(*args, **kwargs):
             stop.set()
-            return True, 'OK'
+            return 'sent', 'OK'
 
         self.sender.side_effect = send
         clock = at('2026-11-09')
@@ -228,7 +244,7 @@ class ReminderDeliveryTests(DbTestCase):
     def test_failure_is_recorded_and_not_retried_for_same_slot(self):
         self.invoice()
         self.enable('payments')
-        self.sender.return_value = False, 'SMTP timeout'
+        self.sender.return_value = 'uncertain', 'SMTP timeout'
         self.assertEqual(run_reminders(at('2026-11-09')), 0)
         self.assertEqual(run_reminders(at('2026-11-09', 10)), 0)
         self.assertEqual(self.sender.call_count, 1)
@@ -309,7 +325,7 @@ class ReminderDeliveryTests(DbTestCase):
         def send(*args, **kwargs):
             started.set()
             self.assertTrue(release.wait(5))
-            return True, 'OK'
+            return 'sent', 'OK'
         def run():
             with schema_context(self.schema_name):
                 return run_reminders(at('2026-11-09'))
@@ -329,6 +345,24 @@ class ReminderDeliveryTests(DbTestCase):
         upgrade_database()
         upgrade_database()
         self.assertTrue(schema_is_current())
+
+    def test_reminder_migration_keeps_older_failed_attempts_nonretryable(self):
+        from pathlib import Path
+        from alembic import command
+        from alembic.config import Config
+        from app.db.schema import upgrade_database
+
+        upgrade_database()
+        config = Config()
+        config.set_main_option('script_location', str(Path(__file__).resolve().parents[1] / 'app/db/migrations'))
+        command.downgrade(config, '20261211_02')
+        with get_conn() as conn:
+            conn.execute("""INSERT INTO email_reminder_log (kind, target, scheduled_date, recipient, subject, body, status)
+                VALUES ('documents', 'legacy', '2026-11-12', 'client@example.com', 'Temat', 'Treść', 'failed')""")
+        upgrade_database()
+        with get_conn() as conn:
+            row = conn.execute("SELECT status, retryable FROM email_reminder_log WHERE target='legacy'").fetchone()
+        self.assertEqual(tuple(row), ('failed', False))
 
     def test_document_reminders_skip_payroll_only_and_unassigned_companies(self):
         self.make_company('Kadry only', adres_email='payroll@example.com', kadrowa_id=1)
@@ -357,7 +391,7 @@ class ReminderDeliveryTests(DbTestCase):
         def send(*args, **kwargs):
             with get_conn() as conn:
                 conn.execute('UPDATE firmy SET ksiegowa_id=NULL WHERE adres_email<>%s', (kwargs['bcc'][0],))
-            return True, 'OK'
+            return 'sent', 'OK'
         self.sender.side_effect = send
         self.assertEqual(run_reminders(at('2026-11-12')), 1)
         self.assertEqual(self.sender.call_count, 1)

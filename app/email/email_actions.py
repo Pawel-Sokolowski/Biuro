@@ -187,7 +187,20 @@ def send_email_smtp(
     require_attachments: bool = False,
 ) -> Tuple[bool, str]:
     """Wysyła wiadomość. Przy `save_copy` zapisuje ją w Wysłanych i opcjonalnym `copy_folder`."""
+    status, info = send_email_smtp_outcome(
+        konto_id, to_addrs, subject, body, attachments=attachments, cc=cc, bcc=bcc,
+        timeout=timeout, html_body=html_body, in_reply_to=in_reply_to, references=references,
+        save_copy=save_copy, copy_folder=copy_folder, require_attachments=require_attachments,
+    )
+    return status == 'sent', info
 
+
+def send_email_smtp_outcome(
+    konto_id, to_addrs, subject, body, *, attachments=None, cc=None, bcc=None,
+    timeout=30, html_body=None, in_reply_to=None, references=None, save_copy=False,
+    copy_folder=None, require_attachments=False,
+) -> Tuple[str, str]:
+    """Keep enough information for callers to retry only confirmed non-delivery."""
     try:
         cfg = get_smtp_config_for_account(konto_id)
         msg = prepare_message(
@@ -207,16 +220,15 @@ def send_email_smtp(
         if require_attachments and len(list(msg.iter_attachments())) != len(attachments or []):
             raise ValueError("Nie udało się dołączyć wszystkich wymaganych załączników. Wiadomość nie została wysłana.")
     except Exception as exc:
-        return False, f"{describe_error(exc)}\n{traceback.format_exc()}"
+        return 'failed_before_send', f"{describe_error(exc)}\n{traceback.format_exc()}"
 
     recipients = (
         list(to_addrs or [])
         + list(cc or [])
         + list(bcc or [])
     )
-    status, info = _send_smtp_message(konto_id, cfg, msg, recipients, subject, timeout=timeout,
-                                     bcc=bcc, save_copy=save_copy, copy_folder=copy_folder)
-    return status == 'sent', info
+    return _send_smtp_message(konto_id, cfg, msg, recipients, subject, timeout=timeout,
+                              bcc=bcc, save_copy=save_copy, copy_folder=copy_folder)
 
 
 def _send_smtp_message(konto_id, cfg, msg, recipients, subject, *, timeout=30,

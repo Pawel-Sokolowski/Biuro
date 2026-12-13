@@ -258,7 +258,7 @@ class KsefTests(DbTestCase):
         key, der = _make_cert()
         firma_id = self.make_company("Klient SA")
         invoice_id = dao_invoices.create_or_update_invoice(
-            firma_id, "2026-10", [{"nazwa": "Usługa", "ilosc": 1, "cena_netto": 100, "netto": 100, "vat": 23, "brutto": 123}], 100, 123
+            firma_id, "2026-10", [{"nazwa": "Usługa", "ilosc": 1, "cena_netto": 200, "vat": 23}], 200, 246
         )
         conn = get_conn()
         conn.execute("UPDATE firmy SET nip = %s WHERE id = %s", ("525-252-52-52", firma_id))
@@ -281,8 +281,8 @@ class KsefTests(DbTestCase):
         row = dao_invoices.get_invoice_by_id(invoice_id)
         self.assertEqual(row["ksef_numer"], "1234567890-20261015-AAAAAA-BB")
         # Dane lokalnej faktury pozostają bez zmian; z KSeF dopisywane są tylko identyfikatory.
-        self.assertEqual(row["kwota_netto"], 100.0)
-        self.assertEqual(row["kwota_brutto"], 123.0)
+        self.assertEqual(row["kwota_netto"], 200.0)
+        self.assertEqual(row["kwota_brutto"], 246.0)
         self.assertEqual(str(row["ksef_data"])[:10], "2026-10-15")
         self.assertEqual(row["ksef_nip_wysylki"], "1234567890")
         self.assertTrue(row["ksef_hash_faktury"])
@@ -425,6 +425,37 @@ class KsefTests(DbTestCase):
         self.assertIsNone(dao_invoices.get_invoice_by_id(draft_id)["ksef_numer"])
         self.assertEqual(dao_invoices.get_invoice_by_id(imported)["ksef_numer"], official)
 
+    def test_import_rejects_mismatched_amounts_without_issuing_the_draft(self):
+        company = self.make_company("KSeF amounts", nip="5252525252")
+        draft = dao_invoices.create_or_update_invoice(
+            company, '2026-10', [{'nazwa': 'Usługa', 'ilosc': 1, 'cena_netto': 100, 'vat': 23}], 100, 123,
+        )
+        dao_invoices.set_invoice_number(draft, '7/10/2026')
+        number = '1234567890-20261015-AAAAAA-BB'
+        client = mock.Mock()
+        client.query_invoices.return_value = [{'ksefNumber': number, 'invoiceNumber': '7/10/2026'}]
+        client.download_invoice_bytes.return_value = FA3_XML.encode()
+        result = ksef_sync.sync_month('2026-10', client=client)
+        self.assertEqual(result['dopasowane'], [])
+        self.assertIn('kwoty w KSeF różnią się', result['niedopasowane'][0])
+        self.assertEqual(ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(FA3_XML), number,
+                                                           company_id=company), ('rozbieznosc_kwot', 0))
+        invoice = dao_invoices.get_invoice_by_id(draft)
+        self.assertFalse(invoice['eksportowana'])
+        self.assertIsNone(invoice['ksef_numer'])
+        self.assertEqual(invoice['kwota_brutto'], 123.0)
+
+    def test_failed_invoice_download_does_not_skip_the_next_document(self):
+        self.make_company("KSeF downloads", nip="5252525252")
+        first, second = '1234567890-20261015-AAAAAA-BB', '1234567890-20261015-CCCCCC-DD'
+        client = mock.Mock()
+        client.query_invoices.return_value = [{'ksefNumber': first}, {'ksefNumber': second}]
+        client.download_invoice_bytes.side_effect = [ksef_client.KsefError('Unavailable'), FA3_XML.encode()]
+        result = ksef_sync.sync_month('2026-10', client=client)
+        self.assertEqual(result['utworzone'], [second])
+        self.assertEqual(client.download_invoice_bytes.call_args_list, [mock.call(first), mock.call(second)])
+        self.assertIn(first, result['niedopasowane'][0])
+
     def test_import_never_reuses_a_different_number_or_overwrites_ksef_identity(self):
         company = self.make_company("KSeF identity", nip="5252525252")
         existing = dao_invoices.create_or_update_invoice(
@@ -490,9 +521,9 @@ class KsefTests(DbTestCase):
 
     def test_exact_ksef_number_has_priority_over_another_local_invoice_number(self):
         firma_id = self.make_company("Klient priorytetu", nip="5252525252")
-        positions = [{"nazwa": "Usługa", "ilosc": 1, "cena_netto": 10, "vat": 23}]
-        exact_id = dao_invoices.create_or_update_invoice(firma_id, "2026-09", positions, 10, 12.3)
-        other_id = dao_invoices.create_or_update_invoice(firma_id, "2026-10", positions, 10, 12.3)
+        positions = [{"nazwa": "Usługa", "ilosc": 1, "cena_netto": 200, "vat": 23}]
+        exact_id = dao_invoices.create_or_update_invoice(firma_id, "2026-09", positions, 200, 246)
+        other_id = dao_invoices.create_or_update_invoice(firma_id, "2026-10", positions, 200, 246)
         conn = get_conn()
         conn.execute("UPDATE faktury SET numer=%s, ksef_numer=%s WHERE id=%s",
                      ("7/10/2026", "1234567890-20261015-PRIORYTET-AA", exact_id))
@@ -507,9 +538,9 @@ class KsefTests(DbTestCase):
 
     def test_update_from_ksef_does_not_collide_with_automatic_invoice_for_target_month(self):
         firma_id = self.make_company("Klient zmiany miesiąca", nip="5252525252")
-        positions = [{"nazwa": "Usługa", "ilosc": 1, "cena_netto": 10, "vat": 23}]
-        dao_invoices.create_or_update_invoice(firma_id, "2026-10", positions, 10, 12.3)
-        old_id = dao_invoices.create_or_update_invoice(firma_id, "2026-09", positions, 10, 12.3)
+        positions = [{"nazwa": "Usługa", "ilosc": 1, "cena_netto": 200, "vat": 23}]
+        dao_invoices.create_or_update_invoice(firma_id, "2026-10", positions, 200, 246)
+        old_id = dao_invoices.create_or_update_invoice(firma_id, "2026-09", positions, 200, 246)
         conn = get_conn()
         conn.execute("UPDATE faktury SET numer = %s WHERE id = %s", ("7/10/2026", old_id))
         conn.commit()
@@ -543,6 +574,17 @@ class KsefWorkerReportingTests(unittest.TestCase):
             result = ksef_import_job()
         self.assertEqual(result['mode'], 'partial')
         self.assertEqual(list(result['unmatched_by_month'].values()), [1, 0])
+
+    def test_failed_previous_month_does_not_stop_the_current_month(self):
+        from app.worker import ksef_import_job
+        with mock.patch.object(ksef_sync, 'is_configured', return_value=True), \
+                mock.patch.object(ksef_sync, 'sync_month', side_effect=[
+                    ksef_client.KsefError('Unavailable'), {'niedopasowane': []},
+                ]) as sync:
+            result = ksef_import_job()
+        self.assertEqual(sync.call_count, 2)
+        self.assertEqual(result['mode'], 'partial')
+        self.assertEqual(result['failed_months'], [sync.call_args_list[0].args[0]])
 
 
 if __name__ == "__main__":

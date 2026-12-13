@@ -1,4 +1,4 @@
-"""Reviewed, one-off reminders from monthly/invoice views; no SMTP retries."""
+"""Reviewed, one-off reminders from monthly/invoice views."""
 from app.remote.boundary import endpoint as office_endpoint
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -125,37 +125,42 @@ def send(plan, actor_id, message):
             if not current or current['pozostalo'] != fresh['context']['pozostalo']:
                 raise ValueError('Saldo faktury zmieniło się. Otwórz ponownie przypomnienie.')
         automatic = conn.execute('''SELECT 1 FROM email_reminder_log
-            WHERE kind=%s AND target=%s AND (created_at AT TIME ZONE 'Europe/Warsaw')::date=%s''',
+            WHERE kind=%s AND target=%s AND NOT retryable
+              AND (created_at AT TIME ZONE 'Europe/Warsaw')::date=%s''',
             (plan['kind'],plan['target'],today)).fetchone()
         if automatic:
             raise ValueError('Dziś podjęto już automatyczną wysyłkę tego przypomnienia. Sprawdź folder Wysłane.')
         # Committed before SMTP, shared across PCs, including uncertain failures.
         claim = conn.execute('''INSERT INTO email_reminder_log
             (kind,target,scheduled_date,recipient,subject,body) VALUES (%s,%s,%s,%s,%s,%s)
-            ON CONFLICT DO NOTHING RETURNING id''',
+            ON CONFLICT (kind, target, scheduled_date) DO UPDATE
+            SET status = 'sending', retryable = false, created_at = now(), error = NULL,
+                recipient = EXCLUDED.recipient, subject = EXCLUDED.subject, body = EXCLUDED.body
+            WHERE email_reminder_log.retryable RETURNING id''',
             ('manual_'+plan['kind'],plan['target'],today,', '.join(logged_recipients),subject,body)).fetchone()
         if not claim:
             raise ValueError('Dziś podjęto już ręczną wysyłkę tego przypomnienia. Sprawdź folder Wysłane przed kolejną próbą.')
         conn.execute('''INSERT INTO audit_log(tabela,rekord_id,akcja,uzytkownik_id,szczegoly)
             VALUES ('email_reminder_log',%s,'manual_send',%s,'{}')''',(claim[0],actor_id))
-    from app.email.email_actions import send_email_smtp
+    from app.email.email_actions import send_email_smtp_outcome
     try:
-        ok,info = send_email_smtp(message['account_id'],recipients,subject,body,
-                                 attachments=message.get('attachments') or None,
-                                 cc=cc,bcc=bcc,
-                                 html_body=message.get('html') or None,save_copy=True)
+        outcome,info = send_email_smtp_outcome(message['account_id'],recipients,subject,body,
+                                              attachments=message.get('attachments') or None,
+                                              cc=cc,bcc=bcc,
+                                              html_body=message.get('html') or None,save_copy=True)
     except Exception:
-        ok,info = False,'Nie potwierdzono wyniku wysyłki. Sprawdź folder Wysłane przed ponowieniem.'
+        outcome,info = 'uncertain','Nie potwierdzono wyniku wysyłki. Sprawdź folder Wysłane przed ponowieniem.'
+    ok = outcome == 'sent'
     with get_conn() as conn:
-        conn.execute('''UPDATE email_reminder_log SET status=%s,error=%s,
+        conn.execute('''UPDATE email_reminder_log SET status=%s,error=%s,retryable=%s,
             sent_at=CASE WHEN %s THEN now() ELSE NULL END WHERE id=%s''',
-            ('sent' if ok else 'failed',None if ok else info,ok,claim[0]))
+            ('sent' if ok else 'failed',None if ok else info,outcome == 'failed_before_send',ok,claim[0]))
     return {'ok':ok,'info':info}
 
 
 def sent_manually_today(conn, kind, target, today):
     return conn.execute('''SELECT 1 FROM email_reminder_log
-        WHERE kind=%s AND target=%s AND scheduled_date=%s''',
+        WHERE kind=%s AND target=%s AND scheduled_date=%s AND NOT retryable''',
         ('manual_'+kind,target,today)).fetchone() is not None
 
 

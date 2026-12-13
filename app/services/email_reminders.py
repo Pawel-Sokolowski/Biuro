@@ -212,10 +212,10 @@ def _unclaimed_targets(conn, kind, now, rule):
         FROM unnest(%s::integer[], %s::text[], %s::date[]) AS pending(id, target, slot)
         WHERE NOT EXISTS (
             SELECT 1 FROM email_reminder_log
-            WHERE kind=%s AND target=pending.target AND scheduled_date=pending.slot
+            WHERE kind=%s AND target=pending.target AND scheduled_date=pending.slot AND NOT retryable
         ) AND NOT EXISTS (
             SELECT 1 FROM email_reminder_log
-            WHERE kind=%s AND target=pending.target AND scheduled_date=%s
+            WHERE kind=%s AND target=pending.target AND scheduled_date=%s AND NOT retryable
         )
     """, (ids, targets, dates, kind, 'manual_' + kind, now.date()))]
 
@@ -279,7 +279,7 @@ def _reminder_outcome(sent, failed, mode='completed'):
 
 def run_reminder_batch(now=None, *, stop=None):
     """Return the outcome of the current automatic reminder pass."""
-    from app.email.email_actions import send_email_smtp
+    from app.email.email_actions import send_email_smtp_outcome
     from app.email.email_storage import get_account_info
     from app.email.signature import default_sender_id
     from app.services.manual_reminders import lock_day, sent_manually_today
@@ -344,7 +344,11 @@ def run_reminder_batch(now=None, *, stop=None):
                     continue
                 claim = conn.execute("""INSERT INTO email_reminder_log
                     (kind, target, scheduled_date, recipient, subject, body)
-                    VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING id""",
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (kind, target, scheduled_date) DO UPDATE
+                    SET status = 'sending', retryable = false, created_at = now(), error = NULL,
+                        recipient = EXCLUDED.recipient, subject = EXCLUDED.subject, body = EXCLUDED.body
+                    WHERE email_reminder_log.retryable RETURNING id""",
                     (kind, candidate['target'], slot, recipient, subject, body)).fetchone()
                 conn.commit()
                 if claim is None:
@@ -365,14 +369,15 @@ def run_reminder_batch(now=None, *, stop=None):
                 conn.commit()
                 try:
                     if kind == 'documents':
-                        ok, error = send_email_smtp(sender_id, [], subject, body, bcc=recipients, save_copy=True)
+                        outcome, error = send_email_smtp_outcome(sender_id, [], subject, body, bcc=recipients, save_copy=True)
                     else:
-                        ok, error = send_email_smtp(sender_id, recipients, subject, body, save_copy=True)
+                        outcome, error = send_email_smtp_outcome(sender_id, recipients, subject, body, save_copy=True)
                 except Exception as exc:
-                    ok, error = False, str(exc)
-                conn.execute("""UPDATE email_reminder_log SET status = %s, error = %s,
+                    outcome, error = 'uncertain', str(exc)
+                ok = outcome == 'sent'
+                conn.execute("""UPDATE email_reminder_log SET status = %s, error = %s, retryable = %s,
                     sent_at = CASE WHEN %s THEN now() ELSE NULL END WHERE id = %s""",
-                    ('sent' if ok else 'failed', None if ok else error, ok, claim[0]))
+                    ('sent' if ok else 'failed', None if ok else error, outcome == 'failed_before_send', ok, claim[0]))
                 conn.commit()
                 sent += int(ok)
                 failed += int(not ok)

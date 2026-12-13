@@ -263,13 +263,16 @@ class EnovaConnectionSettings(QWidget):
         def done(results):
             reset()
             successes = sum(result['ok'] for result in results)
-            summary = f'Rok {year}: zaimportowano {successes}/{len(results)} baz do Sprawdzania. Widok miesięczny bez zmian.'
+            summary = f'Zaimportowano {successes} z {len(results)} baz za {year}.'
             self.import_status.setText(summary)
             details = []
             for result in results:
                 if result['ok']:
-                    details.append(result['database'] + ' — ' + result['company'] + '\n' +
-                                   ', '.join(month + ': ' + str(count) for month, count in result['counts'].items()))
+                    detail = result['database'] + ' — ' + result['company'] + '\n'
+                    detail += 'Sprawdzanie · ' + ', '.join(f'{month} {count}' for month, count in result['counts'].items())
+                    if 'billing_counts' in result:
+                        detail += '\nLimit roczny · ' + ', '.join(f'{month} {count}' for month, count in result['billing_counts'].items())
+                    details.append(detail)
                 else:
                     details.append(result['database'] + ': BŁĄD — ' + result['error'])
             box = QMessageBox(self)

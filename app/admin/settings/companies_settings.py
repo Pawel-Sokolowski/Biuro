@@ -139,8 +139,8 @@ class CompaniesSettings(QWidget):
             btn_saldeo_names.clicked.connect(self._import_saldeo_company_names)
             btn_row.addWidget(btn_saldeo_names)
 
-            btn_saldeo_rescan = QPushButton("Sprawdź maile Saldeo (bieżący miesiąc)")
-            btn_saldeo_rescan.setToolTip("Jednorazowo przegląda maile z rozliczeniami i uzupełnia „Wysłane wyniki”")
+            btn_saldeo_rescan = QPushButton("Sprawdź dopasowanie maili Saldeo")
+            btn_saldeo_rescan.setToolTip("Sprawdza dopasowanie tematów do firm. Statusy pochodzą z monitoringu strony Saldeo.")
             btn_saldeo_rescan.clicked.connect(self._rescan_saldeo_emails)
             btn_row.addWidget(btn_saldeo_rescan)
             self._saldeo_email_button = QPushButton("Uzupełnij e-maile z Saldeo")
@@ -517,8 +517,7 @@ class CompaniesSettings(QWidget):
             f"Sprawdzone maile z rozliczeniami: {result['checked']}\n"
             f"Dopasowane do firm: {result['matched']}\n"
             f"Nieznana nazwa firmy w Saldeo: {result['unknown_company']}\n"
-            f"Nazwa Saldeo przypisana do kilku firm: {result.get('ambiguous_company', 0)}\n"
-            f"Uzupełnione statusy: {result['changed']}")
+            f"Nazwa Saldeo przypisana do kilku firm: {result.get('ambiguous_company', 0)}")
 
     def _import_role_assignments(self):
         from app.utils.import_assignments import import_role_assignments_from_file

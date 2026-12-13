@@ -75,6 +75,10 @@ class AccountingDocumentReportsTests(DbTestCase):
             {"ilosc_dok": documents, "sekundy_ksiegowosc": seconds},
         )
 
+    def _record_remaining_months(self, company_id):
+        for month in range(2, 13):
+            save_month_status(company_id, f'2026-{month:02d}', {'ilosc_dok': 0, '_manual_document_count': True})
+
     def test_without_limit_monthly_view_count_is_in_accounting_report(self):
         self._status(self.firma_bez_limitu, "2026-01", 13, 7200)
         row = build_report([self.firma_bez_limitu], ["2026-01"])[self.firma_bez_limitu]["2026-01"]
@@ -201,10 +205,13 @@ class AccountingDocumentReportsTests(DbTestCase):
             self._status(company, '2026-01', 1208)
         self._status(within_limit, '2026-01', 1200)
         self._status(self.firma_bez_limitu, '2026-01', 1400)
+        for company in (prepaid, from_catalogue, within_limit, without_rate):
+            self._record_remaining_months(company)
 
         billing_month = '2027-01'
         result = generate_annual_document_limit_activities(actor, 2026, billing_month)
-        self.assertEqual(result, {'created': 2, 'existing': 0, 'missing_prices': ['Bez stawki']})
+        self.assertEqual((result['created'], result['existing'], result['missing_prices']), (2, 0, ['Bez stawki']))
+        self.assertFalse(result['incomplete'])
         activities = {item['firma_id']: item for item in list_extra_activities(actor)}
         self.assertEqual(set(activities), {prepaid, from_catalogue})
         for company, price in ((prepaid, 2.5), (from_catalogue, 3.25)):
@@ -225,12 +232,13 @@ class AccountingDocumentReportsTests(DbTestCase):
         self.assertEqual([line['ilosc'] for line in monthly if line['nazwa'].startswith('Cena ponad limit')], [1108])
 
         repeated = generate_annual_document_limit_activities(actor, 2026, '2027-02')
-        self.assertEqual(repeated, {'created': 0, 'existing': 2, 'missing_prices': ['Bez stawki']})
+        self.assertEqual((repeated['created'], repeated['existing'], repeated['missing_prices']), (0, 2, ['Bez stawki']))
         self.assertEqual(len(list_extra_activities(actor)), 2)
 
     def test_concurrent_generation_with_different_billing_months_creates_one_activity(self):
         company = self.make_company('Rozliczenie równoległe', fakturowac=0, limit_dokumentow=100, cena_ponad_limit=2)
         self._status(company, '2026-01', 1201)
+        self._record_remaining_months(company)
         with get_conn() as conn:
             actor = conn.execute('SELECT id FROM pracownicy WHERE is_admin = 1').fetchone()[0]
         ready = Barrier(2, timeout=10)
@@ -245,6 +253,52 @@ class AccountingDocumentReportsTests(DbTestCase):
         self.assertCountEqual([(result['created'], result['existing']) for result in results], [(1, 0), (0, 1)])
         with get_conn() as conn:
             self.assertEqual(conn.execute('SELECT count(*) FROM zadania WHERE firma_id = %s', (company,)).fetchone()[0], 1)
+
+    def test_missing_counts_block_generation_until_explicit_zero_counts_are_recorded(self):
+        company = self.make_company('Brak danych rocznych', fakturowac=0, limit_dokumentow=100, cena_ponad_limit=2.5)
+        self._status(company, '2026-01', 1208)
+        self._status(company, '2026-02', 0)
+        result = generate_annual_document_limit_activities(1, 2026, '2027-01')
+        self.assertEqual((result['created'], result['incomplete']), (0, ['Brak danych rocznych']))
+        report = annual_document_limit_check(1, 2026)
+        row = next(item for item in report['companies'] if item['id'] == company)
+        self.assertEqual(row['missing_months'], [f'2026-{month:02d}' for month in range(2, 13)])
+
+        self._record_remaining_months(company)
+        result = generate_annual_document_limit_activities(1, 2026, '2027-01')
+        self.assertEqual((result['created'], result['incomplete']), (1, []))
+
+    def test_corrected_counts_update_activity_and_draft_then_flag_an_issued_invoice(self):
+        from app.db.dao_invoices import get_invoice_for_company_month, get_invoice_positions, mark_exported
+        from app.db.dao_services import list_extra_activities
+        from app.invoices.faktury_logic import FakturyLogic
+
+        company = self.make_company('Korygowany limit', fakturowac=0, limit_dokumentow=100, cena_ponad_limit=2.5)
+        self._status(company, '2026-01', 1208)
+        self._record_remaining_months(company)
+        month = '2027-01'
+        generate_annual_document_limit_activities(1, 2026, month)
+        self._status(company, '2026-02', 10)
+        result = generate_annual_document_limit_activities(1, 2026, month)
+        self.assertEqual(result['updated'], 1)
+        self.assertEqual(list_extra_activities(1)[0]['ilosc'], 18)
+        self.assertEqual(FakturyLogic().generate_and_save_invoices_for_month(month, firma_id=company)['created'], 1)
+        draft = get_invoice_for_company_month(company, month)
+        self.assertEqual(get_invoice_positions(draft['id'])[0]['netto'], 45)
+
+        self._status(company, '2026-02', 12)
+        with self.assertRaisesRegex(ValueError, 'roczny limit dokumentów'):
+            mark_exported([draft['id']], 1)
+        result = generate_annual_document_limit_activities(1, 2026, month)
+        self.assertEqual(result['updated'], 1)
+        self.assertEqual(get_invoice_positions(draft['id'])[0]['netto'], 50)
+        mark_exported([draft['id']], 1)
+
+        self._status(company, '2026-02', 0)
+        result = generate_annual_document_limit_activities(1, 2026, month)
+        self.assertEqual(result['issued_conflicts'], ['Korygowany limit'])
+        self.assertEqual(get_invoice_positions(draft['id'])[0]['netto'], 50)
+        self.assertEqual(list_extra_activities(1)[0]['ilosc'], 20)
 
 
 if __name__ == "__main__":

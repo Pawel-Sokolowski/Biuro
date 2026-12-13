@@ -102,6 +102,21 @@ def _normalize_account(value: Any) -> str:
     return value if re.fullmatch(r"\d{26}", value) else ""
 
 
+def _transaction_hash(account: str, identity: list) -> str:
+    return hashlib.sha256(json.dumps([account, *identity], ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _transaction_hashes(account: str, identity: list) -> tuple[str, list[str]]:
+    normalized = _normalize_account(account)
+    if not normalized:
+        return _transaction_hash(account, identity), []
+    canonical = _transaction_hash(normalized, identity)
+    # Older Biuro versions hashed the account as printed in the statement header.
+    formats = {account, f"PL{normalized}", f"/PL{normalized}", f"/{normalized}"}
+    aliases = [_transaction_hash(value, identity) for value in sorted(formats - {normalized})]
+    return canonical, aliases
+
+
 def _looks_like_address(text: str) -> bool:
     return bool(re.search(r"\b(?:ul|al|pl|os)\b\.?\s|\d", text, re.IGNORECASE))
 
@@ -229,18 +244,19 @@ def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, A
                 if bank_reference and bank_reference.upper().replace(" ", "") not in {"NONREF", "NOTPROVIDED", "N/A", "UNKNOWN"}:
                     # Referencja banku identyfikuje operację także w eksportach
                     # o innych numerach wyciągu i kolejności wierszy.
-                    identity = [account, bank_reference, value_date, booked_date, str(amount), currency, direction]
+                    identity = [bank_reference, value_date, booked_date, str(amount), currency, direction]
                 else:
                     # Bez unikalnej referencji banku deduplikacja dotyczy tego
                     # samego wyciągu; identyczne rzeczywiste wpłaty zachowują osobne pozycje.
-                    identity = [account, statement_id, sequence, ordinal,
+                    identity = [statement_id, sequence, ordinal,
                                 str(data.get("transaction_reference") or ""), value_date, booked_date,
                                 str(amount), currency, direction, reference]
-                digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()
+                digest, legacy_hashes = _transaction_hashes(account, identity)
                 result.append({
                     "ordinal": ordinal, "date": booked_date, "value_date": value_date,
                     "amount": amount, "currency": currency, "direction": direction,
                     "account": account, "reference": reference, "title": details["title"], "hash": digest,
+                    "legacy_hashes": legacy_hashes,
                     "raw_title": title,
                     "operation": details["operation"],
                     "invoice_number": invoice_number, "contractor": details["contractor"],
@@ -315,6 +331,7 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
         payload = json.dumps([
             {
                 "hash": entry["hash"],
+                "legacy_hashes": entry["legacy_hashes"],
                 "rachunek": entry["account"],
                 "data_operacji": str(entry["date"]),
                 "data_waluty": str(entry["value_date"]),
@@ -340,7 +357,7 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
             WITH incoming AS (
                 SELECT *
                 FROM jsonb_to_recordset(%s::jsonb) AS x(
-                    hash text, rachunek text, data_operacji date, data_waluty date,
+                    hash text, legacy_hashes text[], rachunek text, data_operacji date, data_waluty date,
                     kwota numeric, waluta text, kierunek text, kontrahent text,
                     tytul text, referencja text, kontrahent_nip text,
                     kontrahent_rachunek text, opis_surowy text
@@ -350,10 +367,16 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
                   (hash, rachunek, data_operacji, data_waluty, kwota, waluta,
                    kierunek, kontrahent, tytul, referencja, kontrahent_nip,
                    kontrahent_rachunek, opis_surowy)
-                SELECT hash, rachunek, data_operacji, data_waluty, kwota, waluta,
+                SELECT COALESCE(legacy.hash, incoming.hash), rachunek, data_operacji, data_waluty, kwota, waluta,
                        kierunek, kontrahent, tytul, referencja, kontrahent_nip,
                        kontrahent_rachunek, opis_surowy
                 FROM incoming
+                LEFT JOIN LATERAL (
+                    SELECT b.hash FROM bank_transakcje b
+                    WHERE b.hash = incoming.hash OR b.hash = ANY(incoming.legacy_hashes)
+                    ORDER BY (b.hash = incoming.hash) DESC, b.id
+                    LIMIT 1
+                ) legacy ON true
                 ON CONFLICT(hash) DO UPDATE SET
                     kontrahent = EXCLUDED.kontrahent,
                     tytul = EXCLUDED.tytul,
@@ -404,6 +427,8 @@ def bank_import_summary(actor_id: int) -> dict:
 
 
 def transfer_block_reason(transfer: dict) -> str:
+    if transfer.get('own_transfer'):
+        return 'Przelew między własnymi rachunkami.'
     if transfer.get('waluta', 'PLN') != 'PLN':
         return 'Operacja w innej walucie — rozliczanie dotyczy PLN.'
     if transfer.get('kierunek') not in (None, '', 'C', 'D'):
@@ -421,6 +446,14 @@ def bank_transfer_block_reason(transfer: dict) -> str:
     return transfer_block_reason(transfer)
 
 
+_OWN_BANK_TRANSFER = f"""(
+    b.kontrahent_rachunek IS NOT NULL AND b.kontrahent_rachunek <> '' AND (
+        EXISTS (SELECT 1 FROM bank_statement_accounts known WHERE known.account = b.kontrahent_rachunek)
+        OR EXISTS (SELECT 1 FROM bank_transakcje WHERE {NORMALIZED_BANK_ACCOUNT} = b.kontrahent_rachunek)
+    )
+)"""
+
+
 @office_endpoint('app.db.dao_payments.list_unsettled_transfers')
 def list_unsettled_transfers(actor_id: int, *, include_all: bool = False, limit: int = 1000) -> list[dict[str, Any]]:
     if not _allowed(actor_id):
@@ -429,10 +462,11 @@ def list_unsettled_transfers(actor_id: int, *, include_all: bool = False, limit:
         raise PaymentError("Nieprawidłowy limit operacji.")
     conn = get_conn()
     try:
-        conditions = "" if include_all else f"WHERE {BANK_RECEIPTS} AND b.kwota - COALESCE(p.used, 0) > 0.009"
+        conditions = "" if include_all else f"""WHERE {BANK_RECEIPTS}
+            AND NOT {_OWN_BANK_TRANSFER} AND b.kwota - COALESCE(p.used, 0) > 0.009"""
         rows = conn.execute(
             f"""
-            SELECT b.*, ABS(b.kwota) - COALESCE(p.used, 0) AS remaining
+            SELECT b.*, {_OWN_BANK_TRANSFER} AS own_transfer, ABS(b.kwota) - COALESCE(p.used, 0) AS remaining
             FROM bank_transakcje b
             LEFT JOIN LATERAL (
                 SELECT SUM(kwota) AS used FROM faktury_platnosci WHERE transakcja_id=b.id
@@ -1029,12 +1063,17 @@ def confirm_bank_payment(transaction_id: int, invoice_id: int, amount: Any, acto
         raise PaymentError("Kwota rozliczenia musi być dodatnia.")
     conn = get_conn()
     try:
-        transfer = conn.execute("SELECT * FROM bank_transakcje WHERE id = %s FOR UPDATE", (transaction_id,)).fetchone()
+        transfer = conn.execute(
+            f"SELECT b.*, {_OWN_BANK_TRANSFER} AS own_transfer FROM bank_transakcje b WHERE b.id = %s FOR UPDATE OF b",
+            (transaction_id,),
+        ).fetchone()
         invoice = conn.execute("SELECT * FROM faktury WHERE id = %s FOR UPDATE", (invoice_id,)).fetchone()
         if not transfer or not invoice:
             raise PaymentError("Nie znaleziono operacji bankowej lub faktury.")
         if not can_access_invoice(actor_id, invoice["firma_id"]):
             raise PermissionError("Brak dostępu do wskazanej faktury.")
+        if transfer["own_transfer"]:
+            raise PaymentError("Przelew między własnymi rachunkami nie może rozliczyć faktury.")
         if transfer["waluta"] != "PLN":
             raise PaymentError("Do faktury w PLN można przypisać wyłącznie przelew w PLN.")
         if transfer['kierunek'] in (None, '') and not allow_legacy_credit:

@@ -119,11 +119,11 @@ class OfficeService:
     def _expire(self):
         now = time.monotonic()
         for key,job in list(self.jobs.items()):
-            age = now-job['created']
-            if job['state']!='running' and age>300:
+            if job['state']=='running':
+                if now-job['created']>3600:
+                    job['stop'].set()
+            elif now-job['finished']>300:
                 del self.jobs[key]
-            elif job['state']=='running' and age>3600:
-                job['stop'].set()
         for key,item in list(self.preparations.items()):
             if now-item['created']>3600:
                 item['value'].close()
@@ -226,12 +226,13 @@ class OfficeService:
                     return value
                 result = encode(public_result(operation,transport_files(result),actor))
                 with self.lock:
-                    job.update(state='done',result=result)
+                    job.update(state='done',result=result,finished=time.monotonic())
         except Exception as error:
             if not isinstance(error,(ValueError,PermissionError)):
                 logger.exception('office_operation_failed operation=%s employee_id=%s',operation,actor)
             with self.lock:
-                job.update(state='failed',message=safe_error(error),permission=isinstance(error,PermissionError))
+                job.update(state='failed',message=safe_error(error),permission=isinstance(error,PermissionError),
+                           finished=time.monotonic())
         finally:
             duration = time.perf_counter()-started
             if duration >= .25:

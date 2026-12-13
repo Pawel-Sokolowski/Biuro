@@ -100,6 +100,45 @@ class OfficeServiceTests(DbTestCase):
         with self.assertRaises(PermissionError):
             self.call('app.db.dao_employees.change_employee_password',{'pracownik_id':1,'new_password':'Injected12345'})
 
+    def test_only_admin_changes_the_shared_sender_even_with_mailbox_access(self):
+        from app.email.signature import default_sender_id
+
+        with get_conn() as conn:
+            conn.execute("INSERT INTO konta_email(id,email) VALUES (91,'office@example.com'),(92,'staff@example.com')")
+        operation = 'app.email.signature.set_default_sender_id'
+        self.call(operation, {'konto_id': 91}, token=self.admin)
+        with mock.patch('app.email.email_storage.get_email_accounts_for_employee', return_value=[{'id': 92}]), \
+                self.assertRaises(PermissionError):
+            self.call(operation, {'konto_id': 92})
+        self.assertEqual(default_sender_id(), 91)
+
+    def test_chat_creator_is_bound_to_the_logged_in_employee(self):
+        from app.chat.chat_model import can_manage_conversation, is_participant
+
+        conversation = self.call('app.chat.chat_model.create_conversation', {
+            'nazwa': 'Kanał pracownika', 'pracownik_creator_id': self.other, 'participant_ids': [],
+        })
+        self.assertTrue(can_manage_conversation(conversation, self.employee))
+        self.assertFalse(is_participant(conversation, self.other))
+
+    def test_completed_job_retention_starts_when_the_result_is_ready(self):
+        from threading import Event
+        from app.remote.operations import OPERATIONS
+
+        job = {'owner': auth.digest(self.admin), 'state': 'running', 'events': [], 'stop': Event(), 'created': 0}
+        self.service.jobs['long-operation'] = job
+        operation = 'app.email.signature.default_sender_id'
+        with mock.patch('app.remote.service.time', wraps=time) as clock:
+            clock.monotonic.return_value = 720
+            self.service._execute(job, self.admin, 1, operation, OPERATIONS[operation], {}, None)
+            self.assertEqual(job['state'], 'done')
+            clock.monotonic.return_value = 730
+            self.service._expire()
+            self.assertIn('long-operation', self.service.jobs)
+            clock.monotonic.return_value = 1021
+            self.service._expire()
+            self.assertNotIn('long-operation', self.service.jobs)
+
     def test_role_id_4_is_administrator_even_if_role_name_or_flag_is_missing(self):
         employee = self.make_employee('role4@example.com',haslo='Employee12345')
         with get_conn() as conn:

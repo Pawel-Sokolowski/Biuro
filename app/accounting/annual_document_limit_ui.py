@@ -86,8 +86,16 @@ class AnnualDocumentLimitPanel(QWidget):
         def loaded(payload):
             message = (f"Rozliczenie za {year} w miesiącu {month}. "
                        f"Utworzono: {payload['created']}. Już utworzone: {payload['existing']}.")
-            if payload['missing_prices']:
-                message += ' Brak dodatniej stawki za dokument ponad limit — ' + ', '.join(payload['missing_prices']) + '.'
+            if updated := payload.get('updated'):
+                message += f' Zaktualizowano {updated}.'
+            for key, label in (
+                ('missing_prices', 'Brak dodatniej stawki za dokument ponad limit'),
+                ('incomplete', 'Brak liczby dokumentów za część miesięcy'),
+                ('draft_conflicts', 'Sprawdź pozycję dopłaty w szkicu faktury'),
+                ('issued_conflicts', 'Zmiana dopłaty na wystawionej fakturze wymaga sprawdzenia'),
+            ):
+                if companies := payload.get(key):
+                    message += f' {label} — {", ".join(companies)}.'
             self.generation_status.setText(message)
             self.generate_button.setEnabled(True)
 
@@ -142,7 +150,7 @@ class AnnualDocumentLimitPanel(QWidget):
                 annual_limit, over_limit = company['limit_roczny'], company['dokumenty_ponad_limit']
             else:
                 annual_limit, over_limit = annual_document_limit_totals(limit, documents)
-            records.append((company['id'], over_limit, [
+            records.append((company['id'], over_limit, company.get('missing_months', []), [
                 name,
                 company.get('nip') or '—',
                 str(limit) if limit > 0 else 'Brak limitu',
@@ -152,18 +160,22 @@ class AnnualDocumentLimitPanel(QWidget):
             ]))
 
         self.table.setRowCount(len(records))
-        for row, (company_id, _, values) in enumerate(records):
+        for row, (company_id, _, missing_months, values) in enumerate(records):
             for column, value in enumerate(values):
                 item = SortableItem(value)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, company_id)
+                if column in (4, 5) and missing_months:
+                    item.setToolTip('Brak liczby dokumentów za miesiące ' + ', '.join(missing_months))
                 self.table.setItem(row, column, item)
         self.table.resizeColumnsToContents()
         apply_header_sort(self.table)
-        over_limit = sum(excess > 0 for _, excess, _ in records)
-        self.status.setText(
-            f"Rok {self.year.value()} · firmy: {len(records)} · ponad limit roczny: {over_limit}."
-        )
+        over_limit = sum(excess > 0 for _, excess, _, _ in records)
+        incomplete = sum(bool(missing) for _, _, missing, _ in records)
+        message = f"Rok {self.year.value()} · firmy: {len(records)} · ponad limit roczny: {over_limit}."
+        if incomplete:
+            message += f' Firmy z niepełną liczbą dokumentów: {incomplete}.'
+        self.status.setText(message)
 
     def showEvent(self, event):
         super().showEvent(event)

@@ -428,9 +428,8 @@ def _annual_document_limit_companies(conn, year, firma_ids):
         return []
 
     months = [f'{year}-{month:02d}' for month in range(1, 13)]
-    document_count = effective_document_count_sql(
-        'dc.dokumenty', recorded='imported.firma_id IS NOT NULL OR manual.klucz IS NOT NULL',
-    )
+    recorded = 'imported.firma_id IS NOT NULL OR manual.klucz IS NOT NULL'
+    document_count = effective_document_count_sql('dc.dokumenty', recorded=recorded)
     companies = conn.execute(
         f"""
             WITH doc_counts AS (
@@ -440,8 +439,9 @@ def _annual_document_limit_companies(conn, year, firma_ids):
                 GROUP BY 1, 2
             ),
             monthly AS (
-                SELECT f.id,
+                SELECT f.id, m.miesiac,
                        COALESCE({document_count}, 0) AS dokumenty,
+                       ({recorded} OR COALESCE(sm.ilosc_dok, 0) > 0 OR dc.dokumenty IS NOT NULL) AS count_known,
                        COALESCE(f.limit_dokumentow, 0) AS limit_dokumentow
                 FROM firmy f
                 CROSS JOIN unnest(%s::text[]) AS m(miesiac)
@@ -453,12 +453,14 @@ def _annual_document_limit_companies(conn, year, firma_ids):
             ),
             yearly AS (
                 SELECT id, SUM(dokumenty) AS dokumenty,
-                       COUNT(*) FILTER (WHERE limit_dokumentow > 0 AND dokumenty > limit_dokumentow) AS miesiace_ponad_limit
+                       COUNT(*) FILTER (WHERE limit_dokumentow > 0 AND dokumenty > limit_dokumentow) AS miesiace_ponad_limit,
+                       array_agg(miesiac ORDER BY miesiac) FILTER (WHERE NOT count_known) AS missing_months
                 FROM monthly GROUP BY id
             ),
             labeled AS MATERIALIZED (
                 SELECT f.id, f.nip, {company_label_sql('f')} AS nazwa,
-                       COALESCE(f.limit_dokumentow, 0) AS limit_dokumentow, y.dokumenty, y.miesiace_ponad_limit
+                       COALESCE(f.limit_dokumentow, 0) AS limit_dokumentow,
+                       y.dokumenty, y.miesiace_ponad_limit, y.missing_months
                 FROM yearly y JOIN firmy f ON f.id = y.id
             )
             SELECT * FROM labeled ORDER BY lower(nazwa), id
@@ -482,6 +484,7 @@ def _annual_document_limit_companies(conn, year, firma_ids):
             # Older desktop clients still read the monthly count column.
             'miesiace_ponad_limit': company['miesiace_ponad_limit'],
             'dokumenty_ponad_limit': over_limit,
+            'missing_months': company['missing_months'] or [],
         })
     return result
 
@@ -489,21 +492,24 @@ def _annual_document_limit_companies(conn, year, firma_ids):
 @office_endpoint('app.reports.reports_logic.generate_annual_document_limit_activities')
 def generate_annual_document_limit_activities(pracownik_id: int, year: int, miesiac: str) -> dict:
     """Create completed billable activities for prepaid companies above their annual allowance."""
+    from app.db.dao_invoices import _refresh_annual_activity_draft
     from app.db.dao_services import _insert_activity, _validate_activity_month
     from app.db.dao_tasks import create_task_in_transaction
     from app.db.dao_timers import _get_or_add_extra_service
     from app.invoices.faktury_logic import FakturyLogic
+    from app.security.authorization import can_manage_invoices
 
     firma_ids = _annual_document_limit_scope(pracownik_id, year)
     _validate_activity_month(miesiac)
-    missing_prices = []
-    result = {'created': 0, 'existing': 0, 'missing_prices': missing_prices}
+    result = {'created': 0, 'existing': 0, 'updated': 0, 'missing_prices': [],
+              'incomplete': [], 'issued_conflicts': [], 'draft_conflicts': []}
     if not firma_ids:
         return result
 
+    edit_drafts = can_manage_invoices(pracownik_id)
     with get_conn() as conn:
-        # Lock eligible companies in a fixed order. Read existing activities after
-        # acquiring the locks so concurrent requests see one another's inserts.
+        # Use the same lock order as extra-activity edits and invoice issuance.
+        conn.execute("SELECT pg_advisory_xact_lock(748202)")
         prices = {row['id']: row['cena'] for row in conn.execute("""
             SELECT f.id, COALESCE(NULLIF(f.cena_ponad_limit, 0), c.cena_za_dokument_ponad_limit, 0) AS cena
             FROM firmy f LEFT JOIN cenniki c ON c.klucz = f.glowny_cennik
@@ -512,28 +518,61 @@ def generate_annual_document_limit_activities(pracownik_id: int, year: int, mies
         """, (firma_ids,)).fetchall()}
         if not prices:
             return result
-        existing_company_ids = {row[0] for row in conn.execute("""
-            SELECT firma_id FROM uslugi_dodatkowe_firma
-            WHERE firma_id = ANY(%s) AND rozliczenie_limitu_rok = %s
+        existing = {row['firma_id']: row for row in conn.execute("""
+            SELECT uf.firma_id, uf.id, uf.ilosc, uf.fakturowac, uf.zadanie_id,
+                   i.id AS invoice_id, i.eksportowana, i.status AS invoice_status,
+                   i.cancelled_at
+            FROM uslugi_dodatkowe_firma uf
+            LEFT JOIN faktury_uslugi_dodatkowe a ON a.extra_service_row_id = uf.id
+            LEFT JOIN faktury i ON i.id = a.invoice_id
+            WHERE uf.firma_id = ANY(%s) AND uf.rozliczenie_limitu_rok = %s
         """, (list(prices), year)).fetchall()}
         title = 'Roczne rozliczenie limitu dokumentów'
         service_id = None
         for company in _annual_document_limit_companies(conn, year, list(prices)):
             company_id = company['id']
             excess = company['dokumenty_ponad_limit']
-            if not excess:
+            activity = existing.get(company_id)
+            if company['missing_months']:
+                result['incomplete'].append(company['nazwa'])
+                if activity and activity['invoice_id'] is None:
+                    conn.execute('UPDATE uslugi_dodatkowe_firma SET fakturowac = 0 WHERE id = %s AND fakturowac = 1',
+                                 (activity['id'],))
                 continue
-            if company_id in existing_company_ids:
-                result['existing'] += 1
+            description = (f"Dokumenty w roku: {company['dokumenty']}. Limit roczny: {company['limit_roczny']}. "
+                           f"Ponad limit: {excess}.")
+            if activity:
+                billable = int(excess > 0)
+                if activity['ilosc'] == excess and activity['fakturowac'] == billable:
+                    result['existing'] += 1
+                    continue
+                if activity['invoice_id'] is not None:
+                    if activity['eksportowana'] or activity['cancelled_at'] or activity['invoice_status'] == 'wystawiona':
+                        result['issued_conflicts'].append(company['nazwa'])
+                        continue
+                    if not edit_drafts or not _refresh_annual_activity_draft(
+                        conn, activity['invoice_id'], activity['id'], excess,
+                    ):
+                        result['draft_conflicts'].append(company['nazwa'])
+                        continue
+                conn.execute('UPDATE uslugi_dodatkowe_firma SET ilosc = %s, fakturowac = %s WHERE id = %s',
+                             (excess, billable, activity['id']))
+                if activity['zadanie_id']:
+                    conn.execute("""
+                        UPDATE zadania SET opis = regexp_replace(opis,
+                            '^Dokumenty w roku: [0-9]+[.] Limit roczny: [0-9]+[.] Ponad limit: [0-9]+[.]', %s)
+                        WHERE id = %s AND tytul = %s
+                    """, (description, activity['zadanie_id'], f'{title} za {year}'))
+                result['updated'] += 1
+                continue
+            if not excess:
                 continue
             price = prices[company_id]
             if not isfinite(price) or price <= 0:
-                missing_prices.append(company['nazwa'])
+                result['missing_prices'].append(company['nazwa'])
                 continue
             if service_id is None:
                 service_id = _get_or_add_extra_service(conn, title, 0, str(FakturyLogic._accounting_vat()))
-            description = (f"Dokumenty w roku: {company['dokumenty']}. Limit roczny: {company['limit_roczny']}. "
-                           f"Ponad limit: {excess}.")
             task_id = create_task_in_transaction(
                 conn, f'{title} za {year}', description, status='Zakończone', firma_id=company_id,
                 actor_id=pracownik_id,

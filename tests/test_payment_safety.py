@@ -1,6 +1,8 @@
 """Import walut, storna, daty księgowania oraz ograniczenia rozliczeń."""
 from datetime import date
 from decimal import Decimal
+import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -174,6 +176,43 @@ class PaymentSafetyTests(DbTestCase):
             self.assertEqual(import_mt940_file(str(path), 1), {'all': 0, 'new': 0, 'duplicates': 0, 'own': 0})
             path.write_bytes(own + labeled + statement("4", direction='RD') + statement("5") + statement("6", amount='0,00'))
             self.assertEqual(import_mt940_file(str(path), 1), {'all': 5, 'new': 1, 'duplicates': 0, 'own': 2})
+
+    def test_receipt_becomes_ineligible_when_its_origin_is_imported_as_an_office_account(self):
+        source_account = '22105000997603123456789123'
+        receipt = statement().replace(b':86:FV/001/09/2026',
+            f':86:034~00PRZELEW~20FV/001/09/2026~38PL{source_account}'.encode())
+        balance_only = (
+            f':20:OFFICE\n:25:PL{source_account}\n:28C:9\n'
+            ':60F:C260901PLN0,00\n:62F:C260908PLN0,00\n'
+        ).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'statement.sta'
+            path.write_bytes(receipt)
+            self.assertEqual(import_mt940_file(str(path), 1)['new'], 1)
+            transfer = list_unsettled_transfers(1)[0]['id']
+            path.write_bytes(balance_only)
+            import_mt940_file(str(path), 1)
+        self.assertEqual(list_unsettled_transfers(1), [])
+        self.assertTrue(list_unsettled_transfers(1, include_all=True)[0]['own_transfer'])
+        with self.assertRaisesRegex(PaymentError, 'własnymi rachunkami'):
+            confirm_bank_payment(transfer, self.invoice(), '1.00', 1)
+
+    def test_iban_and_nrb_reimports_match_a_fingerprint_from_an_older_release(self):
+        account = '44105000997603123456789123'
+        first = statement(account=f'/PL{account}').replace(b'NTRFREF1\n', b'NTRFREF1//BANK-UNIQUE\n')
+        second = first.replace(f':25:/PL{account}'.encode(), f':25:{account}'.encode())
+        self.assertEqual(parse_ing_mt940(first)[0]['hash'], parse_ing_mt940(second)[0]['hash'])
+        legacy_identity = [f'/PL{account}', 'BANK-UNIQUE', '2026-09-07', '2026-09-08', '123.00', 'PLN', 'C']
+        legacy_hash = hashlib.sha256(json.dumps(legacy_identity).encode()).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'statement.sta'
+            path.write_bytes(first)
+            self.assertEqual(import_mt940_file(str(path), 1)['new'], 1)
+            with get_conn() as conn:
+                conn.execute('UPDATE bank_transakcje SET hash = %s', (legacy_hash,))
+            path.write_bytes(second)
+            self.assertEqual(import_mt940_file(str(path), 1)['duplicates'], 1)
+        self.assertEqual(len(list_unsettled_transfers(1)), 1)
 
     def test_employee_without_finance_permission_cannot_add_payment(self):
         employee = self.make_employee()

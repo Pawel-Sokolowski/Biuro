@@ -40,6 +40,7 @@ from app.email.email_storage import (
     MailboxGenerationChanged,
     get_folders_for_account,
     get_cached_messages,
+    get_recent_cached_uids,
     prune_email_storage,
     get_known_uids,
     save_message_headers,
@@ -620,15 +621,10 @@ def prefetch_recent(
     if not folder_id:
         return 0
 
-    rows = get_cached_messages(
-        konto_id,
-        folder_id,
-    )[:limit]
-
     return prefetch_messages(
         konto_id,
         folder,
-        [r["uid"] for r in rows]
+        get_recent_cached_uids(konto_id, folder_id, limit),
     )
 
 
@@ -859,14 +855,8 @@ def fetch_headers(
                     "IN-REPLY-TO REFERENCES CONTENT-TYPE)])",
                 )
 
-            except Exception:
-
-                logger.warning(
-                    "Błąd pobierania nagłówków",
-                    exc_info=True,
-                )
-
-                break
+            except (OSError, imaplib.IMAP4.error) as error:
+                raise RuntimeError(f"Nie można pobrać nagłówków z folderu {folder}.") from error
 
             if typ_h != "OK":
                 raise RuntimeError(f"Nie można pobrać nagłówków z folderu {folder}.")

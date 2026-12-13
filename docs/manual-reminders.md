@@ -34,10 +34,9 @@ niepotwierdzony zapis IMAP jest sygnalizowany bez ponawiania dostarczonego maila
 
 Ręczne przypomnienia działają także przy wyłączonym harmonogramie automatycznym.
 Program zapisuje próbę przed wysłaniem, wspólnie dla wszystkich komputerów.
-Dla tej samej firmy i miesiąca albo faktury można podjąć jedną ręczną próbę dziennie.
-Po dzisiejszej próbie automatycznej ręczna jest zatrzymywana. Worker pomija tego
-dnia przypomnienie, które obsłużono ręcznie, również przy niepewnym wyniku SMTP.
-Sprawdź Wysłane przed ponowną wysyłką; nie ma automatycznego ponawiania.
+Potwierdzona wysyłka lub niepewny wynik SMTP blokuje kolejną próbę tego dnia.
+Po potwierdzonym błędzie przed dostarczeniem, np. błędzie logowania SMTP,
+można ponowić próbę po usunięciu przyczyny. Przy niepewnym wyniku sprawdź folder Wysłane.
 
 Okno **Rozlicz MT940** domyślnie pokazuje nierozliczone wpływy PLN. Przelew znika
 z kolejki po przypisaniu całej kwoty; częściowo rozliczony pozostaje z resztą.

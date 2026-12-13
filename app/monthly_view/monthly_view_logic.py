@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from app.db.company_labels import company_label_sql, short_company_name_sql
 from app.db.dao_conn import get_conn
 from app.utils.months import month_bounds
-from app.db.dao_monthly import (SUBSTITUTION_ROLES, effective_document_count_sql, get_month_status, list_active_substitutions,
+from app.db.dao_monthly import (SUBSTITUTION_ROLES, effective_document_count_sql, list_active_substitutions,
                                save_month_contracts, save_month_status)
 from app.db.dao_invoices import add_invoice_item_for_service
 from app.db.dao_companies import get_company, save_company
@@ -457,37 +457,12 @@ class MonthlyViewLogic:
         )):
             save_month_contracts(firma_id, self.aktualny_miesiac, uop, uz, uod)
             return
-        row = get_month_status(firma_id, self.aktualny_miesiac)
-        payload: Dict[str, Any] = {}
-        payload["dokumenty_dostarczone"] = (
-            dokumenty_dostarczone
-            if dokumenty_dostarczone is not None
-            else (row or {}).get("dokumenty_dostarczone", 0)
-        )
-        if data_dostarczenia is not None:
-            payload["data_dostarczenia"] = data_dostarczenia
-        else:
-            payload["data_dostarczenia"] = (row or {}).get("data_dostarczenia")
-        if payload["dokumenty_dostarczone"] and not payload["data_dostarczenia"]:
-            payload["data_dostarczenia"] = date.today().isoformat()
-
-        if row:
-            payload["etap"] = etap if etap is not None else row.get("etap", "Brak")
-            payload["ilosc_dok"] = ilosc_dok if ilosc_dok is not None else row.get("ilosc_dok", 0)
-            payload["sekundy_ksiegowosc"] = row.get("sekundy_ksiegowosc", 0)
-            payload["sekundy_kadry"] = row.get("sekundy_kadry", 0)
-            payload["wartosc_uslug"] = row.get("wartosc_uslug", 0.0)
-        else:
-            payload["etap"] = etap if etap is not None else "Brak"
-            payload["ilosc_dok"] = ilosc_dok if ilosc_dok is not None else 0
-            payload["sekundy_ksiegowosc"] = 0
-            payload["sekundy_kadry"] = 0
-            payload["wartosc_uslug"] = 0.0
-
-        if etap_kadry is not None:
-            payload["etap_kadry"] = etap_kadry
-
-        payload['_manual_document_count'] = ilosc_dok is not None
+        payload = {field: value for field, value in (
+            ('etap', etap), ('etap_kadry', etap_kadry), ('ilosc_dok', ilosc_dok),
+            ('dokumenty_dostarczone', dokumenty_dostarczone), ('data_dostarczenia', data_dostarczenia),
+        ) if value is not None}
+        if ilosc_dok is not None:
+            payload['_manual_document_count'] = True
         save_month_status(firma_id, self.aktualny_miesiac, payload)
 
         if has_contract_changes:
@@ -495,19 +470,7 @@ class MonthlyViewLogic:
 
     def _ensure_month_status(self, firma_id: int, month: Optional[str] = None):
         month = month or self.aktualny_miesiac
-        row = get_month_status(firma_id, month)
-        if row is None:
-            save_month_status(
-                firma_id,
-                month,
-                {
-                    "etap": "Brak",
-                    "ilosc_dok": 0,
-                    "sekundy_ksiegowosc": 0,
-                    "sekundy_kadry": 0,
-                    "wartosc_uslug": 0.0,
-                },
-            )
+        save_month_status(firma_id, month, {})
 
     def _finish_timer(self, typ: str, now: datetime.datetime, cur) -> None:
         fields = self._TIMER_FIELDS[typ]

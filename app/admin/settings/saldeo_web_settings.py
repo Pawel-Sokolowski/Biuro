@@ -89,8 +89,10 @@ def status_summary(status, fallback):
             if 'new_accounting' in settlement:
                 summary += (f"\nNowo wykryte wysyłki księgowe {settlement['new_accounting']}, "
                             f"kadrowe {settlement['new_payroll']}.")
+                if documents := settlement.get('new_documents'):
+                    summary += f" Oznaczono dostarczenie dokumentów dla {documents} firm."
                 if unmatched := settlement['unknown_company'] + settlement['ambiguous_company']:
-                    summary += f" Wyniki do przypisania dla {unmatched} wierszy."
+                    summary += f" Wymaga dopasowania {unmatched} wierszy."
         elif settlement.get('state') == 'partial':
             summary += f"\nZbiorcze rozliczenie odczytano częściowo ({settlement['visible']} z {settlement['total']} firm)."
         elif settlement.get('state') == 'period_unverified':

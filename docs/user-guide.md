@@ -8,9 +8,9 @@ Program czyta logi kopii z pliku lub z konta systemowego. W poczcie rozpoznaje l
 
 **Ustawienia → Baza danych i kopie → „Sprawdź z ostatniego maila”** pobiera najnowszy mail, zapisuje datę ostatniej kopii w firmach i pokazuje tabelę *Nazwa firmy | Data | Błąd (TAK/NIE)*. Data jest widoczna w kolumnie „Ostatni backup” na liście klientów.
 
-## Statusy z maili Saldeo
+## Statusy rozliczeń Saldeo
 
-Po sprawdzeniu skrzynek Biuro przetwarza także już pobrane maile o rozliczeniach. Miesiąc i dział bierze z tematu, a firmę dopasowuje do pola **Nazwa firmy w Saldeo (maile)**. Admin może sprawdzić ponownie dwa ostatnie miesiące w ustawieniach firm. Podsumowanie wskazuje tematy z brakującym lub niejednoznacznym dopasowaniem.
+Statusy rozliczeń i dostarczenia dokumentów pochodzą z zalogowanej strony Saldeo. Włącz odczyt zbiorczego rozliczenia w ustawieniach Saldeo na workerze. W ustawieniach firm administrator może sprawdzić dopasowanie tematów istniejących wiadomości do pola **Nazwa firmy w Saldeo (maile)**.
 
 ## Poczta i powiadomienia
 
@@ -155,7 +155,8 @@ wiadomości, która mogła już dotrzeć. Nowa wersja wymaga jednokrotnego uruch
 
 **Pobierz z KSeF** pobiera sprzedażowe faktury VAT oraz korekty FA(3) z wybranego miesiąca.
 Nabywca jest łączony z firmą po NIP-ie. Dokument o tym samym numerze KSeF lub
-numerze faktury otrzymuje dane identyfikacyjne KSeF, a jego treść i płatności
+numerze faktury otrzymuje dane identyfikacyjne KSeF po potwierdzeniu zgodności
+kwot netto i brutto, a jego treść i płatności
 pozostają przy dotychczasowym ID. Jeśli żaden numer nie pasuje, program tworzy
 osobny dokument z treścią, datami, pozycjami i kwotami z KSeF. Niepewny NIP lub kilka pasujących
 faktur wymaga wyjaśnienia i nie powoduje automatycznego nadpisania. Po

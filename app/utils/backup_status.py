@@ -22,6 +22,7 @@ IGNORED_RE = re.compile(r"timed out|update|new versions?|checking for", re.I)
 FILE_IN_QUOTES_RE = re.compile(r'"([^"]+\.(?:bak|zip|7z|sql))"', re.I)
 DB_ERROR_RE = re.compile(r"(?:cannot|can't|could not|unable to)\s+connect\s+to\s+[\"']?([^\s\"',;]+)", re.I)
 DONE_TASK_RE = re.compile(r"\bbackup done\b|\bdone for the task\b", re.I)
+TASK_ERRORS_RE = re.compile(r'"([^"]+)".*?\berrors\s*:\s*(\d+)', re.I)
 DONE_RE = re.compile(r'The file "([^"]+)" has been (?:compressed|added to the monolithic archive)', re.I)
 START_RE = re.compile(r'Compressing the file "([^"]+)"', re.I)
 DATE_SUFFIX_RE = re.compile(r"[_\- ]?\d{8}(?:[_\-]?\d{4,6})?$")
@@ -104,12 +105,12 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
     """Zwraca czas ostatniej udanej kopii i informację, czy po niej wystąpił błąd."""
     last_success: Optional[datetime] = None
     last_seen: Optional[datetime] = None
-    error_after_success: Optional[str] = None
     files = 0
     started: Dict[str, Optional[datetime]] = {}
     done: Dict[str, datetime] = {}
     file_dates: Dict[str, Optional[date]] = {}
-    db_errors: Dict[str, str] = {}
+    db_errors: Dict[str, tuple[datetime, str]] = {}
+    task_errors: Dict[str, tuple[datetime, str]] = {}
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
@@ -131,8 +132,18 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
             name = backup_name(done_match.group(1))
             if stamp >= done.get(name, datetime.min):
                 done[name] = stamp
-                db_errors.pop(name, None)
+                if name in db_errors and stamp >= db_errors[name][0]:
+                    db_errors.pop(name)
                 file_dates[name] = backup_file_date(done_match.group(1))
+        if DONE_TASK_RE.search(message):
+            task = TASK_ERRORS_RE.search(message)
+            if task and stamp:
+                task_name = task[1].casefold()
+                if int(task[2]) > 0:
+                    task_errors[task_name] = (stamp, message)
+                else:
+                    task_errors.pop(task_name, None)
+            continue
         if match and (done_match or SUCCESS_RE.search(message)):
             if last_success is not None and stamp < last_success:
                 continue
@@ -140,20 +151,20 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
                 files = 0
             last_success = stamp
             files += 1
-            error_after_success = None
-        elif not DONE_TASK_RE.search(message) and not IGNORED_RE.search(message) and ERROR_RE.search(message):
+        elif not IGNORED_RE.search(message) and ERROR_RE.search(message):
             db_name = _error_database(message, set(started) | set(done))
             if db_name:
-                error_after_success = message
-                db_errors[db_name] = message
+                db_errors[db_name] = (stamp or last_seen or datetime.min, message)
+    error_at, error = max((*db_errors.values(), *task_errors.values()), default=(None, None))
     return {
         "last_success": last_success,
         "last_seen": last_seen,
         "files": files,
-        "error": error_after_success,
+        "error": error,
+        "error_at": error_at,
         "databases": {
             name: {"last_success": done.get(name), "started": started.get(name),
-                   "file_date": file_dates.get(name), "error": db_errors.get(name)}
+                   "file_date": file_dates.get(name), "error": db_errors.get(name, (None, None))[1]}
             for name in sorted(set(started) | set(done) | set(db_errors), key=str.lower)
         },
     }
@@ -162,7 +173,7 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
 def backup_log_order(parsed):
     """Order by the last copy or reported backup failure, not by routine log activity."""
     last_seen = parsed['last_seen'] or datetime.min
-    event_time = last_seen if parsed['error'] else parsed['last_success'] or datetime.min
+    event_time = max(parsed['last_success'] or datetime.min, parsed['error_at'] or datetime.min)
     return event_time, last_seen
 
 
@@ -340,11 +351,14 @@ def _status_from_log(parsed, now):
         })
     result = dict(ostatnia_kopia=last, wiek_godzin=age, pliki=parsed["files"], bazy=bazy)
     if last is None:
-        result.update(stan="brak_kopii", komunikat="W logu nie znaleziono udanej kopii.")
+        if parsed["error"]:
+            result.update(stan="blad", komunikat=f"Błąd kopii zapasowej. {parsed['error']}")
+        else:
+            result.update(stan="brak_kopii", komunikat="W logu nie znaleziono udanej kopii.")
         return result
     stamp = last.strftime("%Y-%m-%d %H:%M")
     if parsed["error"]:
-        result.update(stan="blad", komunikat=f"Ostatnia kopia: {stamp}. Po niej błąd: {parsed['error']}")
+        result.update(stan="blad", komunikat=f"Ostatnia udana kopia: {stamp}. Błąd kopii: {parsed['error']}")
     elif age > max_age:
         result.update(stan="nieaktualna", komunikat=f"Ostatnia kopia: {stamp} (ponad {int(max_age)} h temu!)")
     else:

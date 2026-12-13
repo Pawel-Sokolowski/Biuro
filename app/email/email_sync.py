@@ -1544,8 +1544,6 @@ def sync_and_prefetch(
                 on_progress=on_progress, all_folders=all_folders,
                 full_mailbox=full_mailbox, headers_only=headers_only, cancel_event=cancel_event,
             )
-        if not headers_only:
-            _apply_saldeo_statuses()
         if full_mailbox or (first_run and not headers_only):
             set_setting(f"email_initial_sync_complete_{konto_id}", "1")
             set_setting(f"email_initial_sync_pending_{konto_id}", "0")
@@ -1820,17 +1818,6 @@ def sync_folder_flags(konto_id: int, folder: str) -> int:
                                   **_revision_args(session.account_revision))
 
 
-def _apply_saldeo_statuses():
-    from app.utils.saldeo_status import apply_saldeo_emails
-
-    try:
-        apply_saldeo_emails()
-    except Exception:
-        logger.exception("Nie udało się zaktualizować statusów z maili Saldeo.")
-        return "Nie udało się zaktualizować statusów z maili Saldeo."
-    return None
-
-
 @office_endpoint('app.email.email_sync.sync_automatic_accounts')
 def sync_automatic_accounts(accounts, current_account_id=None, current_folder=None, *, on_headers=None, on_progress=None, cancel_event=None):
     """Check new mail only. Full history is never initiated by app startup.
@@ -1927,10 +1914,6 @@ def sync_automatic_accounts(accounts, current_account_id=None, current_folder=No
         futures = [pool.submit(copy_context().run, headers, account) for account in ordered]
         jobs = [future.result() for future in futures]
     errors = [error for _, _, error in jobs if error]
-    if cancel_event is None or not cancel_event.is_set():
-        if error := _apply_saldeo_statuses():
-            errors.append(error)
-
     def prefetch_job(konto_id, folder):
         if cancel_event is not None and cancel_event.is_set():
             return None

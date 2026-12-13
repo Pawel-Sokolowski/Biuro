@@ -6,15 +6,16 @@ from app.accounting.report_types import ANNUAL_TAX_KEYS, form_key
 from zoneinfo import ZoneInfo
 from app.companies.company_names import company_display_name
 from app.integrations.enova.document_counts import (
-    fetch_counts, normalize_nip, requested_months, resolve_source, source_reads, store_document_type_names,
+    fetch_counts, monthly_billing_count, normalize_nip, requested_months, resolve_source, source_reads, store_document_type_names,
     validate_rows, validate_source_read, whole_count,
 )
 from app.integrations.enova.counting_rules import load_rules, effective_divisor
+from app.integrations.enova.document_types import selection
 from app.integrations.enova.jpk import STATUSES, filing_timestamp
 from app.utils.months import previous_month, month_bounds
 from app.services.worker_activity import record
 from app.db.import_audit import log_import
-from app.db.checking_storage import read_snapshot, save_snapshot
+from app.db.checking_storage import read_snapshot, save_snapshot, save_snapshots
 from app.integrations.enova.query_defaults import ADAPTER_REVISION
 
 DEPARTMENTS = ('accounting', 'payroll')
@@ -46,8 +47,8 @@ def _store_accounting_breakdown(snapshot, count, divisor):
 def import_document_year(config, year, *, actor_id, progress=None):
     """Explicit counts-only backfill, independent of billing stages and schedule.
 
-    Only the accounting section of checking snapshots is refreshed. In particular,
-    this operation never writes monthly counters, provenance or daily job markers.
+    Refresh checking and the annual billing fallback without changing monthly
+    counters, their provenance or daily job markers.
     """
     from app.db.dao_conn import get_conn
     from app.security.authorization import is_administrator
@@ -80,6 +81,17 @@ def import_document_year(config, year, *, actor_id, progress=None):
                         raise ValueError('Brak podziału na rodzaje dokumentów w odczycie sprawdzania.')
                     store_document_type_names(conn, company['id'], counts)
                     stamp = datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()
+                    obligations = read_snapshot(conn, 'checking_obligations', company['id'])
+                    billing = [
+                        (company['id'], count.month, {
+                            'total': monthly_billing_count(
+                                count, report_source['accounting_type'], divisor, selection(obligations, count.month),
+                            ).total,
+                            'database': database, 'imported_at': stamp,
+                        })
+                        for count in counts
+                    ]
+                    save_snapshots(conn, 'enova_annual_billing', billing)
                     for count in counts:
                         snapshot = read_snapshot(conn, 'enova_checking', company['id'], count.month, lock=True) or {}
                         _store_accounting_breakdown(snapshot, count, divisor)
@@ -87,6 +99,7 @@ def import_document_year(config, year, *, actor_id, progress=None):
                         snapshot.setdefault('imported_at', stamp)
                         save_snapshot(conn, 'enova_checking', company['id'], count.month, snapshot)
                     details = {'year': year, 'company_id': company['id'], 'months': months,
+                               'billing_counts': {month: snapshot['total'] for _, month, snapshot in billing},
                                'counts': {count.month: count.total for count in counts}}
                     log_import(conn, 'enova_document_year', source=database, updated=len(months),
                                details=details)

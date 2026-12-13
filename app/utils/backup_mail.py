@@ -80,7 +80,7 @@ def _latest_message_log(msg):
     best_text, best_log = '', None
     for text in filter(None, candidates()):
         log = parse_backup_log(text)
-        if (log['last_success'] or (log['last_seen'] and log['databases'])) and (
+        if (log['last_success'] or log['error'] or (log['last_seen'] and log['databases'])) and (
                 best_log is None or backup_log_order(log) > backup_log_order(best_log)):
             best_text, best_log = text.strip(), log
     return best_text, best_log

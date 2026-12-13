@@ -188,3 +188,45 @@ class SettlementResultTests(DbTestCase):
         self.assertEqual((result['unknown_company'], result['ambiguous_company']), (1, 1))
         self.assertIsNone(get_month_status(company, self.month))
         self.assertEqual(self.stage_requests(), {})
+
+    def test_verified_document_receipt_excludes_company_from_document_reminders(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from app.services.email_reminders import _candidates
+
+        company = self.make_company('Dokumenty z Saldeo', nazwa_saldeo_firmy='DEMO.',
+                                    adres_email='demo@example.test', ksiegowa_id=1)
+        observation = {'state': 'ok', 'period': self.month, 'detected_on': '2026-12-10', 'rows': [
+            {'company_name': 'Firma w Saldeo (DEMO.)', 'accounting': False, 'payroll': False, 'documents': True},
+        ]}
+        result = apply_summary(observation)
+        status = get_month_status(company, self.month)
+        self.assertEqual((result['new_documents'], status['dokumenty_dostarczone']), (1, 1))
+        self.assertEqual((status['data_dostarczenia'], status['etap']), ('2026-12-10', 'Brak'))
+        self.assertEqual(apply_summary({**observation, 'detected_on': '2026-12-11'})['new_documents'], 0)
+        with get_conn() as conn:
+            now = datetime(2026, 12, 12, tzinfo=ZoneInfo('Europe/Warsaw'))
+            self.assertEqual(list(_candidates(conn, 'documents', now, company)), [])
+
+    def test_payroll_save_preserves_the_accounting_status_detected_by_saldeo(self):
+        from app.db.dao_monthly import save_month_status
+        from app.monthly_view.monthly_view_logic import MonthlyViewLogic
+
+        company = self.make_company('Równoległy zapis', nazwa_saldeo_firmy='DEMO.')
+        save_month_status(company, self.month, {'etap': 'Zaksięgowane', 'sekundy_ksiegowosc': 480})
+        snapshot = {'state': 'ok', 'period': self.month, 'detected_on': '2026-12-10', 'rows': [
+            {'company_name': 'Firma w Saldeo (DEMO.)', 'accounting': True, 'payroll': False, 'documents': True},
+        ]}
+
+        def persist_after_saldeo(*args):
+            apply_summary(snapshot)
+            save_month_status(*args)
+
+        logic = MonthlyViewLogic(1)
+        logic.aktualny_miesiac = self.month
+        with patch('app.monthly_view.monthly_view_logic.save_month_status', side_effect=persist_after_saldeo):
+            logic.save_status_for_company(company, etap_kadry='Zatwierdzone')
+        status = get_month_status(company, self.month)
+        self.assertEqual((status['etap'], status['etap_kadry']), ('Wysłane wyniki', 'Zatwierdzone'))
+        self.assertEqual((status['dokumenty_dostarczone'], status['sekundy_ksiegowosc']), (1, 480))
+        self.assertIn(company, self.stage_requests())

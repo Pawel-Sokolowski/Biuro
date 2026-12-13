@@ -91,6 +91,32 @@ class EnovaYearImportTests(DbTestCase):
         with get_conn() as conn:
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM statusy_miesieczne WHERE firma_id=%s', (self.company,)).fetchone()[0], 0)
 
+    def test_yearly_import_supplies_billing_counts_including_zero_and_preserves_monthly_overrides(self):
+        from app.db.dao_monthly import save_month_status
+        from app.reports.reports_logic import annual_document_limit_check, generate_annual_document_limit_activities
+
+        with get_conn() as conn:
+            conn.execute('UPDATE firmy SET fakturowac=0, limit_dokumentow=100, cena_ponad_limit=2.5 WHERE id=%s',
+                         (self.company,))
+        save_month_status(self.company, '2026-02', {'ilosc_dok': 0, '_manual_document_count': True})
+        source_rows = [
+            {'nip': NIP, 'miesiac': f'2026-{month:02d}', 'dokumenty': 0 if month == 1 else 140,
+             'pozycje_bankowe': 0, 'rodzaje': {} if month == 1 else {'SPT': 130, 'AMO': 10}}
+            for month in range(1, 13)
+        ]
+        with patch('app.integrations.enova.checking.fetch_counts', return_value=source_rows):
+            outcome = import_document_year(self.config, 2026, actor_id=self.admin)[0]
+        self.assertTrue(outcome['ok'], outcome)
+        self.assertEqual(outcome['billing_counts']['2026-03'], 130)
+        report = next(row for row in annual_document_limit_check(self.admin, 2026)['companies']
+                      if row['id'] == self.company)
+        self.assertEqual((report['dokumenty'], report['missing_months']), (1300, []))
+        generated = generate_annual_document_limit_activities(self.admin, 2026, '2027-01')
+        self.assertEqual((generated['created'], generated['incomplete']), (1, []))
+        with get_conn() as conn:
+            self.assertEqual(conn.execute('SELECT ilosc FROM uslugi_dodatkowe_firma').fetchone()[0], 100)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM statusy_miesieczne').fetchone()[0], 1)
+
     def test_authorization_year_mapping_and_overlapping_import_are_checked_before_remote_reads(self):
         employee = self.make_employee()
         with patch('app.integrations.enova.checking.fetch_counts') as remote:

@@ -27,7 +27,7 @@ class ManualReminderTests(DbTestCase):
         accounts = patch('app.services.manual_reminders.get_email_accounts_for_employee',return_value=[{'id':99,'email':'office@example.com'}])
         self.accounts = accounts.start()
         self.addCleanup(accounts.stop)
-        sender = patch('app.email.email_actions.send_email_smtp',return_value=(True,'OK'))
+        sender = patch('app.email.email_actions.send_email_smtp_outcome',return_value=('sent','OK'))
         self.sender = sender.start()
         self.addCleanup(sender.stop)
 
@@ -168,7 +168,7 @@ class ManualReminderTests(DbTestCase):
         settings['documents']['enabled'] = True
         save_settings(settings)
         plan = prepare('documents',self.company,self.admin,'2026-10')
-        self.sender.return_value = False,'Wynik SMTP nieznany'
+        self.sender.return_value = 'uncertain','Wynik SMTP nieznany'
         self.assertFalse(send(plan,self.admin,self.message(plan))['ok'])
         with self.assertRaises(ValueError):
             send(plan,self.admin,self.message(plan))
@@ -176,6 +176,15 @@ class ManualReminderTests(DbTestCase):
         self.assertEqual(self.sender.call_count,1)
         with get_conn() as conn:
             self.assertEqual(conn.execute('SELECT status FROM email_reminder_log').fetchone()[0],'failed')
+
+    def test_confirmed_pre_delivery_failure_allows_another_manual_attempt(self):
+        plan = prepare('documents', self.company, self.admin, '2026-10')
+        self.sender.side_effect = [('failed_before_send', 'Authentication failed'), ('sent', 'OK')]
+        self.assertFalse(send(plan, self.admin, self.message(plan))['ok'])
+        self.assertTrue(send(plan, self.admin, self.message(plan))['ok'])
+        with self.assertRaises(ValueError):
+            send(plan, self.admin, self.message(plan))
+        self.assertEqual(self.sender.call_count, 2)
 
     def test_parallel_workstations_claim_only_one_manual_send(self):
         from concurrent.futures import ThreadPoolExecutor

@@ -134,20 +134,28 @@ def enova_weekly_job(stop=None):
 
 
 def ksef_import_job():
+    from app.invoices.ksef_client import KsefError
     from app.invoices.ksef_sync import is_configured, sync_month
     from app.utils.months import previous_month
     if not is_configured():
         return {'mode': 'not_configured'}
     month = datetime.now(ZoneInfo('Europe/Warsaw')).strftime('%Y-%m')
     unmatched_by_month = {}
+    failed_months = []
     for period in (previous_month(month), month):
-        result = sync_month(period)
+        try:
+            result = sync_month(period)
+        except KsefError:
+            logger.warning('ksef_month_import_failed period=%s', period)
+            failed_months.append(period)
+            continue
         unmatched_by_month[period] = len(result.get('niedopasowane', ()))
     # Unmatched invoices are a normal outcome reported per month, not a job failure:
     # the run itself completed and the counter is visible in the result.
     unmatched = sum(unmatched_by_month.values())
+    mode = 'failed' if not unmatched_by_month else 'partial' if failed_months or unmatched else 'completed'
     return {'months': len(unmatched_by_month), 'unmatched_by_month': unmatched_by_month,
-            'unmatched': unmatched, 'mode': 'partial' if unmatched else 'completed'}
+            'unmatched': unmatched, 'failed_months': failed_months, 'mode': mode}
 
 
 def ezla_job(stop=None,now=None):

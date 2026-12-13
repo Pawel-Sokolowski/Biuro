@@ -429,7 +429,9 @@ def _annual_document_limit_companies(conn, year, firma_ids):
 
     months = [f'{year}-{month:02d}' for month in range(1, 13)]
     recorded = 'imported.firma_id IS NOT NULL OR manual.klucz IS NOT NULL'
-    document_count = effective_document_count_sql('dc.dokumenty', recorded=recorded)
+    document_count = effective_document_count_sql(
+        "COALESCE((annual.payload->>'total')::integer, dc.dokumenty)", recorded=recorded,
+    )
     companies = conn.execute(
         f"""
             WITH doc_counts AS (
@@ -441,7 +443,8 @@ def _annual_document_limit_companies(conn, year, firma_ids):
             monthly AS (
                 SELECT f.id, m.miesiac,
                        COALESCE({document_count}, 0) AS dokumenty,
-                       ({recorded} OR COALESCE(sm.ilosc_dok, 0) > 0 OR dc.dokumenty IS NOT NULL) AS count_known,
+                       ({recorded} OR COALESCE(sm.ilosc_dok, 0) > 0 OR dc.dokumenty IS NOT NULL
+                        OR annual.payload->>'total' IS NOT NULL) AS count_known,
                        COALESCE(f.limit_dokumentow, 0) AS limit_dokumentow
                 FROM firmy f
                 CROSS JOIN unnest(%s::text[]) AS m(miesiac)
@@ -449,6 +452,8 @@ def _annual_document_limit_companies(conn, year, firma_ids):
                 LEFT JOIN monthly_document_imports imported ON imported.firma_id = sm.firma_id AND imported.miesiac = sm.miesiac
                 LEFT JOIN app_settings manual ON manual.klucz = 'manual_document_count_' || sm.firma_id || '_' || sm.miesiac
                 LEFT JOIN doc_counts dc ON dc.firma_id = f.id AND dc.miesiac = m.miesiac
+                LEFT JOIN company_checking_snapshots annual
+                    ON annual.source = 'enova_annual_billing' AND annual.company_id = f.id AND annual.period = m.miesiac
                 WHERE f.id = ANY(%s)
             ),
             yearly AS (

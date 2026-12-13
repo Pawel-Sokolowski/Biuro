@@ -156,6 +156,14 @@ def billing_count(count, kind, divisor, chosen, exact):
     return replace(count, total=calculate_total(kind, documents, bank, divisor, cash_transactions=cash))
 
 
+def monthly_billing_count(count, kind, divisor, type_selection):
+    chosen, exact = type_selection
+    default_types = DEFAULT_SYMBOLS.get(kind)
+    if chosen is None and default_types and (count.billing_types is not None or count.by_type is not None):
+        chosen, exact = default_types, True
+    return billing_count(count, kind, divisor, chosen, exact)
+
+
 def sources_by_nip(sources):
     """Index mappings without collapsing duplicate matches."""
     indexed = {}
@@ -668,11 +676,8 @@ def run_import(config, *, apply=False, today=None, fetch=None, months=None, stop
                             rows = validate_source_read(
                                 config, source, ready_batch, lambda: fetch(config, source, ready_batch),
                                 lambda rows: validate_rows(rows, source, ready_batch, divisor), result_kind='counts')
-                            for count in rows:
-                                chosen, exact = selections[count.month]
-                                if chosen is None and default_types and (count.billing_types is not None or count.by_type is not None):
-                                    chosen, exact = default_types, True
-                                counts.append(billing_count(count, source['accounting_type'], divisor, chosen, exact))
+                            counts.extend(monthly_billing_count(count, source['accounting_type'], divisor,
+                                                                selections[count.month]) for count in rows)
                     changes = []
                     if apply:
                         # Recheck once after the remote read and lock the accepted rows through the write.

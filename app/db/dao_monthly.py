@@ -45,65 +45,55 @@ def get_month_status(firma_id: int, miesiac: str) -> Optional[Dict[str, Any]]:
 
 @office_endpoint('app.db.dao_monthly.save_month_status')
 def save_month_status(firma_id: int, miesiac: str, payload: Dict[str, Any]) -> None:
-    import datetime
-    payload = dict(payload)
-    sent = "Wysłane wyniki" in (payload.get("etap"), payload.get("etap_kadry"))
-    if sent and not payload.get("dokumenty_dostarczone"):
-        payload["dokumenty_dostarczone"] = 1
-        payload["data_dostarczenia"] = payload.get("data_dostarczenia") or datetime.date.today().isoformat()
-    conn = get_conn()
-    cur = conn.cursor()
-    before = conn.execute('SELECT ilosc_dok,etap,etap_kadry FROM statusy_miesieczne WHERE firma_id=%s AND miesiac=%s FOR UPDATE',
-                          (firma_id, miesiac)).fetchone()
-    manual_intent = payload.pop('_manual_document_count', None)
-    update_count = 'ilosc_dok' in payload and manual_intent is not False
-    manual_count = manual_intent is True or (update_count and before is not None and payload['ilosc_dok'] != before[0])
-
-    cur.execute("""
-        INSERT INTO statusy_miesieczne (
-            firma_id, miesiac,
-            etap, ilosc_dok,
-            sekundy_ksiegowosc, sekundy_kadry,
-            wartosc_uslug, dokumenty_dostarczone, data_dostarczenia, etap_kadry
-        )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, 'Brak'))
-        ON CONFLICT(firma_id, miesiac)
-        DO UPDATE SET
-            etap = excluded.etap,
-            ilosc_dok = CASE WHEN %s THEN excluded.ilosc_dok ELSE statusy_miesieczne.ilosc_dok END,
-            sekundy_ksiegowosc = excluded.sekundy_ksiegowosc,
-            sekundy_kadry = excluded.sekundy_kadry,
-            wartosc_uslug = excluded.wartosc_uslug,
-            dokumenty_dostarczone = excluded.dokumenty_dostarczone,
-            data_dostarczenia = excluded.data_dostarczenia,
-            etap_kadry = COALESCE(%s, statusy_miesieczne.etap_kadry)
-    """, (
-        firma_id,
-        miesiac,
-        payload.get("etap", "Brak"),
-        payload.get("ilosc_dok", 0),
-        payload.get("sekundy_ksiegowosc", 0),
-        payload.get("sekundy_kadry", 0),
-        payload.get("wartosc_uslug", 0.0),
-        1 if payload.get("dokumenty_dostarczone") else 0,
-        payload.get("data_dostarczenia") if payload.get("dokumenty_dostarczone") else None,
-        payload.get("etap_kadry"),
-        update_count,
-        payload.get("etap_kadry"),
-    ))
-
+    """Patch one monthly row while the current values are locked."""
+    from datetime import date
     from app.services.enova_stage import record_change
-    record_change(conn,firma_id,miesiac,before,payload)
 
-    if manual_count:
-        conn.execute('INSERT INTO app_settings(klucz,wartosc) VALUES (%s,%s) '
-                     'ON CONFLICT(klucz) DO UPDATE SET wartosc=EXCLUDED.wartosc',
-                     (f'manual_document_count_{firma_id}_{miesiac}', '1'))
-        conn.execute('INSERT INTO monthly_document_imports(firma_id,miesiac,source_name) VALUES (%s,%s,%s) '
-                     'ON CONFLICT(firma_id,miesiac) DO UPDATE SET source_name=EXCLUDED.source_name, imported_at=now()',
-                     (firma_id, miesiac, 'Ręcznie'))
-    conn.commit()
-    conn.close()
+    fields = ('etap', 'etap_kadry', 'ilosc_dok', 'sekundy_ksiegowosc', 'sekundy_kadry',
+              'wartosc_uslug', 'dokumenty_dostarczone', 'data_dostarczenia')
+    changes = {field: payload[field] for field in fields if field in payload}
+    if changes.get('etap_kadry') is None:
+        changes.pop('etap_kadry', None)
+    manual_intent = payload.get('_manual_document_count')
+    if manual_intent is False:
+        changes.pop('ilosc_dok', None)
+    if 'Wysłane wyniki' in (changes.get('etap'), changes.get('etap_kadry')):
+        changes['dokumenty_dostarczone'] = 1
+
+    with get_conn() as conn:
+        inserted = conn.execute(
+            'INSERT INTO statusy_miesieczne(firma_id, miesiac) VALUES (%s, %s) '
+            'ON CONFLICT (firma_id, miesiac) DO NOTHING RETURNING firma_id', (firma_id, miesiac),
+        ).fetchone()
+        if not changes:
+            return
+        before = conn.execute(
+            'SELECT * FROM statusy_miesieczne WHERE firma_id = %s AND miesiac = %s FOR UPDATE',
+            (firma_id, miesiac),
+        ).fetchone()
+        if 'dokumenty_dostarczone' in changes:
+            delivered = bool(changes['dokumenty_dostarczone'])
+            changes['dokumenty_dostarczone'] = int(delivered)
+            changes['data_dostarczenia'] = (
+                changes.get('data_dostarczenia') or before['data_dostarczenia'] or date.today().isoformat()
+            ) if delivered else None
+        elif 'data_dostarczenia' in changes and not before['dokumenty_dostarczone']:
+            changes['data_dostarczenia'] = None
+        assignments = ', '.join(f'{field} = %s' for field in changes)
+        conn.execute(f'UPDATE statusy_miesieczne SET {assignments} WHERE firma_id = %s AND miesiac = %s',
+                     (*changes.values(), firma_id, miesiac))
+        record_change(conn, firma_id, miesiac, before, {**dict(before), **changes})
+
+        manual_count = manual_intent is True or (
+            not inserted and 'ilosc_dok' in changes and changes['ilosc_dok'] != before['ilosc_dok']
+        )
+        if manual_count:
+            conn.execute('INSERT INTO app_settings(klucz,wartosc) VALUES (%s,%s) '
+                         'ON CONFLICT(klucz) DO UPDATE SET wartosc=EXCLUDED.wartosc',
+                         (f'manual_document_count_{firma_id}_{miesiac}', '1'))
+            conn.execute('INSERT INTO monthly_document_imports(firma_id,miesiac,source_name) VALUES (%s,%s,%s) '
+                         'ON CONFLICT(firma_id,miesiac) DO UPDATE SET source_name=EXCLUDED.source_name, imported_at=now()',
+                         (firma_id, miesiac, 'Ręcznie'))
 
 
 SUBSTITUTION_ROLES = ("ksiegowosc", "kadry")

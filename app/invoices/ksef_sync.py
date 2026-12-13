@@ -74,6 +74,16 @@ def _decimal(value: Any, field: str, *, money=True) -> Decimal:
         raise KsefError(f"Faktura KSeF ma nieprawidłową wartość pola {field}.") from exc
 
 
+def _matching_amounts(invoice, data):
+    try:
+        return all(
+            _decimal(invoice[field], field) == _decimal(data[xml_field], xml_field)
+            for field, xml_field in (("kwota_netto", "net"), ("kwota_brutto", "gross"))
+        )
+    except KsefError:
+        return False
+
+
 def parse_fa3_invoice(xml: str, *, allow_buyer_without_nip=False) -> Dict[str, Any]:
     """Odczytuje dane faktury FA(3) potrzebne do lokalnej ewidencji."""
     try:
@@ -203,6 +213,8 @@ def _upsert_downloaded_invoice(
         # If neither document number matches, import the XML into a separate row.
         if len(existing) > 1 or (existing and existing[0]["ksef_numer"] not in (None, "", ksef_number)):
             return "niejednoznaczna_faktura", 0
+        if existing and not _matching_amounts(existing[0], data):
+            return "rozbieznosc_kwot", 0
         address = data["buyer_address"]
         postal = ""
         city = data["buyer_address_2"]
@@ -412,12 +424,18 @@ def sync_issued_invoices(
     ]
     package_files: Optional[Dict[str, bytes]] = None
     if not (wanted_nip or wanted_number) and len(candidates_for_xml) > BATCH_EXPORT_THRESHOLD:
-        exported = client.export_invoice_package(
-            date_from, end, progress=(lambda text: progress(0, len(metadata), text)) if progress else None,
-        )
-        package_files = exported["files"]
-        if progress:
-            progress(0, len(metadata), f"Pobrano paczkę: {len(package_files)} faktur XML")
+        try:
+            exported = client.export_invoice_package(
+                date_from, end, progress=(lambda text: progress(0, len(metadata), text)) if progress else None,
+            )
+        except KsefError as error:
+            logger.warning("ksef_package_download_failed error_type=%s", type(error).__name__)
+            if progress:
+                progress(0, len(metadata), "Nie udało się pobrać paczki. Pobieranie pojedynczych faktur.")
+        else:
+            package_files = exported["files"]
+            if progress:
+                progress(0, len(metadata), f"Pobrano paczkę: {len(package_files)} faktur XML")
     total = len(metadata)
     if progress:
         progress(0, total, f"Znaleziono {total} faktur sprzedaży w KSeF")
@@ -430,15 +448,16 @@ def sync_issued_invoices(
             continue
         if progress:
             progress(index - 1, total, f"Pobieranie {label}")
-        if package_files is not None:
-            xml_bytes = package_files.get(ksef_number)
-            if xml_bytes is None:
-                unmatched.append(f"{label} — brak XML-a w paczce eksportu KSeF")
+        xml_bytes = package_files.get(ksef_number) if package_files is not None else None
+        if xml_bytes is None:
+            try:
+                xml_bytes = client.download_invoice_bytes(ksef_number)
+            except KsefError as error:
+                unmatched.append(f"{label} — nie udało się pobrać XML-a z KSeF")
+                logger.warning("ksef_invoice_download_failed error_type=%s", type(error).__name__)
                 if progress:
-                    progress(index, total, f"{label}: brak w paczce KSeF")
+                    progress(index, total, f"{label}: błąd pobierania XML")
                 continue
-        else:
-            xml_bytes = client.download_invoice_bytes(ksef_number)
         try:
             xml = xml_bytes.decode("utf-8-sig")
             data = parse_fa3_invoice(xml)
@@ -469,6 +488,7 @@ def sync_issued_invoices(
                 "brak_firmy": "brak firmy o NIP-ie nabywcy",
                 "niejednoznaczna_firma": "kilka firm ma ten sam NIP",
                 "niejednoznaczna_faktura": "niejednoznaczna lub sprzeczna tożsamość lokalnej faktury",
+                "rozbieznosc_kwot": "kwoty w KSeF różnią się od kwot lokalnej faktury",
             }.get(action, action)
             unmatched.append(f"{label} — {reason}")
             if action in ("brak_firmy", "niejednoznaczna_firma", "niejednoznaczna_faktura"):

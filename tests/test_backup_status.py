@@ -70,6 +70,13 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(str(result["file_date"]), "2026-10-13")
         self.assertTrue(result["error"])
 
+    def test_success_for_another_database_does_not_clear_a_failure(self):
+        failed = '2026-10-15 01:10 Cannot connect to Alfa\n'
+        other = '2026-10-15 01:11 The file "Beta_20261014.BAK" has been compressed\n'
+        fixed = '2026-10-15 01:12 The file "Alfa_20261014.BAK" has been compressed\n'
+        self.assertIn('Alfa', parse_backup_log(failed + other)['error'])
+        self.assertIsNone(parse_backup_log(failed + other + fixed)['error'])
+
 
 class StatusTests(DbTestCase):
     def setUp(self):
@@ -96,6 +103,15 @@ class StatusTests(DbTestCase):
         states = {b["nazwa"]: b["stan"] for b in status["bazy"]}
         self.assertEqual(states["Jan"], "ok")
         self.assertEqual(states["Monika"], "blad")
+
+    def test_dashboard_flags_a_partial_backup_run(self):
+        self.log.write_text('2026-10-15 01:10 Cannot connect to Alfa\n'
+                            '2026-10-15 01:11 The file "Beta_20261014.BAK" has been compressed\n'
+                            '2026-10-15 01:12 Done for the task "Enova". Errors: 1.\n', encoding='utf-8')
+        set_setting('backup_log_path', str(self.log))
+        status = get_backup_status(datetime(2026, 10, 15, 9, 0))
+        self.assertEqual(status['stan'], 'blad')
+        self.assertEqual({row['nazwa']: row['stan'] for row in status['bazy']}, {'Alfa': 'blad', 'Beta': 'ok'})
 
     def test_missing_path(self):
         set_setting("backup_log_path", str(Path(self.dir.name) / "nie_ma.log"))

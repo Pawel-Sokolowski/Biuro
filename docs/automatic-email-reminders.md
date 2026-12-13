@@ -52,8 +52,10 @@ Windows dla przypomnień. Szczegóły w [konfiguracji workera](worker-configurat
 
 Historia w ustawieniach pokazuje 100 ostatnich prób. `sent` oznacza potwierdzoną
 wysyłkę SMTP, `failed` błąd, a `sending` próbę rozpoczętą (może wymagać sprawdzenia
-po przerwaniu procesu). Po niejednoznacznym wyniku SMTP obowiązuje kolejny
-zaplanowany termin. Gdy worker otrzyma sygnał zamknięcia, kończy bieżącą próbę.
+po przerwaniu procesu). Potwierdzony błąd przed dostarczeniem, np. błąd logowania
+SMTP, pozwala ponowić przypomnienie podczas następnego sprawdzania harmonogramu.
+Po niejednoznacznym wyniku SMTP obowiązuje kolejny zaplanowany termin.
+Gdy worker otrzyma sygnał zamknięcia, kończy bieżącą próbę.
 Przed następną wysyłką sprawdzi historię po ponownym uruchomieniu. Brak
 adresu odbiorcy trafia do logu diagnostycznego, a błędny adres jest
 logowany jako ostrzeżenie. Samo zapisanie ustawień ani testy nie wysyłają wiadomości.

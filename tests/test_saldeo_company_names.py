@@ -85,15 +85,13 @@ class SaldeoCompanyNamesTests(DbTestCase):
             conn.commit()
         finally:
             conn.close()
-        self.assertEqual(saldeo_status.apply_saldeo_emails(), 1)
-        conn = get_conn()
-        try:
-            row = conn.execute("SELECT firma_id, etap FROM statusy_miesieczne WHERE miesiac = '2026-09'").fetchone()
-        finally:
-            conn.close()
-        self.assertEqual((row["firma_id"], row["etap"]), (self.firma, "Wysłane wyniki"))
+        report = saldeo_status.rescan_saldeo_emails({"2026-09"})
+        self.assertEqual((report["matched"], report["unknown_company"]), (1, 1))
+        self.assertEqual(saldeo_status.apply_saldeo_emails(), 0)
+        with get_conn() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM statusy_miesieczne").fetchone()[0], 0)
 
-    def test_one_time_rescan_fills_statuses_for_current_and_previous_month_only(self):
+    def test_one_time_rescan_reports_only_selected_months_without_writing(self):
         import_saldeo_company_names(self._xlsx([["x", "DEMOCO", "demo-" + NIP]]), 1)
         conn = get_conn()
         try:
@@ -112,19 +110,13 @@ class SaldeoCompanyNamesTests(DbTestCase):
             conn.close()
         result = saldeo_status.rescan_saldeo_emails({"2026-10"})
         self.assertEqual((result["checked"], result["matched"], result["unknown_company"], result["changed"]),
-                         (3, 2, 1, 2))
-        self.assertEqual(saldeo_status.rescan_saldeo_emails({"2026-10"})["changed"], 0)
-        conn = get_conn()
-        try:
-            row = conn.execute("SELECT etap, etap_kadry FROM statusy_miesieczne WHERE miesiac = '2026-10'").fetchone()
-        finally:
-            conn.close()
-        self.assertEqual((row["etap"], row["etap_kadry"]), ("Wysłane wyniki", "Wysłane wyniki"))
+                         (3, 2, 1, 0))
+        with get_conn() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM statusy_miesieczne").fetchone()[0], 0)
 
-    def test_poll_applies_cached_saldeo_mail_without_imap_changes_and_retries_missing_mapping(self):
+    def test_poll_leaves_workflow_untouched_even_when_a_cached_subject_matches(self):
         from contextlib import nullcontext
         from unittest.mock import patch
-        from app.db.dao_app_settings import set_setting
         from app.email import email_sync
 
         with get_conn() as conn:
@@ -133,7 +125,6 @@ class SaldeoCompanyNamesTests(DbTestCase):
                                   (account,)).fetchone()[0]
             conn.execute("INSERT INTO wiadomosci_email(konto_id, folder_id, uid, temat) VALUES (%s, %s, '1', %s)",
                          (account, folder, "DEMOCO — Rozliczenie wyników firmy, podatków i ZUS za miesiąc grudzień 2026 r."))
-        set_setting(saldeo_status.LAST_ID_KEY, "500")
         with (patch.object(email_sync, "account_sync_lock", side_effect=lambda *a, **k: nullcontext(True)),
               patch.object(email_sync, "_changed_folders", return_value=([], {})),
               patch.object(email_sync, "sync_folder_flags", return_value=0),
@@ -146,12 +137,8 @@ class SaldeoCompanyNamesTests(DbTestCase):
             self.assertEqual(email_sync.sync_automatic_accounts([{"id": account}]), [])
             download.assert_not_called()
         with get_conn() as conn:
-            stage = conn.execute("SELECT etap, etap_kadry FROM statusy_miesieczne WHERE firma_id=%s AND miesiac='2026-12'",
-                                 (self.firma,)).fetchone()
-            self.assertEqual(tuple(stage), ("Wysłane wyniki", "Wysłane wyniki"))
-            self.assertEqual(conn.execute("SELECT saldeo_przetworzona FROM wiadomosci_email").fetchone()[0], 1)
-            conn.execute("UPDATE statusy_miesieczne SET etap='Zaksięgowane' WHERE firma_id=%s", (self.firma,))
-        self.assertEqual(saldeo_status.apply_saldeo_emails(), 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM statusy_miesieczne").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM enova_stage_requests").fetchone()[0], 0)
 
     def test_duplicate_saldeo_mapping_does_not_update_an_arbitrary_company(self):
         self.make_company("Drugi klient", nazwa_saldeo_firmy="DEMOCO")
@@ -178,7 +165,7 @@ class SaldeoCompanyNamesTests(DbTestCase):
                 conn.execute("INSERT INTO wiadomosci_email(konto_id, folder_id, uid, temat) VALUES (%s, %s, %s, %s)",
                              (account, folder, str(uid), f"{name} Rozliczenie ZUS za miesiąc grudzień 2026"))
         result = saldeo_status.rescan_saldeo_emails({"2026-12"})
-        self.assertEqual((result["matched"], result["unknown_company"], result["changed"]), (1, 1, 1))
+        self.assertEqual((result["matched"], result["unknown_company"], result["changed"]), (1, 1, 0))
         notification = parse_notification(f"Klient ({label}) informuje o dostarczeniu kompletu dokumentów za 11/2026")
         self.assertEqual(notification, (label, "2026-11"))
         self.assertEqual(mark_documents_complete(*notification), "ok")
@@ -186,22 +173,6 @@ class SaldeoCompanyNamesTests(DbTestCase):
 
     def test_sent_results_automatically_tick_complete_documents(self):
         from app.db.dao_monthly import get_month_status, save_month_status
-        import_saldeo_company_names(self._xlsx([["x", "DEMOCO", "demo-" + NIP]]), 1)
-        conn = get_conn()
-        try:
-            account = conn.execute("INSERT INTO konta_email (email) VALUES ('biuro@example.test') RETURNING id").fetchone()["id"]
-            folder = conn.execute("INSERT INTO foldery_email (konto_id, server_name) VALUES (%s, 'INBOX') RETURNING id",
-                                  (account,)).fetchone()["id"]
-            conn.execute("INSERT INTO wiadomosci_email (konto_id, folder_id, uid, temat) VALUES (%s, %s, '1', %s)",
-                         (account, folder, "DEMOCO Rozliczenie wyników firmy, podatków za miesiąc październik 2026"))
-            conn.commit()
-        finally:
-            conn.close()
-        saldeo_status.apply_saldeo_emails()
-        status = get_month_status(self.firma, "2026-10")
-        self.assertEqual(status["dokumenty_dostarczone"], 1)
-        self.assertTrue(status["data_dostarczenia"])
-
         save_month_status(self.firma, "2026-11", {"etap": "Wysłane wyniki"})
         manual = get_month_status(self.firma, "2026-11")
         self.assertEqual(manual["dokumenty_dostarczone"], 1)

@@ -331,6 +331,7 @@ class OfficeHttpsTests(DbTestCase):
         with get_conn() as conn:
             conn.execute("INSERT INTO konta_email(id,email) VALUES (10,'office@example.test')")
             conn.execute('INSERT INTO pracownik_konto_email(pracownik_id,konto_id) VALUES (1,10)')
+        self.client.call('app.email.signature.set_default_sender_id', (10,))
         plan = BulkMailPlan(1, 10, 'office@example.test', 'Dokumenty', 'Prosimy o dokumenty',
                             ((company, addresses),), document_month='2026-11', document_bcc=True, batch_size=1)
         with (

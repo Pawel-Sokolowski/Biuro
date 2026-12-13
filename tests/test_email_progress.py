@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import os
 import unittest
 from unittest import mock
@@ -6,10 +7,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtWidgets import QApplication
 
+from app.db.dao_app_settings import get_setting
 from app.db.dao_employees import add_email_account_for_employee
 from app.email import email_sync
 from app.email.email_storage import (
-    account_has_headers, get_cached_messages, get_folder_id, save_folder,
+    account_has_headers, get_cached_messages, get_folder_id, save_folder, save_message_headers,
 )
 from tests.base import DbTestCase
 
@@ -40,10 +42,50 @@ class ProgressTests(DbTestCase):
         save_folder(self.konto, "INBOX", "INBOX", ".", "")
         self.assertTrue(email_sync.needs_initial_sync(self.konto))  # foldery bez nagłówków
         folder_id = get_folder_id(self.konto, "INBOX")
-        from app.email.email_storage import save_message_headers
         save_message_headers(self.konto, folder_id, [header(1)])
         self.assertTrue(account_has_headers(self.konto))
         self.assertTrue(email_sync.needs_initial_sync(self.konto))  # same nagłówki nie kończą inicjalnego pobierania
+
+    def test_interrupted_header_batch_is_retried_without_advancing_the_folder_snapshot(self):
+        save_folder(self.konto, "INBOX", "INBOX")
+        fail_fetch = True
+        imap = mock.Mock()
+
+        def uid(command, *args):
+            if command == 'SEARCH':
+                return 'OK', [b'1 2']
+            value = args[0]
+            if value == '1' and fail_fetch:
+                raise TimeoutError('IMAP timeout')
+            return 'OK', [(f'1 (UID {value} FLAGS ())'.encode(), b'Subject: Test\r\n\r\n')]
+
+        imap.uid.side_effect = uid
+        with mock.patch.object(email_sync, '_connect_imap', return_value=imap), \
+                mock.patch.object(email_sync, '_select_folder', return_value=True), \
+                mock.patch.object(email_sync, '_uidvalidity', return_value=None), \
+                mock.patch.object(email_sync, '_shared_session', return_value=nullcontext(imap)), \
+                mock.patch.object(email_sync, '_folder_status', return_value='MESSAGES=2,UIDNEXT=3'), \
+                mock.patch.object(email_sync, 'account_sync_lock', side_effect=lambda *a, **kw: nullcontext(True)), \
+                mock.patch.object(email_sync, 'sync_folder_flags', return_value=0), \
+                mock.patch.object(email_sync, 'prefetch_recent'), \
+                mock.patch.object(email_sync, 'HEADER_BATCH', 1), \
+                mock.patch('app.email.sent_copies.retry_due_copies'):
+            errors = email_sync.sync_automatic_accounts([{'id': self.konto}])
+            self.assertIn('INBOX', errors[0])
+            self.assertIsNone(get_setting(f'email_status_snapshot_{self.konto}'))
+            fail_fetch = False
+            self.assertEqual(email_sync.sync_automatic_accounts([{'id': self.konto}]), [])
+        self.assertTrue(get_setting(f'email_status_snapshot_{self.konto}'))
+        self.assertEqual({row['uid'] for row in get_cached_messages(self.konto, get_folder_id(self.konto, 'INBOX'))},
+                         {'1', '2'})
+
+    def test_prefetch_recent_uses_only_the_requested_newest_cached_uids(self):
+        folder_id = save_folder(self.konto, 'INBOX', 'INBOX')
+        save_message_headers(self.konto, folder_id, [header(uid) for uid in range(1, 5)])
+        with mock.patch.object(email_sync, 'get_cached_messages', side_effect=AssertionError('unbounded header read')), \
+                mock.patch.object(email_sync, 'prefetch_messages', return_value=2) as prefetch:
+            self.assertEqual(email_sync.prefetch_recent(self.konto, 'INBOX', limit=2), 2)
+        prefetch.assert_called_once_with(self.konto, 'INBOX', ['4', '3'])
 
     def test_all_folders_progress(self):
         calls = []

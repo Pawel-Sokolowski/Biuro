@@ -154,6 +154,36 @@ def _sync_extra_service_allocations(conn, invoice_id: int, positions: List[dict]
         )
 
 
+def _refresh_annual_activity_draft(conn, invoice_id: int, activity_id: int, quantity: int) -> bool:
+    draft = conn.execute(
+        """SELECT pozycje_json FROM faktury
+           WHERE id = %s AND COALESCE(eksportowana, 0) = 0 AND status = 'robocza' AND cancelled_at IS NULL
+           FOR UPDATE""", (invoice_id,),
+    ).fetchone()
+    if not draft:
+        return False
+    positions = decode_positions(draft['pozycje_json'])
+    if not positions or any(not isinstance(item, dict) for item in positions):
+        return False
+    matches = [index for index, item in enumerate(positions) if item.get('extra_service_row_id') == activity_id]
+    if len(matches) != 1 or (not quantity and len(positions) == 1):
+        return False
+    index = matches[0]
+    if quantity:
+        positions[index] = normalize_position({**positions[index], 'ilosc': quantity})
+    else:
+        del positions[index]
+        conn.execute('DELETE FROM faktury_uslugi_dodatkowe WHERE invoice_id = %s AND extra_service_row_id = %s',
+                     (invoice_id, activity_id))
+    netto, brutto = totals(positions)
+    conn.execute(
+        """UPDATE faktury SET pozycje_json = %s, kwota_netto = %s, kwota_brutto = %s,
+           updated_at = to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE id = %s""",
+        (json.dumps(positions, ensure_ascii=False), netto, brutto, invoice_id),
+    )
+    return True
+
+
 def _backfill_extra_service_allocations(conn, firma_id: int, miesiac: str) -> None:
     """Rozpoznaje już zafakturowane wpisy również dla faktur sprzed migracji."""
     ledger = [dict(row) for row in conn.execute(
@@ -800,9 +830,39 @@ def validate_invoice_extra_services_ready(invoice_ids: List[int], *, conn=None, 
         ).fetchone()
         if pending:
             raise ValueError("Najpierw zakończ zadania czynności dodatkowych umieszczonych na fakturze.")
+        _validate_annual_invoice_activities(conn, invoice_ids)
     finally:
         if own_connection:
             conn.close()
+
+
+def _validate_annual_invoice_activities(conn, invoice_ids: List[int]) -> None:
+    annual = conn.execute(
+        """SELECT uf.id, uf.firma_id, uf.rozliczenie_limitu_rok, uf.ilosc, uf.fakturowac, i.pozycje_json
+           FROM faktury_uslugi_dodatkowe a
+           JOIN uslugi_dodatkowe_firma uf ON uf.id = a.extra_service_row_id
+           JOIN faktury i ON i.id = a.invoice_id
+           WHERE i.id = ANY(%s) AND COALESCE(i.eksportowana, 0) = 0 AND uf.rozliczenie_limitu_rok IS NOT NULL""",
+        (invoice_ids,),
+    ).fetchall()
+    if not annual:
+        return
+    from app.reports.reports_logic import _annual_document_limit_companies
+
+    companies_by_year = {}
+    for row in annual:
+        companies_by_year.setdefault(row['rozliczenie_limitu_rok'], set()).add(row['firma_id'])
+    counts = {(year, company['id']): company for year, company_ids in companies_by_year.items()
+              for company in _annual_document_limit_companies(conn, year, sorted(company_ids))}
+    for row in annual:
+        year = row['rozliczenie_limitu_rok']
+        company = counts[year, row['firma_id']]
+        excess = company['dokumenty_ponad_limit']
+        quantities = [item.get('ilosc') for item in decode_positions(row['pozycje_json'])
+                      if isinstance(item, dict) and item.get('extra_service_row_id') == row['id']]
+        if company['missing_months'] or not excess or not row['fakturowac'] or row['ilosc'] != excess or quantities != [excess]:
+            raise ValueError(f"Sprawdź roczny limit dokumentów firmy {company['nazwa']} za {year} "
+                             "i zaktualizuj dopłatę przed wystawieniem faktury.")
 
 
 @office_endpoint('app.db.dao_invoices.mark_exported')

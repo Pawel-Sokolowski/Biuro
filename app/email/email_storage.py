@@ -614,6 +614,17 @@ def get_known_uids(konto_id: int, folder_id: int) -> set:
         conn.close()
 
 
+def get_recent_cached_uids(konto_id: int, folder_id: int, limit: int) -> list[str]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT uid FROM wiadomosci_email
+               WHERE konto_id = %s AND folder_id = %s AND usunieta = 0
+               ORDER BY COALESCE(data, '') DESC, id DESC LIMIT %s""",
+            (konto_id, folder_id, limit),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
 @office_endpoint('app.email.email_storage.get_cached_messages')
 def get_cached_messages(
     konto_id: int,

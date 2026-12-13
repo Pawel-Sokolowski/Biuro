@@ -15,6 +15,7 @@ from app.utils.system_mailbox import get_system_account_id
 from app.db.dao_conn import get_conn
 from app.utils.request_cache import clear_request_cache
 from app.utils.sync_lock import account_sync_lock
+from app.utils.backup_status import backup_log_order, parse_backup_log
 
 logger = logging.getLogger(__name__)
 
@@ -52,9 +53,13 @@ def html_to_text(html: str) -> str:
 
 
 def message_log_text(msg) -> str:
-    """Zwróć rozpoznany log z treści, HTML lub załącznika."""
+    """Zwróć najnowszy rozpoznany log z treści, HTML lub załącznika."""
+    text, _ = _latest_message_log(msg)
+    return text
+
+
+def _latest_message_log(msg):
     from app.email.email_helpers import extract_html, extract_text, iter_message_attachments
-    from app.utils.backup_status import parse_backup_log
 
     def candidates():
         yield extract_text(msg)
@@ -72,12 +77,13 @@ def message_log_text(msg) -> str:
                     yield payload.decode(encoding)
                 except (UnicodeError, LookupError):
                     continue
-    for text in candidates():
-        if text:
-            log = parse_backup_log(text)
-            if log["last_success"] or (log["last_seen"] and log["databases"]):
-                return text.strip()
-    return ""
+    best_text, best_log = '', None
+    for text in filter(None, candidates()):
+        log = parse_backup_log(text)
+        if (log['last_success'] or (log['last_seen'] and log['databases'])) and (
+                best_log is None or backup_log_order(log) > backup_log_order(best_log)):
+            best_text, best_log = text.strip(), log
+    return best_text, best_log
 
 
 def _message_date(value: Optional[str]) -> datetime:
@@ -130,11 +136,10 @@ def _sync_inbox(account_id: int) -> bool:
         return False
 
 
-def _save_log(mail, ref, text):
-    from app.utils.backup_status import _status_from_log, _write_backup_dates, parse_backup_log
+def _save_log(received, ref, text, log):
+    from app.utils.backup_status import _status_from_log, _write_backup_dates
 
-    status = _status_from_log(parse_backup_log(text), datetime.now())
-    received = "?" if mail["data_dt"] == datetime.min else mail["data_dt"].strftime("%Y-%m-%d %H:%M")
+    status = _status_from_log(log, datetime.now())
     values = ((LOG_TEXT_KEY, text), (LOG_MAIL_KEY, ref), (LOG_MAIL_DATE_KEY, received))
     with get_conn() as conn:
         conn.cursor().executemany(
@@ -157,7 +162,6 @@ def check_backup_from_latest_mail() -> Dict[str, Any]:
     status = get_backup_status(from_mail=True)
     if not status["bazy"]:
         return {"ok": False, "komunikat": status["komunikat"]}
-    mail_date = get_setting(LOG_MAIL_DATE_KEY) or "?"
     wiersze = []
     for db in status["bazy"]:
         when = db.get("ostatnia_kopia")
@@ -168,7 +172,7 @@ def check_backup_from_latest_mail() -> Dict[str, Any]:
             "NIE" if db.get("stan") == "ok" else "TAK",
         ))
     wiersze.sort(key=lambda w: (w[2] == "NIE", w[0].casefold()))
-    text = f"Mail z {mail_date}: zaktualizowano datę kopii w {refreshed['zapisano']} firmach."
+    text = f"{refreshed['komunikat']} Zaktualizowano datę kopii w {refreshed['zapisano']} firmach."
     return {"ok": True, "komunikat": text, "wiersze": wiersze, "zapisano": refreshed["zapisano"],
             "bez_firmy": refreshed["bez_firmy"]}
 
@@ -192,23 +196,51 @@ def _refresh(account_id, sync_headers, force):
     mails = _backup_candidates(account_id)
     set_setting(CHECKED_AT_KEY, datetime.now().strftime("%Y-%m-%d %H:%M"))
     cached_ref, cached_text = get_setting(LOG_MAIL_KEY), get_setting(LOG_TEXT_KEY)
-    unreadable = 0
+    cached_log = parse_backup_log(cached_text or '')
+    latest = None
+    latest_order = backup_log_order(cached_log)
+    examined = unreadable = 0
     for mail in mails:
+        # Allow a day for a log and a mail header recorded in different time zones.
+        received = mail['data_dt']
+        if received != datetime.min and (latest_order[0].date() - received.date()).days > 1:
+            continue
         # A UID identifies a message only in one IMAP folder and generation.
         ref = f"{account_id}:mail:{mail['id']}"
-        if not force and ref == cached_ref and cached_text:
-            return {"ok": True, "komunikat": "Log jest aktualny.", "zmieniono": False}
+        if not force and ref == cached_ref and cached_log['last_success']:
+            continue
+        examined += 1
         msg = fetch_message_from_imap(account_id, mail["server_name"], mail["uid"], expected_row_id=mail["id"])
         if msg is None:
             unreadable += 1
             continue
-        if text := message_log_text(msg):
-            saved = _save_log(mail, ref, text)
-            return {"ok": True, "komunikat": "Pobrano log kopii.", "zmieniono": True, **saved}
-    if not synced or (mails and unreadable == len(mails)):
+        text, log = _latest_message_log(msg)
+        if log is None:
+            continue
+        order = backup_log_order(log)
+        if order > latest_order or (latest is None and force and ref == cached_ref and order == latest_order):
+            latest = (received, ref, text, log)
+            latest_order = order
+
+    detail = f' Sprawdzono wiadomości: {examined}.' if examined else ''
+    if unreadable:
+        detail += f' Bez treści: {unreadable}.'
+    if not synced:
+        detail += ' Odświeżenie nagłówków IMAP nie powiodło się.'
+    if latest:
+        received, ref, text, log = latest
+        mail_date = received.strftime('%Y-%m-%d %H:%M') if received != datetime.min else '?'
+        saved = _save_log(mail_date, ref, text, log)
+        return {'ok': True, 'komunikat': f'Odczytano log z wiadomości z {mail_date}.' + detail,
+                'zmieniono': (ref, text) != (cached_ref, cached_text), **saved}
+    if cached_log['last_success']:
+        mail_date = get_setting(LOG_MAIL_DATE_KEY) or '?'
+        return {'ok': True, 'komunikat': f'Brak nowszej kopii w odczytanych raportach. Ostatni log z wiadomości z {mail_date}.' + detail,
+                'zmieniono': False, 'zapisano': 0, 'bez_firmy': []}
+    if not synced or (examined and unreadable == examined):
         text = "Nie udało się pobrać logu kopii. Sprawdź połączenie IMAP konta systemowego."
     elif mails:
         text = "W ostatnich wiadomościach konta systemowego nie znaleziono rozpoznawalnego logu kopii."
     else:
         text = "Na koncie systemowym nie znaleziono wiadomości z logiem kopii."
-    return {"ok": False, "komunikat": text}
+    return {"ok": False, "komunikat": text + detail}

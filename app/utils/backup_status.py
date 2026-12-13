@@ -333,12 +333,19 @@ def _status_from_log(parsed, now):
     age = _age_hours(last, now) if last else None
     companies = [dict(company, backup_aliases=_aliases(company)) for company in _company_rows()]
     bazy = []
+    stale_dumps = 0
     for name, info in parsed["databases"].items():
         when = info["last_success"]
         db_age = _age_hours(when, now) if when else None
+        file_date = info.get("file_date")
+        # A filename gives only the date. Give it through the end of that day
+        # before treating a freshly copied dump as older than the limit.
+        stale_dump = bool(when and file_date and file_date < when.date()
+                          and _age_hours(datetime.combine(file_date, datetime.max.time()), now) > max_age)
+        stale_dumps += int(stale_dump)
         if when is None or info.get("error"):
             state = "blad"
-        elif db_age > max_age:
+        elif db_age > max_age or stale_dump:
             state = "nieaktualna"
         else:
             state = "ok"
@@ -347,7 +354,7 @@ def _status_from_log(parsed, now):
             "nazwa": name, "firma_id": company.get("id"), "firma": company.get("nazwa"),
             "firma_wyswietlana": company.get("nazwa_wyswietlana"),
             "ostatnia_kopia": when, "wiek_godzin": db_age, "stan": state,
-            "data_bazy": info.get("file_date"),
+            "data_bazy": file_date,
         })
     result = dict(ostatnia_kopia=last, wiek_godzin=age, pliki=parsed["files"], bazy=bazy)
     if last is None:
@@ -361,6 +368,8 @@ def _status_from_log(parsed, now):
         result.update(stan="blad", komunikat=f"Ostatnia udana kopia: {stamp}. Błąd kopii: {parsed['error']}")
     elif age > max_age:
         result.update(stan="nieaktualna", komunikat=f"Ostatnia kopia: {stamp} (ponad {int(max_age)} h temu!)")
+    elif stale_dumps:
+        result.update(stan="nieaktualna", komunikat=f"Ostatnia kopia: {stamp}. Nieaktualne zrzuty baz: {stale_dumps}.")
     else:
         result.update(stan="ok", komunikat=f"Ostatnia kopia: {stamp} ({parsed['files']} plików)")
     return result

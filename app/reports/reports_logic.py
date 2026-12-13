@@ -442,7 +442,12 @@ def _annual_document_limit_companies(conn, year, firma_ids):
             ),
             monthly AS (
                 SELECT f.id, m.miesiac,
-                       COALESCE({document_count}, 0) AS dokumenty,
+                       CASE WHEN imported.source_name LIKE 'Enova: %%' AND manual.klucz IS NULL
+                                 AND annual.payload->>'total' IS NOT NULL
+                                 AND (annual.payload->>'imported_at')::timestamptz >= imported.imported_at
+                            THEN (annual.payload->>'total')::integer
+                            ELSE COALESCE({document_count}, 0)
+                       END AS dokumenty,
                        ({recorded} OR COALESCE(sm.ilosc_dok, 0) > 0 OR dc.dokumenty IS NOT NULL
                         OR annual.payload->>'total' IS NOT NULL) AS count_known,
                        COALESCE(f.limit_dokumentow, 0) AS limit_dokumentow

@@ -113,6 +113,16 @@ class StatusTests(DbTestCase):
         self.assertEqual(status['stan'], 'blad')
         self.assertEqual({row['nazwa']: row['stan'] for row in status['bazy']}, {'Alfa': 'blad', 'Beta': 'ok'})
 
+    def test_recent_copy_of_old_dump_is_stale(self):
+        self.log.write_text('2026-12-11 00:31 The file "Alfa_20261126.BAK" has been added to the monolithic archive.\n'
+                            '2026-12-11 00:32 The file "Beta_20261210.BAK" has been added to the monolithic archive.\n',
+                            encoding='utf-8')
+        set_setting('backup_log_path', str(self.log))
+        status = get_backup_status(datetime(2026, 12, 11, 9))
+        self.assertEqual(status['stan'], 'nieaktualna')
+        self.assertIn('Nieaktualne zrzuty baz: 1', status['komunikat'])
+        self.assertEqual({row['nazwa']: row['stan'] for row in status['bazy']}, {'Alfa': 'nieaktualna', 'Beta': 'ok'})
+
     def test_missing_path(self):
         set_setting("backup_log_path", str(Path(self.dir.name) / "nie_ma.log"))
         self.assertEqual(get_backup_status()["stan"], "brak_logu")

@@ -408,6 +408,41 @@ class KsefTests(DbTestCase):
         client.download_invoice_bytes.assert_called_once_with(number)
         client.export_invoice_package.assert_not_called()
 
+    def test_sync_and_manual_import_respect_the_trash(self):
+        company = self.make_company('KSeF kosz', nip='5252525252')
+        number = '1234567890-20261015-AAAAAA-BB'
+        data = ksef_sync.parse_fa3_invoice(FA3_XML)
+        _, invoice_id = ksef_sync._upsert_downloaded_invoice(data, number)
+        dao_invoices.trash_invoice(invoice_id, 1)
+        archived, = dao_invoices.list_trashed_invoices(1)
+        client = mock.Mock()
+        client.query_invoices.return_value = [{'ksefNumber': number, 'invoiceNumber': data['number']}]
+        for force in (False, True):
+            result = ksef_sync.sync_issued_invoices(dt.datetime(2026, 10, 1), dt.datetime(2026, 11, 1),
+                                                    client=client, force=force)
+            self.assertEqual(result['pominiete'], [number])
+            self.assertEqual(result['utworzone'], [])
+        client.download_invoice_bytes.assert_not_called()
+        self.assertEqual(ksef_sync.assign_downloaded_invoice(data, number, company_id=company), ('w_koszu', 0))
+        self.assertEqual(dao_invoices.restore_trashed_invoice(archived['id'], 1), invoice_id)
+
+    def test_correction_imported_first_links_when_its_exact_original_arrives(self):
+        self.make_company('KSeF korekty', nip='5252525252')
+        original_number = '1234567890-20261015-AAAAAA-BB'
+        correction_number = '1234567890-20261015-CCCCCC-DD'
+        correction_xml = (FA3_XML.replace('7/10/2026', 'KOR/7/10/2026')
+                          .replace('<RodzajFaktury>VAT</RodzajFaktury>',
+                                   '<RodzajFaktury>KOR</RodzajFaktury><DaneFaKorygowanej>'
+                                   '<DataWystFaKorygowanej>2026-10-15</DataWystFaKorygowanej>'
+                                   '<NrFaKorygowanej>7/10/2026</NrFaKorygowanej>'
+                                   f'<NrKSeFFaKorygowanej>{original_number}</NrKSeFFaKorygowanej>'
+                                   '</DaneFaKorygowanej>'))
+        correction = ksef_sync.parse_fa3_invoice(correction_xml)
+        _, correction_id = ksef_sync._upsert_downloaded_invoice(correction, correction_number)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'])
+        _, original_id = ksef_sync._upsert_downloaded_invoice(ksef_sync.parse_fa3_invoice(FA3_XML), original_number)
+        self.assertEqual(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'], original_id)
+
     def test_import_keeps_unnumbered_draft_with_same_amount_separate(self):
         company = self.make_company("KSeF identity", nip="5252525252")
         draft_id = dao_invoices.create_manual_invoice(

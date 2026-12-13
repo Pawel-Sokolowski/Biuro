@@ -125,6 +125,13 @@ class MonthlyStatusTests(DbTestCase):
         row = get_month_status(firma, "2026-01")
         self.assertEqual((row["etap"], row["dokumenty_dostarczone"]), ("Wysłane wyniki", 1))
 
+    def test_payroll_results_do_not_mark_accounting_documents_complete(self):
+        company = self.make_company()
+        save_month_status(company, '2026-11', {'etap_kadry': 'Wysłane wyniki'})
+        row = get_month_status(company, '2026-11')
+        self.assertEqual((row['etap_kadry'], row['etap'], row['dokumenty_dostarczone']), ('Wysłane wyniki', 'Brak', 0))
+        self.assertIsNone(row['data_dostarczenia'])
+
 
 class MonthlyContractDefaultsTests(DbTestCase):
     def test_newest_month_updates_company_defaults_without_changing_history(self):

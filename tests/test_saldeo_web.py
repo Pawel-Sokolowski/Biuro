@@ -87,7 +87,7 @@ class WorkerRunTests(TestCase):
         self.assertEqual((result['recognized'], result['unverified'], result['applied']), (0, 1, 0))
         self.assertEqual(result['settlement_summary'], summary)
 
-    def test_inferred_completion_is_applied_and_reported_separately(self):
+    def test_inferred_completion_cannot_update_monthly_status(self):
         from app.integrations.saldeo_web.sync import run
         item = {'title': 'DEMOCO - Komplet dokumentów', 'period': 'Grudzień 2026',
                 'text': 'DEMOCO - Komplet dokumentów\nGrudzień 2026\nLokalne wnioskowanie.',
@@ -100,16 +100,14 @@ class WorkerRunTests(TestCase):
              patch('app.integrations.saldeo_web.sync.read_history',
                    return_value={'state': 'ok', 'items': [item], 'pages': 1, 'rows_seen': 1,
                                  'operations': 1, 'verified': 0, 'inferred': 1, 'unverified': 0}), \
-             patch('app.integrations.saldeo_web.sync.ingest', return_value=1) as ingest, \
-             patch('app.integrations.saldeo_web.sync.apply_pending', return_value=1) as apply, \
+             patch('app.integrations.saldeo_web.sync.ingest', return_value=0) as ingest, \
+             patch('app.integrations.saldeo_web.sync.apply_pending', return_value=0) as apply, \
              patch('app.integrations.saldeo_web.sync.set_setting'):
             result = run()
 
-        self.assertEqual(ingest.call_args.args[0], [item])
-        verification = next(iter(apply.call_args.args[0].values()))
-        self.assertEqual(verification['basis'], 'inferred_previous_month')
-        self.assertEqual(verification['source_period'], 'Grudzień 2026')
-        self.assertEqual((result['recognized'], result['inferred'], result['verified']), (1, 1, 0))
+        self.assertEqual(ingest.call_args.args[0], [])
+        apply.assert_called_once_with({})
+        self.assertEqual((result['recognized'], result['inferred'], result['unverified']), (0, 0, 1))
 
 
 class SaldeoStatusDisplayTests(TestCase):
@@ -168,7 +166,7 @@ class ParserTests(TestCase):
                          ('Firma Testowa (MERIT.)', '2026-10'))
         self.assertIsNone(parse('MERIT. informuje o dostarczeniu dokumentów za 13/2026'))
 
-    def test_only_confirmed_or_explicitly_inferred_completion_items_can_be_applied(self):
+    def test_only_confirmed_completion_items_can_be_applied(self):
         from app.integrations.saldeo_web.history import verified_event_keys
         base = {'company': 'DEMOCO', 'title': 'DEMOCO - Komplet dokumentów',
                 'period': 'Listopad 2026', 'text': 'DEMOCO - Komplet dokumentów\nListopad 2026'}
@@ -183,6 +181,7 @@ class ParserTests(TestCase):
         verification = next(iter(keys.values()))
         self.assertEqual(verification['basis'], 'verified')
         self.assertEqual(verification['source_period'], 'Listopad 2026')
+        self.assertEqual(verified_event_keys([{**base, 'completion_basis': 'inferred_previous_month'}], 'source'), {})
 
 
 class HistoryTests(DbTestCase):
@@ -293,6 +292,20 @@ class SaldeoPopupFormatTests(TestCase):
 
 
 class SaldeoPopupReplayTests(DbTestCase):
+    def test_pending_inference_can_only_be_applied_after_direct_confirmation(self):
+        from app.db.dao_monthly import get_month_status
+        from app.integrations.saldeo_web.history import verified_event_keys
+
+        company = self.make_company('SKOBALSK', nazwa_saldeo_firmy='SKOBALSK')
+        item = {'text': 'SKOBALSK - Komplet dokumentów\nListopad 2026', 'period': 'Listopad 2026'}
+        ingest([{**item, 'completion_basis': 'inferred_previous_month', 'source_period': 'Grudzień 2026'}], 'source')
+        self.assertEqual(apply_pending(), 0)
+        self.assertIsNone(get_month_status(company, '2026-11'))
+
+        evidence = verified_event_keys([{**item, 'completion_basis': 'verified'}], 'source')
+        self.assertEqual(apply_pending(evidence), 1)
+        self.assertEqual(get_month_status(company, '2026-11')['dokumenty_dostarczone'], 1)
+
     def test_newer_source_time_refreshes_history_without_reapplying_the_month(self):
         from app.integrations.saldeo_web.history import verified_event_keys
 

@@ -101,7 +101,7 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None, items_
     validate(config)
     items = []
     pages = rows_seen = 0
-    operations = verified = inferred = incomplete = 0
+    operations = verified = incomplete = 0
     unverified = Counter()
     seen_pages = set()
     seen_operations = set()
@@ -113,7 +113,7 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None, items_
     def result(state, *, reason=None):
         return {'state': state, 'items': items[:5000], 'pages': pages,
                 'rows_seen': rows_seen, 'operations': operations, 'verified': verified,
-                'inferred': inferred, 'incomplete': incomplete, 'unverified': unverified.total(),
+                'inferred': 0, 'incomplete': incomplete, 'unverified': unverified.total(),
                 **({'unverified_reasons': dict(unverified)} if unverified else {}),
                 'reason': reason, **({'settlement_summary': summary} if summary is not None else {})}
 
@@ -126,7 +126,7 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None, items_
         if progress:
             progress(stage, {'pages': pages, 'rows_seen': rows_seen, 'items': len(items),
                              'operations': operations, 'verified': verified,
-                             'inferred': inferred, 'incomplete': incomplete,
+                             'inferred': 0, 'incomplete': incomplete,
                              'unverified': unverified.total(),
                              **({'settlement_summary': summary} if summary is not None else {}),
                              **({'unverified_reasons': dict(unverified)} if unverified else {})})
@@ -227,10 +227,7 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None, items_
                                 continue
                             seen_completions.add(key)
                             items.append(completion)
-                            if completion['completion_basis'] == 'inferred_previous_month':
-                                inferred += 1
-                            else:
-                                verified += 1
+                            verified += 1
                         if items_ready and items and not published:
                             report('verifying_operations')
                 else:
@@ -298,32 +295,22 @@ def _calendar_month_pair(today):
 
 def _completion_outputs(operation, current_state, previous_state, today):
     current_period, previous_period = _calendar_month_pair(today)
-    if _normalized_context(operation['period']) != _normalized_context(current_period):
-        if current_state != 'complete':
-            return []
-        targets = [(operation['period'], 'verified', operation['period'])]
-    else:
-        targets = []
-        if previous_state == 'complete':
-            targets.append((previous_period, 'verified', previous_period))
-        if current_state == 'complete':
-            if previous_state == 'unchecked':
-                targets = [(previous_period, 'inferred_previous_month', current_period)]
-            elif previous_state == 'complete':
-                targets.append((current_period, 'verified', current_period))
+    targets = []
+    if (_normalized_context(operation['period']) == _normalized_context(current_period)
+            and previous_state == 'complete'):
+        targets.append(previous_period)
+    if current_state == 'complete':
+        targets.append(operation['period'])
 
     return [{
         'company': operation['company'],
         'title': operation['company'] + ' - Komplet dokumentów',
         'period': period,
-        'source_period': source_period,
+        'source_period': period,
         'time': operation.get('time', ''),
-        'completion_basis': basis,
-        'text': (operation['company'] + ' - Komplet dokumentów\n' + period
-                 + ('\nLokalne wnioskowanie na podstawie zaznaczenia miesiąca '
-                    + current_period + '; Saldeo nie zostało zmienione.'
-                    if basis == 'inferred_previous_month' else '')),
-    } for period, basis, source_period in targets]
+        'completion_basis': 'verified',
+        'text': operation['company'] + ' - Komplet dokumentów\n' + period,
+    } for period in targets]
 
 
 def _inspect_document_list(page, config, operation):

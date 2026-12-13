@@ -241,6 +241,9 @@ class KsefUnmatchedDialog(QDialog):
             QMessageBox.warning(self, "KSeF", "Nie udało się przypisać faktury. Szczegóły zapisano w logach.")
             return
         if action not in ("utworzone", "zaktualizowane"):
+            if action == "w_koszu":
+                QMessageBox.warning(self, "KSeF", "Ta faktura jest w koszu. Przywróć ją z kosza faktur.")
+                return
             if action == "rozbieznosc_kwot":
                 QMessageBox.warning(self, "KSeF", "Kwoty w KSeF różnią się od kwot lokalnej faktury. Sprawdź oba dokumenty.")
                 return

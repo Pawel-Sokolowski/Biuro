@@ -57,7 +57,7 @@ def save_month_status(firma_id: int, miesiac: str, payload: Dict[str, Any]) -> N
     manual_intent = payload.get('_manual_document_count')
     if manual_intent is False:
         changes.pop('ilosc_dok', None)
-    if 'Wysłane wyniki' in (changes.get('etap'), changes.get('etap_kadry')):
+    if changes.get('etap') == 'Wysłane wyniki':
         changes['dokumenty_dostarczone'] = 1
 
     with get_conn() as conn:

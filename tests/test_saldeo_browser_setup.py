@@ -443,7 +443,7 @@ class CompletionVerificationTests(TestCase):
         row.locator.assert_called_once_with(':scope > bs-mat-cell.col-order-7 button')
         action.click.assert_called_once()
 
-    def test_current_month_tick_with_previous_month_unticked_is_inferred_locally(self):
+    def test_current_month_tick_with_previous_month_unticked_applies_only_to_current_month(self):
         from datetime import date
         from app.integrations.saldeo_web.browser import _verify_operation, DOCUMENT_LIST_PATH
         from app.integrations.saldeo_web.settings import OPERATIONS_ROWS, SALDEO_ORIGIN, SESSION_SELECTOR
@@ -487,8 +487,7 @@ class CompletionVerificationTests(TestCase):
 
         self.assertEqual([(item['period'], item['completion_basis'], item['source_period'])
                           for item in completions],
-                         [('grudzień 2026', 'inferred_previous_month', 'styczeń 2027')])
-        self.assertIn('Saldeo nie zostało zmienione', completions[0]['text'])
+                         [('styczeń 2027', 'verified', 'styczeń 2027')])
         self.assertIsNone(reason)
         self.assertTrue(restored)
         self.assertEqual(visited, [
@@ -532,10 +531,10 @@ class CompletionVerificationTests(TestCase):
         self.assertEqual((current, previous), ('styczeń 2027', 'grudzień 2026'))
         operation = {'company': 'DEMOCO', 'period': current, 'time': ''}
 
-        inferred = _completion_outputs(operation, 'complete', 'unchecked', date(2027, 1, 4))
-        self.assertEqual([(item['period'], item['completion_basis']) for item in inferred],
-                         [('grudzień 2026', 'inferred_previous_month')])
-        self.assertEqual(inferred[0]['source_period'], 'styczeń 2027')
+        current_only = _completion_outputs(operation, 'complete', 'unchecked', date(2027, 1, 4))
+        self.assertEqual([(item['period'], item['completion_basis']) for item in current_only],
+                         [('styczeń 2027', 'verified')])
+        self.assertEqual(current_only[0]['source_period'], 'styczeń 2027')
         both_checked = _completion_outputs(operation, 'complete', 'complete', date(2027, 1, 4))
         self.assertEqual({(item['period'], item['completion_basis']) for item in both_checked},
                          {('styczeń 2027', 'verified'), ('grudzień 2026', 'verified')})

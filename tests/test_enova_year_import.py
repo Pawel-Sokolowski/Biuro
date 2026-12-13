@@ -117,6 +117,33 @@ class EnovaYearImportTests(DbTestCase):
             self.assertEqual(conn.execute('SELECT ilosc FROM uslugi_dodatkowe_firma').fetchone()[0], 100)
             self.assertEqual(conn.execute('SELECT COUNT(*) FROM statusy_miesieczne').fetchone()[0], 1)
 
+    def test_annual_billing_uses_newer_enova_counts_and_keeps_later_monthly_imports(self):
+        from app.reports.reports_logic import annual_document_limit_check, generate_annual_document_limit_activities
+
+        with get_conn() as conn:
+            conn.execute('UPDATE firmy SET fakturowac=0, limit_dokumentow=100, cena_ponad_limit=2 WHERE id=%s',
+                         (self.company,))
+            conn.execute("INSERT INTO statusy_miesieczne(firma_id,miesiac,ilosc_dok) VALUES (%s,'2026-01',180)",
+                         (self.company,))
+            conn.execute("""
+                INSERT INTO monthly_document_imports(firma_id,miesiac,source_name,imported_at)
+                VALUES (%s,'2026-01','Enova: ClientA',now()-interval '1 day')
+            """, (self.company,))
+        source_rows = [dict(nip=NIP, miesiac=f'2026-{month:02d}', dokumenty=100, pozycje_bankowe=0, rodzaje={'SPT': 100})
+                       for month in range(1, 13)]
+        with patch('app.integrations.enova.checking.fetch_counts', return_value=source_rows):
+            self.assertTrue(import_document_year(self.config, 2026, actor_id=self.admin)[0]['ok'])
+        report = next(company for company in annual_document_limit_check(self.admin, 2026)['companies']
+                      if company['id'] == self.company)
+        self.assertEqual((report['dokumenty'], report['dokumenty_ponad_limit']), (1200, 0))
+        self.assertEqual(generate_annual_document_limit_activities(self.admin, 2026, '2027-01')['created'], 0)
+        with get_conn() as conn:
+            conn.execute("UPDATE monthly_document_imports SET imported_at=now()+interval '1 minute' WHERE firma_id=%s",
+                         (self.company,))
+        report = next(company for company in annual_document_limit_check(self.admin, 2026)['companies']
+                      if company['id'] == self.company)
+        self.assertEqual((report['dokumenty'], report['dokumenty_ponad_limit']), (1280, 80))
+
     def test_authorization_year_mapping_and_overlapping_import_are_checked_before_remote_reads(self):
         employee = self.make_employee()
         with patch('app.integrations.enova.checking.fetch_counts') as remote:

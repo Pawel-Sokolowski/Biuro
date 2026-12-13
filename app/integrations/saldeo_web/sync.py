@@ -18,22 +18,21 @@ def run(stop=None):
             return {'state': 'browser_busy', 'mode': 'busy'}
         started = datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()
         stage = 'starting'
-        processed = recognized = inferred = suppressed_unverified = inserted = applied = 0
+        processed = recognized = suppressed_unverified = inserted = applied = 0
 
         def persist_items(items):
-            nonlocal processed, recognized, inferred, suppressed_unverified, inserted, applied
+            nonlocal processed, recognized, suppressed_unverified, inserted, applied
             accepted = []
             for item in items:
                 is_completion = bool(
                     parse((str(item.get('title') or '') + '\n' + str(item.get('period') or '')).strip())
                     or parse(str(item.get('text') or '')))
                 basis = item.get('completion_basis')
-                if is_completion and basis not in ('verified', 'inferred_previous_month'):
+                if is_completion and basis != 'verified':
                     suppressed_unverified += 1
                     continue
                 if is_completion:
                     recognized += 1
-                    inferred += int(basis == 'inferred_previous_month')
                 accepted.append(item)
             inserted += ingest(accepted, config['history_url'])
             applied += apply_pending(verified_event_keys(accepted, config['history_url']))
@@ -62,7 +61,7 @@ def run(stop=None):
             status = {'state': result['state'], 'stage': 'complete', 'pages': result.get('pages', 0),
                       'rows_seen': result.get('rows_seen', 0), 'scanned': len(result['items']),
                       'operations': result.get('operations', 0), 'verified': result.get('verified', 0),
-                      'inferred': max(result.get('inferred', 0), inferred),
+                      'inferred': 0,
                       'incomplete': result.get('incomplete', 0),
                       'unverified': max(result.get('unverified', 0), suppressed_unverified),
                       'recognized': recognized, 'new': inserted, 'applied': applied,

@@ -43,6 +43,7 @@ from app.email.email_storage import (
     get_recent_cached_uids,
     prune_email_storage,
     get_known_uids,
+    has_known_uids,
     save_message_headers,
     get_uids_missing_refs,
     save_refs,
@@ -1248,15 +1249,14 @@ def _sync_folder_once(konto_id: int, folder: str, full_sync: bool, entire_mailbo
         )
 
     flags: Dict[str, Any] = {}
-    known = None
-
-    if not full_sync and not entire_mailbox:
-        known = get_known_uids(konto_id, folder_id)
-
+    incremental = not full_sync and not entire_mailbox
+    # Rules should still run after a UIDVALIDITY change if the inbox already existed.
+    apply_inbox_rules = incremental and folder.upper() == 'INBOX' and has_known_uids(konto_id, folder_id)
     headers = fetch_headers(
         konto_id,
         folder,
-        known_uids=known,
+        # Incremental sync reads the UID set after selecting the current generation.
+        known_uids=set() if incremental else None,
         flags_out=flags,
         history_days=history_days,
     )
@@ -1303,7 +1303,7 @@ def _sync_folder_once(konto_id: int, folder: str, full_sync: bool, entire_mailbo
             **_revision_args(flags.get("account_revision")),
         )
 
-    if known and headers and folder.upper() == "INBOX":
+    if apply_inbox_rules and headers:
         try:
             from app.email.email_rules import apply_rules
 

@@ -155,6 +155,10 @@ def send_bulk_batch(plan, recipients):
         if plan.document_bcc:
             if tuple(recipients) != plan.recipients:
                 raise ValueError('Wiadomość UDW wymaga pełnej zatwierdzonej listy odbiorców.')
+            from app.email.signature import default_sender_id
+
+            if plan.account_id is None or plan.account_id != default_sender_id():
+                raise PermissionError('Przypomnienia o dokumentach wymagają głównego konta do wysyłania.')
         elif not 0 < len(addresses) == len(recipients) <= plan.batch_size or not addresses <= set(plan.recipients):
             raise ValueError('Lista partii musi pochodzić z zatwierdzonej kampanii.')
         if 'E-mail' not in allowed_tabs(plan.actor_id):

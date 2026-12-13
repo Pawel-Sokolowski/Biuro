@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 from app.db import dao_calendar
 from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
+from app.utils.months import month_bounds
 
 OPEN_TASK_STATUSES = ("Nowe", "W toku")
 ACTIVE_COMPANY_SQL = "COALESCE(status, 'Aktywne') = 'Aktywne'"
@@ -23,6 +24,7 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
     today = today or date.today()
     day = today.isoformat()
     current_month = today.strftime("%Y-%m")
+    work_start, work_end = month_bounds(current_month)
     # Biuro rozlicza miesiąc poprzedni, więc statystyki miesięczne dotyczą jego.
     current_start = today.replace(day=1)
     previous_start = (current_start - timedelta(days=1)).replace(day=1)
@@ -58,8 +60,9 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
         )
         data["sekundy_miesiac"] = _scalar(
             conn,
-            "SELECT COALESCE(SUM(sekundy), 0) FROM czasomierze WHERE pracownik_id = %s AND miesiac = %s",
-            (pracownik_id, current_month),
+            "SELECT COALESCE(SUM(sekundy), 0) FROM czasomierze WHERE pracownik_id = %s "
+            "AND rozpoczecie >= %s AND rozpoczecie < %s",
+            (pracownik_id, work_start, work_end),
         )
 
         # Kafelek „Komplet dokumentów” to firmy z zaznaczonym kompletem

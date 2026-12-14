@@ -177,7 +177,7 @@ def queue_deliveries(plans, actor_id, account_id):
 
 
 def official_pdf(invoice, xml_path):
-    from app.invoices.ksef_sync import parse_fa3_invoice
+    from app.invoices.ksef_sync import INVOICE_KINDS, parse_fa3_invoice
     from app.invoices.invoice_preview import _qr_data_url
     raw = Path(xml_path).read_bytes()
     digest = base64.b64encode(hashlib.sha256(raw).digest()).decode('ascii')
@@ -196,7 +196,7 @@ def official_pdf(invoice, xml_path):
                 'nabywca_email':data['buyer_email'] or invoice.get('nabywca_email'),
                 'konto_bankowe':data['account'],
                 'kwota_netto':data['net'], 'kwota_brutto':data['gross'],
-                'rodzaj':'korekta' if data['kind'] in ('KOR','KOR_ZAL','KOR_ROZ') else 'faktura',
+                'rodzaj':INVOICE_KINDS.get(data['kind'], 'faktura'),
                 'przyczyna_korekty':data['correction_reason'],
                 'korygowana_faktura_numer':data['corrected_number']}
     official['_qr_data_url'] = _qr_data_url(official)

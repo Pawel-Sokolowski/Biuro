@@ -64,6 +64,12 @@ class ReviewInvoiceIntegrityTests(unittest.TestCase):
         self.assertEqual(group['vat'], Decimal('0.01'))
         self.assertEqual(group['gross'], Decimal('0.11'))
 
+    def test_official_advance_invoice_pdf_keeps_the_xml_document_type(self):
+        advance = {**INVOICE, 'rodzaj': 'zaliczkowa'}
+        xml = build_fa3_xml(advance, [POSITION], SELLER)
+        html = self.render_official(xml, INVOICE)
+        self.assertIn('FAKTURA ZALICZKOWA', html)
+
     def test_official_correction_pdf_identifies_corrected_invoice(self):
         correction = {**INVOICE, 'numer':'KOR/1', 'rodzaj':'korekta', 'kwota_netto':-100, 'kwota_brutto':-123, 'przyczyna_korekty':'Zwrot'}
         xml = build_fa3_xml(correction, [{**POSITION,'ilosc':-1}], SELLER, corrected=INVOICE)

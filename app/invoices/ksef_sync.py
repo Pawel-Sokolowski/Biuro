@@ -9,7 +9,7 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -68,6 +68,10 @@ def _local_name(element: ET.Element) -> str:
     return element.tag.rsplit("}", 1)[-1]
 
 
+def _children(element: Optional[ET.Element], name: str) -> list[ET.Element]:
+    return [child for child in element if _local_name(child) == name] if element is not None else []
+
+
 def _payment_method(payment: Optional[ET.Element]) -> str:
     if payment is None:
         return ""
@@ -76,6 +80,46 @@ def _payment_method(payment: Optional[ET.Element]) -> str:
     if fields.get("PlatnoscInna") == "1":
         return fields.get("OpisPlatnosci") or "Inna"
     return PAYMENT_METHODS.get(fields.get("FormaPlatnosci"), "")
+
+
+def _payment_terms(fa: ET.Element, payment: Optional[ET.Element]) -> tuple[Optional[str], str]:
+    terms = _children(payment, "TerminPlatnosci") or _children(fa, "TerminPlatnosci")
+    dates, descriptions = [], []
+    for term in terms:
+        raw_date = _text(term, "Termin")[:10]
+        try:
+            explicit_date = date.fromisoformat(raw_date).isoformat()
+        except ValueError:
+            explicit_date = None
+        if explicit_date:
+            dates.append(explicit_date)
+        detail = _child(term, "TerminOpis")
+        description = " ".join(filter(None, (_text(detail, field) for field in (
+            "Ilosc", "Jednostka", "ZdarzeniePoczatkowe",
+        ))))
+        if explicit_date or description:
+            descriptions.append(" – ".join(filter(None, (explicit_date, description))))
+    # A reminder for the entire balance can wait until all installments fall due.
+    deadline = max(dates) if dates and len(dates) == len(terms) else None
+    return deadline, ", ".join(dict.fromkeys(descriptions))
+
+
+def _settlement_amounts(
+    fa: ET.Element, payment: Optional[ET.Element], gross: Decimal,
+) -> tuple[Optional[Decimal], Optional[Decimal]]:
+    settlement = _child(fa, "Rozliczenie")
+    credit = _text(settlement, "DoRozliczenia")
+    if credit:
+        return None, _decimal(credit, "DoRozliczenia")
+    explicit_due = _text(settlement, "DoZaplaty")
+    due = _decimal(explicit_due, "DoZaplaty") if explicit_due else None
+    base = due if due is not None else gross
+    if base >= 0 and _text(payment, "ZnacznikZaplatyCzesciowej") == "1":
+        paid = sum((_decimal(_text(part, "KwotaZaplatyCzesciowej"), "KwotaZaplatyCzesciowej")
+                    for part in _children(payment, "ZaplataCzesciowa")), Decimal("0"))
+        if paid > 0:
+            due = max(Decimal("0"), base - paid)
+    return due, None
 
 
 def _child(element: Optional[ET.Element], name: str) -> Optional[ET.Element]:
@@ -160,17 +204,20 @@ def parse_fa3_invoice(xml: str, *, allow_buyer_without_nip=False) -> Dict[str, A
     if address_pol is None:
         address_pol = address
     payment = _child(fa, "Platnosc")
-    due = (_text(_child(payment, "TerminPlatnosci"), "Termin")
-           or _text(_child(fa, "TerminPlatnosci"), "Termin"))
+    due, payment_terms = _payment_terms(fa, payment)
+    legacy_due = (_text(_child(payment, "TerminPlatnosci"), "Termin")
+                  or _text(_child(fa, "TerminPlatnosci"), "Termin"))[:10] or issue_date
+    amount_due, amount_to_settle = _settlement_amounts(fa, payment, total_gross)
     account = (_text(_child(payment, "RachunekBankowy"), "NrRB")
                or _text(_child(fa, "RachunekBankowy"), "NrRB"))
     originals = [element for element in fa if _local_name(element) == "DaneFaKorygowanej"]
     original = originals[0] if len(originals) == 1 else None
     return {
         "number": number, "issue_date": issue_date, "sale_date": (_text(fa, "P_6") or issue_date)[:10],
-        "due_date": due[:10] if due else issue_date, "month": issue_date[:7],
+        "due_date": due, "legacy_due_date": legacy_due, "payment_terms": payment_terms, "month": issue_date[:7],
         "paid_in_full": _text(payment, "Zaplacono") == "1" or _text(payment, "ZnacznikZaplatyCzesciowej") == "2",
         "payment_method": _payment_method(payment),
+        "amount_due": amount_due, "amount_to_settle": amount_to_settle,
         "buyer_nip": buyer_nip, "buyer_name": _text(identity, "Nazwa"),
         "seller_nip": _digits(_text(_child(seller, "DaneIdentyfikacyjne"), "NIP")),
         "seller_name": _text(_child(seller, "DaneIdentyfikacyjne"), "Nazwa"),
@@ -288,17 +335,20 @@ def _upsert_downloaded_invoice(
                 except ValueError:
                     return "niejednoznaczna_faktura", 0
                 conn.execute("UPDATE faktury SET numer=%s WHERE id=%s", (data["number"], invoice_id))
-            # Faktura jest już w systemie: zostają jej własne dane (raporty, płatności),
-            # a z KSeF dopisujemy wyłącznie dane identyfikujące dokument.
+            # Ponowny import może zastąpić termin zapisany wcześniej przez parser.
             conn.execute("""
                 UPDATE faktury SET ksef_numer=%s, ksef_nip_wysylki=%s, ksef_hash_faktury=%s,
                     ksef_data=%s, eksportowana=1, status='wystawiona',
                     ksef_correction_origin=COALESCE(%s, ksef_correction_origin),
                     nabywca_email=COALESCE(NULLIF(trim(nabywca_email), ''), %s), ksef_paid_in_full=%s,
+                    termin_platnosci=CASE WHEN ksef_numer = %s AND
+                        (termin_platnosci = %s OR NULLIF(termin_platnosci, '') IS NULL)
+                        THEN %s ELSE termin_platnosci END,
                     data_eksportu=COALESCE(data_eksportu, to_char(now(), 'YYYY-MM-DD HH24:MI:SS')),
                     updated_at=to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE id=%s
             """, (ksef_number, data.get("seller_nip") or None, data.get("invoice_hash") or None,
-                  ksef_date, origin, buyer_email, paid_in_full, invoice_id))
+                  ksef_date, origin, buyer_email, paid_in_full,
+                  ksef_number, data.get("legacy_due_date"), data["due_date"], invoice_id))
             action = "zaktualizowane"
         else:
             invoice_id = conn.execute("""
@@ -426,9 +476,9 @@ def sync_issued_invoices(
     invoice_number: Optional[str] = None,
     force: bool = False,
 ) -> Dict[str, Any]:
-    """Pobiera sprzedaż z KSeF i zastępuje lokalne faktury treścią FA(3).
+    """Pobiera sprzedaż z KSeF i wiąże pasujące faktury lokalne z dokumentami FA(3).
 
-    buyer_nip / invoice_number zawężają pobieranie do jednej firmy lub faktury;
+    buyer_nip / invoice_number zawężają pobieranie do jednej firmy lub faktury.
     force pobiera ponownie także faktury już zapisane lokalnie.
     """
     client = client or client_from_settings()

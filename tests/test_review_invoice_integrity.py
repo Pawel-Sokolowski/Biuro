@@ -100,6 +100,52 @@ class ReviewInvoiceIntegrityTests(unittest.TestCase):
         self.assertIn(INVOICE['numer'], html)
         self.assertIn('Zwrot', html)
 
+    def test_pdf_shows_relative_payment_terms_and_remaining_amount_after_an_installment(self):
+        root = etree.fromstring(build_fa3_xml(INVOICE, [POSITION], SELLER))
+        payment, = root.xpath('//*[local-name()="Platnosc"]')
+        ns = payment.nsmap[None]
+        term, = payment.xpath('./*[local-name()="TerminPlatnosci"]')
+        term.clear()
+        description = etree.SubElement(term, f'{{{ns}}}TerminOpis')
+        for element, value in (('Ilosc', '14'), ('Jednostka', 'dni'), ('ZdarzeniePoczatkowe', 'od dostawy')):
+            etree.SubElement(description, f'{{{ns}}}{element}').text = value
+        flag = etree.Element(f'{{{ns}}}ZnacznikZaplatyCzesciowej')
+        flag.text = '1'
+        installment = etree.Element(f'{{{ns}}}ZaplataCzesciowa')
+        etree.SubElement(installment, f'{{{ns}}}KwotaZaplatyCzesciowej').text = '50.00'
+        etree.SubElement(installment, f'{{{ns}}}DataZaplatyCzesciowej').text = '2026-09-01'
+        payment.insert(0, flag)
+        payment.insert(1, installment)
+        xml = etree.tostring(root)
+        validate_fa3(xml)
+        html = self.render_official(xml, INVOICE)
+        self.assertIn('Termin płatności:</b>&nbsp; 14 dni od dostawy', html)
+        self.assertRegex(html, r'Razem do zapłaty:</td><td[^>]*>73\.00&nbsp;PLN')
+        self.assertIn('123.00', html)
+
+        term.insert(0, etree.Element(f'{{{ns}}}Termin'))
+        term[0].text = '2026-09-15'
+        settlement = etree.Element(f'{{{ns}}}Rozliczenie')
+        payment.addprevious(settlement)
+        adjustment = etree.SubElement(settlement, f'{{{ns}}}Odliczenia')
+        etree.SubElement(adjustment, f'{{{ns}}}Kwota').text = '10.00'
+        etree.SubElement(adjustment, f'{{{ns}}}Powod').text = 'Odliczenie'
+        balance = etree.SubElement(settlement, f'{{{ns}}}DoZaplaty')
+        balance.text = '113.00'
+        xml = etree.tostring(root)
+        validate_fa3(xml)
+        html = self.render_official(xml, INVOICE)
+        self.assertIn('2026-09-15 – 14 dni od dostawy', html)
+        self.assertRegex(html, r'Razem do zapłaty:</td><td[^>]*>63\.00&nbsp;PLN')
+
+        adjustment[0].text = '130.00'
+        balance.tag = f'{{{ns}}}DoRozliczenia'
+        balance.text = '7.00'
+        xml = etree.tostring(root)
+        validate_fa3(xml)
+        html = self.render_official(xml, INVOICE)
+        self.assertRegex(html, r'Do rozliczenia:</td><td[^>]*>7\.00&nbsp;PLN')
+
     def test_fa3_keeps_historical_line_amounts_when_unit_price_is_missing(self):
         invoice = {**INVOICE, 'kwota_netto': 10, 'kwota_brutto': 12.3}
         position = {'nazwa': 'Usługa archiwalna', 'ilosc': 3, 'netto': 10, 'brutto': 12.3, 'vat': 23}

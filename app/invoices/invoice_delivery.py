@@ -186,7 +186,7 @@ def official_pdf(invoice, xml_path):
     data = parse_fa3_invoice(raw.decode('utf-8-sig'), allow_buyer_without_nip=True)
     official = {**invoice, '_official':True, 'ksef_nip_wysylki':data['seller_nip'],
                 'ksef_hash_faktury':digest, 'numer':data['number'], 'data_wystawienia':data['issue_date'],
-                'data_sprzedazy':data['sale_date'], 'termin_platnosci':data['due_date'],
+                'data_sprzedazy':data['sale_date'], 'termin_platnosci':data['payment_terms'] or '—',
                 'nabywca_pelna':data['buyer_name'], 'nabywca_nip':data['buyer_nip'],
                 'nabywca_adres':' '.join(filter(None,(data['buyer_address'],data['buyer_address_2']))),
                 'nabywca_kod':'','nabywca_miasto':'','nabywca_kraj':data['buyer_country'],
@@ -197,6 +197,7 @@ def official_pdf(invoice, xml_path):
                 'konto_bankowe':data['account'],
                 'sposob_zaplaty':data['payment_method'] or '—',
                 'kwota_netto':data['net'], 'kwota_brutto':data['gross'],
+                '_official_amount_due':data['amount_due'], '_official_amount_to_settle':data['amount_to_settle'],
                 'ksef_paid_in_full':data['paid_in_full'],
                 'rodzaj':INVOICE_KINDS.get(data['kind'], 'faktura'),
                 'przyczyna_korekty':data['correction_reason'],

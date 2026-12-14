@@ -32,6 +32,7 @@ class PaymentError(ValueError):
 
 
 PAYABLE_KINDS = ("faktura", "zaliczkowa", "proforma", "korekta")
+INVOICE_NUMBER_PREFIXES = ("FV", "FS", "FA", "FZAL", "PRO", "FKOR")
 INVOICE_CHOICE_PAGE_SIZE = 2000
 # Wpłata pozostaje na dokumencie źródłowym, ale zmniejsza też saldo faktury końcowej.
 INVOICE_PAYMENT_MATCH = "(p.faktura_id = i.id OR p.faktura_id = i.dokument_zrodlowy_id)"
@@ -94,16 +95,10 @@ def _money(text: str) -> Decimal:
         raise PaymentError(f"Nieprawidłowa kwota przelewu: {text}") from exc
 
 def _extract_invoice_number(text: str) -> str:
-    patterns = (
-        r"(FV[/\-][A-Z0-9/\-]+)",
-        r"(FS[/\-][A-Z0-9/\-]+)",
-        r"(FA[/\-][A-Z0-9/\-]+)",
-    )
-
-    for pattern in patterns:
-        m = re.search(pattern, text, re.IGNORECASE)
+    for prefix in INVOICE_NUMBER_PREFIXES:
+        m = re.search(rf"{prefix}[/\-][A-Z0-9/\-]+", text, re.IGNORECASE)
         if m:
-            return m.group(1).strip()
+            return m.group()
 
     return ""
 
@@ -125,7 +120,8 @@ def bank_invoice_references(transfers):
 
 def _numbered_references(text):
     return {_invoice_reference(value) for value in re.findall(
-        r'\b(?:FV|FS|FA)[/-][A-Z0-9]+(?:[/-][A-Z0-9]+)*', text, re.IGNORECASE
+        rf'(?:\b|[~?>]\d{{2}})((?:{"|".join(INVOICE_NUMBER_PREFIXES)})[/-][A-Z0-9]+(?:[/-][A-Z0-9]+)*)',
+        text, re.IGNORECASE,
     )}
 
 
@@ -944,8 +940,12 @@ class InvoiceSuggestionIndex:
         title = re.sub(r"\s+", "", str(transaction.get("tytul") or "")).casefold()
         numeric_title = re.sub(r"\D", "", title)
         amount = _money(str(transaction.get("remaining") or transaction.get("kwota") or 0))
-        reference = re.sub(r"[^A-Z0-9]", "", _extract_invoice_number(title).upper())
-        candidates = set(self.by_reference.get(reference, ()))
+        references = _numbered_references(str(transaction.get("opis_surowy") or ""))
+        if reference := _invoice_reference(_extract_invoice_number(title)):
+            references.add(reference)
+        candidates = set()
+        for reference in references:
+            candidates.update(self.by_reference.get(reference, ()))
         for length, prefixes in self.by_prefix.items():
             for offset in range(len(title) - length + 1):
                 candidates.update(prefixes.get(title[offset:offset + length], ()))
@@ -956,7 +956,7 @@ class InvoiceSuggestionIndex:
         results = []
         for invoice_id in candidates:
             number, normalized, nip, balance = self.invoices[invoice_id]
-            invoice_in_title = len(number) >= 5 and (number in title or bool(reference and normalized == reference))
+            invoice_in_title = len(number) >= 5 and (number in title or normalized in references)
             nip_in_title = len(nip) == 10 and nip in numeric_title
             if invoice_in_title and balance == amount:
                 score = 0 if nip_in_title else 1

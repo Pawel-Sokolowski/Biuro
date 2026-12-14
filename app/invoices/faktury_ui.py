@@ -816,8 +816,8 @@ class FakturyPage(QWidget):
             f"Pobrać faktury sprzedaży {company_label} za {month}?\n\n"
             + ("Cały rok zostanie pobrany osobno miesiąc po miesiącu (limit zakresu KSeF).\n\n"
                if len(month) == 4 else "") +
-            "Firma zostanie dopasowana po NIP-ie. Dane istniejącej faktury o tym samym numerze "
-            "zostaną zastąpione treścią z KSeF. Historia płatności pozostanie bez zmian.",
+            "Firma zostanie dopasowana po NIP-ie. Istniejąca faktura o zgodnym numerze i kwotach "
+            "zostanie powiązana z dokumentem KSeF.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )

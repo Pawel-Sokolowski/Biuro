@@ -449,6 +449,34 @@ class KsefTests(DbTestCase):
         ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(xml), number, company_id=company)
         self.assertEqual(delivery_plan([invoice_id], 1)[0]['recipients'], ['local@example.com'])
 
+    def test_import_does_not_invent_a_deadline_and_uses_the_last_of_multiple_dates(self):
+        from app.services.email_reminders import _candidates
+
+        company = self.make_company("Terminy KSeF", nip="5252525252", adres_email="client@example.com")
+        dated = "<TerminPlatnosci><Termin>2026-10-29</Termin></TerminPlatnosci>"
+        undated_xml = FA3_XML.replace(dated, "")
+        number = "1234567890-20261015-AAAAAA-BB"
+        _, invoice_id = ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(undated_xml), number, company_id=company)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(invoice_id)["termin_platnosci"])
+        with get_conn() as conn:
+            self.assertIsNone(next(_candidates(conn, 'payments', dt.datetime(2026, 10, 29), invoice_id), None))
+
+        # Older builds saved P_1 when XML did not contain a payment date.
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET termin_platnosci=data_wystawienia WHERE id=%s", (invoice_id,))
+        ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(undated_xml), number, company_id=company)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(invoice_id)["termin_platnosci"])
+
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET termin_platnosci='2026-11-03' WHERE id=%s", (invoice_id,))
+        ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(undated_xml), number, company_id=company)
+        self.assertEqual(dao_invoices.get_invoice_by_id(invoice_id)["termin_platnosci"], "2026-11-03")
+
+        schedule = f"<Platnosc>{dated}{dated.replace('2026-10-29', '2026-11-29')}</Platnosc>"
+        parsed = ksef_sync.parse_fa3_invoice(FA3_XML.replace(dated, schedule))
+        self.assertEqual(parsed["due_date"], "2026-11-29")
+        self.assertEqual(parsed["payment_terms"], "2026-10-29, 2026-11-29")
+
     def test_sync_and_manual_import_respect_the_trash(self):
         company = self.make_company('KSeF kosz', nip='5252525252')
         number = '1234567890-20261015-AAAAAA-BB'

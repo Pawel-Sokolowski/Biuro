@@ -103,18 +103,23 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None, items_
     pages = rows_seen = 0
     operations = verified = incomplete = 0
     unverified = Counter()
+    unverified_operations = {}
     seen_pages = set()
-    seen_operations = set()
+    verified_operations = set()
     seen_completions = set()
     summary = None
     company_names = config.get('verification_company_names', {})
     published = 0
 
+    def unverified_counts():
+        reasons = unverified + Counter(unverified_operations.values())
+        return {'unverified': reasons.total(),
+                **({'unverified_reasons': dict(reasons)} if reasons else {})}
+
     def result(state, *, reason=None):
         return {'state': state, 'items': items[:5000], 'pages': pages,
                 'rows_seen': rows_seen, 'operations': operations, 'verified': verified,
-                'inferred': 0, 'incomplete': incomplete, 'unverified': unverified.total(),
-                **({'unverified_reasons': dict(unverified)} if unverified else {}),
+                'inferred': 0, 'incomplete': incomplete, **unverified_counts(),
                 'reason': reason, **({'settlement_summary': summary} if summary is not None else {})}
 
     def report(stage):
@@ -127,9 +132,8 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None, items_
             progress(stage, {'pages': pages, 'rows_seen': rows_seen, 'items': len(items),
                              'operations': operations, 'verified': verified,
                              'inferred': 0, 'incomplete': incomplete,
-                             'unverified': unverified.total(),
-                             **({'settlement_summary': summary} if summary is not None else {}),
-                             **({'unverified_reasons': dict(unverified)} if unverified else {})})
+                             **unverified_counts(),
+                             **({'settlement_summary': summary} if summary is not None else {})})
 
     with sync_playwright() as pw:
         context = pw.chromium.launch_persistent_context(profile_path(), executable_path=resolve_browser(config), headless=True,
@@ -202,24 +206,25 @@ def read_history(config, stop=None, progress=None, *, summary_ready=None, items_
                             unverified['operation_context_missing'] += 1
                             continue
                         key = (_normalized_context(company), _normalized_context(period))
-                        if key in seen_operations:
+                        if key in verified_operations:
                             continue
-                        seen_operations.add(key)
                         if operation.get('action_count') != 1:
-                            unverified['action_ambiguous'] += 1
+                            unverified_operations.setdefault(key, 'action_ambiguous')
                             continue
                         completions, verification_reason, restored = _verify_operation(
                             page, config, {**operation, 'company': company},
                         )
                         if not restored:
-                            unverified[verification_reason or 'history_restore_failed'] += 1
+                            unverified_operations[key] = verification_reason or 'history_restore_failed'
                             report('history_restore_failed')
                             return result('partial', reason='history_restore_failed')
-                        if not completions:
-                            if verification_reason == 'completion_unchecked':
-                                incomplete += 1
-                            else:
-                                unverified[verification_reason or 'completion_not_confirmed'] += 1
+                        if verification_reason == 'completion_unchecked' or (completions and verification_reason is None):
+                            verified_operations.add(key)
+                            unverified_operations.pop(key, None)
+                        if verification_reason == 'completion_unchecked':
+                            incomplete += 1
+                        elif verification_reason or not completions:
+                            unverified_operations[key] = verification_reason or 'completion_not_confirmed'
                         for completion in completions:
                             key = (_normalized_context(completion['company']),
                                    _normalized_context(completion['period']))
@@ -485,9 +490,10 @@ def _verify_operation(page, config, operation, *, today=None):
             else:
                 completions = _completion_outputs(
                     operation, current_state, previous_state, today)
-                if not completions:
-                    reason = ('previous_period_unverified' if previous_state == 'unverified'
-                              else 'completion_unchecked')
+                if previous_state == 'unverified':
+                    reason = 'previous_period_unverified'
+                elif not completions:
+                    reason = 'completion_unchecked'
         elif current_state == 'complete':
             completions = _completion_outputs(operation, current_state, 'unverified', today)
         elif current_state == 'unchecked':

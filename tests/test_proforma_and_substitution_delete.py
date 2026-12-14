@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import QApplication
 from app.db.dao_conn import get_conn
 from app.db.dao_invoices import (
     InvoiceLockedError, cancel_invoice, create_manual_invoice, get_exported_invoices, get_invoice_positions,
-    list_trashed_invoices, mark_exported, restore_trashed_invoice, trash_invoice,
+    list_invoices, list_trashed_invoices, mark_exported, restore_trashed_invoice, trash_invoice,
 )
 from app.db.dao_monthly import list_active_substitutions, set_substitution
 from app.db.dao_payments import (
@@ -156,9 +156,24 @@ class ProformaAndAdvanceTests(DbTestCase):
             trash_invoice(proforma, 1)
         choice, = list_invoice_choices(1, references=[number])
         self.assertEqual((choice["id"], choice["balance"]), (final, 123))
-        record_cash_payment(final, "2026-09-06", "123.00", 1)
+        record_cash_payment(final, "2026-09-06", "50.00", 1)
+        source_number = self._row(proforma)["numer"]
+        self.assertEqual(get_invoice_payment_summary(proforma, 1)["balance"], 73)
+        source_choice, = list_invoice_choices(1, references=[source_number])
+        self.assertEqual(source_choice["balance"], 73)
+        record_cash_payment(final, "2026-09-07", "73.00", 1)
         with self.assertRaises(PaymentError):
             record_cash_payment(proforma, "2026-09-07", "1.00", 1)
+        self.assertEqual(get_invoice_payment_summary(proforma, 1)["balance"], 0)
+        self.assertNotIn(proforma, {item["id"] for item in list_invoice_choices(1)})
+        self.assertEqual(list_invoice_choices(1, references=[source_number]), [])
+        company = draft["firma_id"]
+        rows = list_invoices(1, True, "2026-09", company)
+        source_row = next(row for row in rows if row["id"] == proforma)
+        self.assertEqual(source_row["source_final_balance"], 0)
+        monthly = monthly_invoice_payments("2026-09", [company])[company]
+        source_payment = next(row for row in monthly if row["id"] == proforma)
+        self.assertEqual((source_payment["balance"], source_payment["paid"]), (0, 0))
 
     def test_regular_invoice_payment_does_not_create_documents(self):
         regular = self._document("faktura")

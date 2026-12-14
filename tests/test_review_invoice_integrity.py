@@ -12,7 +12,7 @@ from lxml import etree
 from PyQt6.QtWidgets import QApplication
 from app.invoices import invoice_delivery, ksef_submission
 from app.invoices.ksef_sync import parse_fa3_invoice
-from app.invoices.fa3_builder import build_fa3_xml
+from app.invoices.fa3_builder import build_fa3_xml, validate_fa3
 from app.invoices.vat_summary import vat_summary
 from tests.test_vat_and_direct_ksef import INVOICE, POSITION, SELLER
 
@@ -69,6 +69,28 @@ class ReviewInvoiceIntegrityTests(unittest.TestCase):
         xml = build_fa3_xml(advance, [POSITION], SELLER)
         html = self.render_official(xml, INVOICE)
         self.assertIn('FAKTURA ZALICZKOWA', html)
+
+    def test_official_pdf_uses_payment_form_and_total_paid_in_installments(self):
+        invoice = {**INVOICE, 'sposob_zaplaty': 'gotówka'}
+        root = etree.fromstring(build_fa3_xml(invoice, [POSITION], SELLER))
+        payment = root.xpath('//*[local-name()="Platnosc"]')[0]
+        namespace = payment.nsmap[None]
+        full = etree.Element(f'{{{namespace}}}ZnacznikZaplatyCzesciowej')
+        full.text = '2'
+        payment.insert(0, full)
+        for index, value in enumerate(('50.00', '73.00'), 1):
+            installment = etree.Element(f'{{{namespace}}}ZaplataCzesciowa')
+            etree.SubElement(installment, f'{{{namespace}}}KwotaZaplatyCzesciowej').text = value
+            etree.SubElement(installment, f'{{{namespace}}}DataZaplatyCzesciowej').text = f'2026-09-0{index}'
+            etree.SubElement(installment, f'{{{namespace}}}FormaPlatnosci').text = '2'
+            payment.insert(index, installment)
+        xml = etree.tostring(root)
+        validate_fa3(xml)
+        html = self.render_official(xml, INVOICE)
+        self.assertIn('Sposób zapłaty:</b>&nbsp; Gotówka', html)
+        self.assertRegex(html, r'Razem do zapłaty:</td><td[^>]*>0\.00&nbsp;PLN')
+        full.text = '1'
+        self.assertFalse(parse_fa3_invoice(etree.tostring(root).decode())['paid_in_full'])
 
     def test_official_correction_pdf_identifies_corrected_invoice(self):
         correction = {**INVOICE, 'numer':'KOR/1', 'rodzaj':'korekta', 'kwota_netto':-100, 'kwota_brutto':-123, 'przyczyna_korekty':'Zwrot'}

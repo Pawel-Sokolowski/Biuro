@@ -147,6 +147,28 @@ class HistoryReadTests(TestCase):
         })
         self.assertEqual(updates[-1][1]['unverified_reasons'], result['unverified_reasons'])
 
+    def test_bad_history_entry_does_not_hide_a_verifiable_duplicate(self):
+        operation = {'company': 'ALFA', 'period': 'Listopad 2026', 'action_count': 1}
+        confirmed = {**operation, 'completion_basis': 'verified'}
+        with patch('app.integrations.saldeo_web.browser._verify_operation',
+                   side_effect=[([], 'destination_timeout', True), ([confirmed], None, True)]) as verify:
+            result, _updates, _context = self.run_history(
+                operations=[{**operation, 'action_count': 0}, operation, operation, operation],
+            )
+        self.assertEqual(result['items'], [confirmed])
+        self.assertEqual(result['unverified'], 0)
+        self.assertEqual(verify.call_count, 2)
+
+    def test_partial_verification_publishes_current_month_and_retries_previous_month(self):
+        operation = {'company': 'ALFA', 'period': 'Grudzień 2026', 'action_count': 1}
+        current = {**operation, 'completion_basis': 'verified'}
+        previous = {**current, 'period': 'Listopad 2026'}
+        with patch('app.integrations.saldeo_web.browser._verify_operation',
+                   side_effect=[([current], 'previous_period_unverified', True), ([current, previous], None, True)]):
+            result, _updates, _context = self.run_history(operations=[operation, operation])
+        self.assertEqual(result['items'], [current, previous])
+        self.assertEqual(result['unverified'], 0)
+
     def test_uses_registered_short_name_for_combined_notification_label(self):
         operation = {'company': 'Nowa nazwa (oddział) (DEMOCO.)', 'period': 'Listopad 2026', 'action_count': 1}
         settings = {'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}

@@ -55,19 +55,29 @@ def _paid_amount(conn, invoice):
     ).fetchone()[0]
 
 
-def _remaining_payment_balance(conn, invoice):
-    paid = _paid_amount(conn, invoice)
-    remaining = invoice_payment_total(invoice) - paid
+def _final_balances_by_source(conn, source_ids):
+    if not source_ids:
+        return {}
+    rows = conn.execute("""
+        SELECT DISTINCT ON (i.dokument_zrodlowy_id) i.dokument_zrodlowy_id,
+               CAST(i.kwota_brutto AS NUMERIC(14,2)) - COALESCE((
+                   SELECT SUM(p.kwota) FROM faktury_platnosci p WHERE p.faktura_id = i.id
+               ), 0) AS balance
+        FROM faktury i
+        WHERE i.dokument_zrodlowy_id = ANY(%s) AND i.eksportowana = 1 AND i.cancelled_at IS NULL
+        ORDER BY i.dokument_zrodlowy_id, i.id
+    """, (source_ids,)).fetchall()
+    return {row['dokument_zrodlowy_id']: row['balance'] for row in rows}
+
+
+def _remaining_payment_balance(conn, invoice, *, paid=None):
+    if paid is None:
+        paid = _paid_amount(conn, invoice)
+    total = invoice_payment_total(invoice)
     if invoice['rodzaj'] in PAYMENT_TRIGGER_KINDS:
-        final = conn.execute("""
-            SELECT i.kwota_brutto, COALESCE(SUM(p.kwota), 0) AS paid FROM faktury i
-            LEFT JOIN faktury_platnosci p ON p.faktura_id = i.id
-            WHERE i.dokument_zrodlowy_id = %s AND i.eksportowana = 1 AND i.cancelled_at IS NULL
-            GROUP BY i.id ORDER BY i.id LIMIT 1
-        """, (invoice['id'],)).fetchone()
-        if final:
-            remaining = min(remaining, _money(str(final['kwota_brutto'])) - paid - final['paid'])
-    return remaining
+        final_balances = _final_balances_by_source(conn, [invoice['id']])
+        total = min(total, final_balances.get(invoice['id'], total))
+    return total - paid
 
 
 def _allowed(actor_id: int) -> bool:
@@ -554,6 +564,11 @@ def list_invoice_choices(
                 SELECT id, firma_id, kontrahent_id, numer, miesiac, kwota_brutto, rodzaj,
                        korygowana_faktura_id, nabywca_pelna, nabywca_nip, data_wystawienia, dokument_zrodlowy_id
                 FROM faktury WHERE {BANK_INVOICE_ELIGIBLE} {candidate_filter}
+            ), issued_finals AS (
+                SELECT DISTINCT ON (i.dokument_zrodlowy_id) i.dokument_zrodlowy_id, i.id, i.kwota_brutto
+                FROM faktury i JOIN candidates source ON source.id = i.dokument_zrodlowy_id
+                WHERE source.rodzaj IN ('proforma', 'zaliczkowa') AND i.eksportowana = 1 AND i.cancelled_at IS NULL
+                ORDER BY i.dokument_zrodlowy_id, i.id
             ), balances AS (
                 SELECT faktura_id, SUM(kwota) AS paid,
                        SUM(kwota) FILTER (WHERE transakcja_id IS NULL AND sposob = 'bank') AS manual_unlinked,
@@ -561,7 +576,8 @@ def list_invoice_choices(
                            FILTER (WHERE transakcja_id IS NULL AND sposob = 'bank') AS manual_payments
                 FROM (
                     SELECT faktura_id, id, kwota, data_zaplaty, sposob, transakcja_id FROM faktury_platnosci
-                    {"WHERE faktura_id IN (SELECT id FROM candidates UNION SELECT dokument_zrodlowy_id FROM candidates)" if filtered else ""}
+                    {"WHERE faktura_id IN (SELECT id FROM candidates UNION SELECT dokument_zrodlowy_id FROM candidates "
+                     "UNION SELECT id FROM issued_finals)" if filtered else ""}
                     UNION ALL
                     SELECT source_correction_id, id, kwota, data_zaplaty, 'kompensata', NULL FROM faktury_platnosci
                     WHERE source_correction_id IS NOT NULL
@@ -570,15 +586,20 @@ def list_invoice_choices(
             ), choices AS (
                 SELECT i.id,i.firma_id,i.kontrahent_id,i.numer,i.miesiac,i.kwota_brutto,i.rodzaj,
                        i.korygowana_faktura_id,i.nabywca_pelna,i.nabywca_nip,i.data_wystawienia,
-                       CASE WHEN i.rodzaj = 'korekta' THEN ABS(CAST(i.kwota_brutto AS NUMERIC(14,2)))
-                            ELSE CAST(i.kwota_brutto AS NUMERIC(14,2)) END
-                            - COALESCE(p.paid, 0) - COALESCE(source.paid, 0) AS balance,
+                       remaining.amount AS balance,
                        COALESCE(p.manual_payments, '[]'::jsonb) AS manual_payments
                 FROM candidates i LEFT JOIN balances p ON p.faktura_id = i.id
                 LEFT JOIN balances source ON source.faktura_id = i.dokument_zrodlowy_id
-                WHERE (CASE WHEN i.rodzaj = 'korekta' THEN ABS(CAST(i.kwota_brutto AS NUMERIC(14,2)))
-                            ELSE CAST(i.kwota_brutto AS NUMERIC(14,2)) END > COALESCE(p.paid, 0) + COALESCE(source.paid, 0)
-                       OR COALESCE(p.manual_unlinked, 0) > 0)
+                LEFT JOIN issued_finals final ON final.dokument_zrodlowy_id = i.id
+                LEFT JOIN balances final_payments ON final_payments.faktura_id = final.id
+                CROSS JOIN LATERAL (
+                    SELECT LEAST(
+                        CASE WHEN i.rodzaj = 'korekta' THEN ABS(CAST(i.kwota_brutto AS NUMERIC(14,2)))
+                             ELSE CAST(i.kwota_brutto AS NUMERIC(14,2)) END,
+                        CAST(final.kwota_brutto AS NUMERIC(14,2)) - COALESCE(final_payments.paid, 0)
+                    ) - COALESCE(p.paid, 0) - COALESCE(source.paid, 0) AS amount
+                ) remaining
+                WHERE remaining.amount > 0 OR COALESCE(p.manual_unlinked, 0) > 0
                 ORDER BY i.data_wystawienia DESC NULLS LAST, i.id DESC {page}
             ), families(invoice_id, ancestor_id, parent_id, visited) AS (
                 SELECT id,id,korygowana_faktura_id,ARRAY[id] FROM choices WHERE korygowana_faktura_id IS NOT NULL
@@ -1035,7 +1056,8 @@ def get_invoice_payment_summary(invoice_id: int, actor_id: int) -> dict[str, Any
         paid = sum((row["kwota"] for row in payments), Decimal("0.00"))
         last_date = max((row["data_zaplaty"] for row in payments), default=None)
         payable = invoice_payment_total(invoice)
-        return {"total": total, "paid": paid, "balance": payable - paid, "payments": payments,
+        balance = _remaining_payment_balance(conn, invoice, paid=paid)
+        return {"total": total, "paid": paid, "balance": balance, "payments": payments,
                 "paid_on": last_date.isoformat() if last_date and payable > 0 and paid >= payable else None}
     finally:
         conn.close()
@@ -1051,7 +1073,7 @@ def monthly_invoice_payments(month: str, firm_ids: list[int] | None = None) -> d
     conn = get_conn()
     try:
         rows = conn.execute(f"""
-            SELECT i.id, i.firma_id, i.numer, i.kwota_brutto,
+            SELECT i.id, i.firma_id, i.numer, i.kwota_brutto, i.rodzaj,
                    p.id AS payment_id, p.kwota, p.data_zaplaty, p.sposob
             FROM faktury i LEFT JOIN faktury_platnosci p ON {INVOICE_PAYMENT_MATCH}
             WHERE i.miesiac = %s AND i.rodzaj IN ('faktura', 'zaliczkowa', 'proforma')
@@ -1059,6 +1081,8 @@ def monthly_invoice_payments(month: str, firm_ids: list[int] | None = None) -> d
               {scope}
             ORDER BY i.id, p.data_zaplaty, p.id
         """, params).fetchall()
+        source_ids = sorted({row['id'] for row in rows if row['rodzaj'] in PAYMENT_TRIGGER_KINDS})
+        final_balances = _final_balances_by_source(conn, source_ids)
         invoices = {}
         for row in rows:
             invoice = invoices.setdefault(row["id"], {
@@ -1072,7 +1096,7 @@ def monthly_invoice_payments(month: str, firm_ids: list[int] | None = None) -> d
             paid = sum((p["kwota"] for p in invoice["payments"]), Decimal("0.00"))
             last_date = max((p["data_zaplaty"] for p in invoice["payments"]), default=None)
             invoice["paid"] = paid
-            invoice["balance"] = invoice["total"] - paid
+            invoice["balance"] = min(invoice["total"], final_balances.get(invoice["id"], invoice["total"])) - paid
             invoice["paid_on"] = last_date if last_date and invoice["total"] > 0 and paid >= invoice["total"] else None
             companies.setdefault(invoice["firma_id"], []).append(invoice)
         return companies

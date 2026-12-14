@@ -1532,7 +1532,9 @@ class FakturyPage(QWidget):
                     paid_sum = sum((Decimal(str(p["kwota"] or 0)) for p in paid), Decimal("0"))
                     refund = inv.get('rodzaj') == 'korekta' and Decimal(str(inv['kwota_brutto'] or 0)) < 0
                     total = abs(Decimal(str(inv['kwota_brutto'] or 0))) if refund else Decimal(str(inv['kwota_brutto'] or 0))
-                    remaining = max(total - paid_sum, Decimal("0"))
+                    final_balance = inv.get('source_final_balance')
+                    payment_limit = min(total, Decimal(str(final_balance))) if final_balance is not None else total
+                    remaining = max(payment_limit - paid_sum, Decimal("0"))
                     state = "paid" if remaining == 0 else "partial" if paid_sum > 0 else "unpaid"
                     selected_state = self.payment_filter.currentData()
                     matching_states = {"all", state}
@@ -1570,7 +1572,8 @@ class FakturyPage(QWidget):
                             f"FV {inv['numer']}\nwyst. {_fmt_date(inv.get('data_wystawienia'))}"
                         )
                     else:
-                        tooltip(self.ISSUED_NUMBER_COLUMN, "Brak zapłaty")
+                        tooltip(self.ISSUED_NUMBER_COLUMN, "Saldo uwzględnia wpłaty na fakturze końcowej."
+                                if payment_limit < total else "Brak zapłaty")
                     values[self.ISSUED_PREVIEW_COLUMN] = 'Podgląd'
                     tooltip(self.ISSUED_PREVIEW_COLUMN, 'Wyświetl fakturę i umożliw zapis do PDF')
                     if inv["ksef_numer"]:

@@ -1222,7 +1222,15 @@ def list_invoices(
     conn = get_conn()
     try:
         rows = conn.execute(f"{INVOICE_LIST_SQL} WHERE {' AND '.join(where)} ORDER BY {order}", params).fetchall()
-        return [_row_to_dict(r) for r in rows]
+        source_ids = [row['id'] for row in rows if row['eksportowana'] and row['rodzaj'] in PAYMENT_TRIGGER_KINDS]
+        from app.db.dao_payments import _final_balances_by_source
+
+        final_balances = _final_balances_by_source(conn, source_ids)
+        invoices = [_row_to_dict(row) for row in rows]
+        for invoice in invoices:
+            if invoice['id'] in final_balances:
+                invoice['source_final_balance'] = final_balances[invoice['id']]
+        return invoices
     finally:
         conn.close()
 

@@ -37,6 +37,15 @@ INVOICE_KINDS = {
     "KOR_ZAL": "korekta",
     "KOR_ROZ": "korekta",
 }
+PAYMENT_METHODS = {
+    "1": "Gotówka",
+    "2": "Karta",
+    "3": "Bon",
+    "4": "Czek",
+    "5": "Kredyt",
+    "6": "Przelew",
+    "7": "Mobilna",
+}
 
 
 def _valid_ksef_number(value: Any) -> str:
@@ -57,6 +66,16 @@ def ksef_number_date(number: str) -> str:
 
 def _local_name(element: ET.Element) -> str:
     return element.tag.rsplit("}", 1)[-1]
+
+
+def _payment_method(payment: Optional[ET.Element]) -> str:
+    if payment is None:
+        return ""
+    # Installment entries can specify a different form from the invoice.
+    fields = {_local_name(element): (element.text or "").strip() for element in payment}
+    if fields.get("PlatnoscInna") == "1":
+        return fields.get("OpisPlatnosci") or "Inna"
+    return PAYMENT_METHODS.get(fields.get("FormaPlatnosci"), "")
 
 
 def _child(element: Optional[ET.Element], name: str) -> Optional[ET.Element]:
@@ -150,7 +169,8 @@ def parse_fa3_invoice(xml: str, *, allow_buyer_without_nip=False) -> Dict[str, A
     return {
         "number": number, "issue_date": issue_date, "sale_date": (_text(fa, "P_6") or issue_date)[:10],
         "due_date": due[:10] if due else issue_date, "month": issue_date[:7],
-        "paid_in_full": _text(payment, "Zaplacono") == "1",
+        "paid_in_full": _text(payment, "Zaplacono") == "1" or _text(payment, "ZnacznikZaplatyCzesciowej") == "2",
+        "payment_method": _payment_method(payment),
         "buyer_nip": buyer_nip, "buyer_name": _text(identity, "Nazwa"),
         "seller_nip": _digits(_text(_child(seller, "DaneIdentyfikacyjne"), "NIP")),
         "seller_name": _text(_child(seller, "DaneIdentyfikacyjne"), "Nazwa"),

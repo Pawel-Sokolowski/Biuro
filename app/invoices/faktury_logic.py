@@ -76,7 +76,7 @@ class FakturyLogic:
             LEFT JOIN faktury allocated ON allocated.id = a.invoice_id
             WHERE uf.firma_id = %s AND uf.miesiac = %s AND uf.fakturowac = 1
               AND (uf.zadanie_id IS NULL OR z.status = 'Zakończone')
-              AND (a.extra_service_row_id IS NULL OR COALESCE(allocated.reczna, 0) = 0)
+              AND (a.extra_service_row_id IS NULL OR (allocated.id IS NOT NULL AND COALESCE(allocated.reczna, 0) = 0))
             ORDER BY u.nazwa
         """, (firma_id, miesiac))
         rows = cur.fetchall()

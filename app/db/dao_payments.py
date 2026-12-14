@@ -18,7 +18,7 @@ import mt940
 from app.db.company_labels import company_label_sql
 
 from app.db.dao_conn import get_conn
-from app.db.dao_invoices import can_access_invoice, create_draft_after_payment
+from app.db.dao_invoices import PAYMENT_TRIGGER_KINDS, can_access_invoice, create_draft_after_payment
 from app.db.company_bank_account_schema import NORMALIZED_COMPANY_BANK_ACCOUNT
 from app.db.query_index_schema import BANK_RECEIPTS, NORMALIZED_BANK_ACCOUNT
 from app.db.review_fixes_schema import BANK_INVOICE_ELIGIBLE, INVOICE_REFERENCE
@@ -53,6 +53,21 @@ def _paid_amount(conn, invoice):
         'WHERE faktura_id IN (%s, %s) OR source_correction_id = %s',
         (invoice['id'], source_id, invoice['id']),
     ).fetchone()[0]
+
+
+def _remaining_payment_balance(conn, invoice):
+    paid = _paid_amount(conn, invoice)
+    remaining = invoice_payment_total(invoice) - paid
+    if invoice['rodzaj'] in PAYMENT_TRIGGER_KINDS:
+        final = conn.execute("""
+            SELECT i.kwota_brutto, COALESCE(SUM(p.kwota), 0) AS paid FROM faktury i
+            LEFT JOIN faktury_platnosci p ON p.faktura_id = i.id
+            WHERE i.dokument_zrodlowy_id = %s AND i.eksportowana = 1 AND i.cancelled_at IS NULL
+            GROUP BY i.id ORDER BY i.id LIMIT 1
+        """, (invoice['id'],)).fetchone()
+        if final:
+            remaining = min(remaining, _money(str(final['kwota_brutto'])) - paid - final['paid'])
+    return remaining
 
 
 def _allowed(actor_id: int) -> bool:
@@ -978,9 +993,9 @@ def apply_invoice_correction(correction_id, invoice_id, amount, paid_on, actor_i
             return contractor_key({**dict(row), 'nip': row['nabywca_nip'], 'buyer': row['nabywca_pelna']})
         if contractor(credit) != contractor(debit) or root(credit) != root(debit):
             raise PaymentError('Korekta musi dotyczyć tej samej faktury źródłowej i kontrahenta.')
-        if amount > invoice_payment_total(credit) - _paid_amount(conn, credit):
+        if amount > _remaining_payment_balance(conn, credit):
             raise PaymentError('Kwota przekracza niewykorzystane saldo korekty.')
-        if amount > invoice_payment_total(debit) - _paid_amount(conn, debit):
+        if amount > _remaining_payment_balance(conn, debit):
             raise PaymentError('Kwota przekracza pozostałą należność faktury.')
         conn.execute("INSERT INTO faktury_platnosci(faktura_id, source_correction_id, data_zaplaty, kwota, sposob, pracownik_id) "
                      "VALUES (%s,%s,%s,%s,'kompensata',%s)", (invoice_id, correction_id, when, amount, actor_id))
@@ -1102,7 +1117,6 @@ def confirm_bank_payment(transaction_id: int, invoice_id: int, amount: Any, acto
             "SELECT COALESCE(SUM(kwota), 0) FROM faktury_platnosci WHERE transakcja_id = %s",
             (transaction_id,),
         ).fetchone()[0]
-        already_invoice = _paid_amount(conn, invoice)
         if amount > abs(transfer["kwota"]) - already_transfer + Decimal("0.009"):
             raise PaymentError("Kwota przekracza niewykorzystaną wartość przelewu.")
         if manual_payment_id is not None:
@@ -1124,7 +1138,7 @@ def confirm_bank_payment(transaction_id: int, invoice_id: int, amount: Any, acto
                              (invoice_id, transaction_id, manual['data_zaplaty'], amount, manual['pracownik_id'], actor_id))
             conn.commit()
             return
-        if amount > invoice_payment_total(invoice) - already_invoice + Decimal("0.009"):
+        if amount > _remaining_payment_balance(conn, invoice) + Decimal("0.009"):
             raise PaymentError("Kwota przekracza nierozliczone saldo faktury.")
         conn.execute(
             """
@@ -1170,8 +1184,7 @@ def _record_unlinked_payment(invoice_id, paid_on, amount, actor_id, method):
             raise PaymentError("Faktura jest anulowana.")
         if not inv["eksportowana"]:
             raise PaymentError("Rozliczać można tylko wystawione faktury.")
-        paid = _paid_amount(conn, inv)
-        if payment > invoice_payment_total(inv) - paid + Decimal("0.009"):
+        if payment > _remaining_payment_balance(conn, inv) + Decimal("0.009"):
             raise PaymentError("Kwota przekracza pozostałe saldo faktury.")
         conn.execute(
             """

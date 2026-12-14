@@ -318,7 +318,7 @@ class BulkMailDialog(QDialog):
 
         def loaded(deadlines):
             self.document_deadlines = deadlines
-            self.document_note.setText('' if deadlines else 'Brak firm po terminie bez kompletu dokumentów.')
+            self.document_note.setText('' if deadlines else 'Brak firm do przypomnienia za wybrany miesiąc.')
             self._render()
 
         def failed(_error):
@@ -612,15 +612,14 @@ class BulkMailDialog(QDialog):
                             'Raport zawiera wynik dla każdego adresu.')
         if result.get('error'):
             self.status.setText(self.status.text() + ' ' + result['error'])
-            if not result['entries']:
-                for control in self._controls:
-                    control.setEnabled(True)
-                self.document_filter.setEnabled(self._document_supported)
-                self._set_document_sender(self.document_filter.isChecked())
-                self.document_month.setEnabled(self.document_filter.isChecked())
-                self.batch_size.setEnabled(not self.document_filter.isChecked())
-                self.pause.setEnabled(not self.document_filter.isChecked())
-                self.send_button.setEnabled(True)
+        retry_documents = (self.document_filter.isChecked() and result['entries']
+                           and all(entry['status'] == 'blocked' for entry in result['entries']))
+        if retry_documents or (result.get('error') and not result['entries']):
+            for control in self._controls:
+                control.setEnabled(True)
+            self.document_filter.setEnabled(self._document_supported)
+            self._documents_changed()
+            self.send_button.setEnabled(True)
         self.details.setPlainText('\n'.join(f'{STATUS_LABELS[entry["status"]]}: {", ".join(entry["recipients"])}\n{entry["info"]}'
                                             for entry in result['entries']))
         self.details.show()

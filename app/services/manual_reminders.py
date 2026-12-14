@@ -131,17 +131,11 @@ def send(plan, actor_id, message):
         if automatic:
             raise ValueError('Dziś podjęto już automatyczną wysyłkę tego przypomnienia. Sprawdź folder Wysłane.')
         # Committed before SMTP, shared across PCs, including uncertain failures.
-        claim = conn.execute('''INSERT INTO email_reminder_log
-            (kind,target,scheduled_date,recipient,subject,body) VALUES (%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (kind, target, scheduled_date) DO UPDATE
-            SET status = 'sending', retryable = false, created_at = now(), error = NULL,
-                recipient = EXCLUDED.recipient, subject = EXCLUDED.subject, body = EXCLUDED.body
-            WHERE email_reminder_log.retryable RETURNING id''',
-            ('manual_'+plan['kind'],plan['target'],today,', '.join(logged_recipients),subject,body)).fetchone()
+        claim = claim_manual_reminder(conn, plan['kind'], plan['target'], today, logged_recipients, subject, body)
         if not claim:
             raise ValueError('Dziś podjęto już ręczną wysyłkę tego przypomnienia. Sprawdź folder Wysłane przed kolejną próbą.')
         conn.execute('''INSERT INTO audit_log(tabela,rekord_id,akcja,uzytkownik_id,szczegoly)
-            VALUES ('email_reminder_log',%s,'manual_send',%s,'{}')''',(claim[0],actor_id))
+            VALUES ('email_reminder_log',%s,'manual_send',%s,'{}')''',(claim,actor_id))
     from app.email.email_actions import send_email_smtp_outcome
     try:
         outcome,info = send_email_smtp_outcome(message['account_id'],recipients,subject,body,
@@ -154,8 +148,20 @@ def send(plan, actor_id, message):
     with get_conn() as conn:
         conn.execute('''UPDATE email_reminder_log SET status=%s,error=%s,retryable=%s,
             sent_at=CASE WHEN %s THEN now() ELSE NULL END WHERE id=%s''',
-            ('sent' if ok else 'failed',None if ok else info,outcome == 'failed_before_send',ok,claim[0]))
+            ('sent' if ok else 'failed',None if ok else info,outcome == 'failed_before_send',ok,claim))
     return {'ok':ok,'info':info}
+
+
+def claim_manual_reminder(conn, kind, target, today, recipients, subject, body):
+    row = conn.execute("""
+        INSERT INTO email_reminder_log(kind,target,scheduled_date,recipient,subject,body)
+        VALUES (%s,%s,%s,%s,%s,%s)
+        ON CONFLICT (kind,target,scheduled_date) DO UPDATE
+        SET status='sending', retryable=false, created_at=now(), error=NULL,
+            recipient=EXCLUDED.recipient, subject=EXCLUDED.subject, body=EXCLUDED.body
+        WHERE email_reminder_log.retryable RETURNING id
+    """, ('manual_' + kind, target, today, ', '.join(recipients), subject, body)).fetchone()
+    return row[0] if row else None
 
 
 def sent_manually_today(conn, kind, target, today):

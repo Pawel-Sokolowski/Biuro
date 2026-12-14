@@ -161,6 +161,7 @@ DOCUMENT_SCOPE = """
 PAYMENT_SCOPE = """
     WHERE i.status='wystawiona' AND i.cancelled_at IS NULL
       AND i.rodzaj IN ('faktura', 'zaliczkowa')
+      AND i.ksef_paid_in_full IS NOT TRUE
       AND CAST(i.kwota_brutto AS NUMERIC(14,2)) - paid.amount > 0
       AND NOT EXISTS (
           SELECT 1 FROM faktury final

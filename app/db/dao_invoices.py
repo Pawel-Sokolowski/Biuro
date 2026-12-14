@@ -191,8 +191,10 @@ def _backfill_extra_service_allocations(conn, firma_id: int, miesiac: str) -> No
         (firma_id, miesiac),
     ).fetchall()]
     allocations = {row["extra_service_row_id"]: row["invoice_id"] for row in conn.execute(
-        "SELECT a.* FROM faktury_uslugi_dodatkowe a JOIN faktury f ON f.id = a.invoice_id "
-        "WHERE f.firma_id = %s AND f.miesiac = %s AND f.cancelled_at IS NULL",
+        "SELECT a.extra_service_row_id, COALESCE(a.invoice_id, -a.trash_id) AS invoice_id "
+        "FROM faktury_uslugi_dodatkowe a JOIN uslugi_dodatkowe_firma uf ON uf.id = a.extra_service_row_id "
+        "LEFT JOIN faktury f ON f.id = a.invoice_id "
+        "WHERE uf.firma_id = %s AND uf.miesiac = %s AND f.cancelled_at IS NULL",
         (firma_id, miesiac),
     ).fetchall()}
     ledger_by_id = {row["id"]: row for row in ledger}
@@ -251,6 +253,7 @@ def generate_extra_services_invoice(firma_id: int, miesiac: str, actor_id: Optio
         raise PermissionError("Brak dostępu do faktur tej firmy.")
     conn = get_conn()
     try:
+        conn.execute("SELECT pg_advisory_xact_lock(748202)")
         company = conn.execute("SELECT id FROM firmy WHERE id = %s FOR UPDATE", (firma_id,)).fetchone()
         if not company:
             raise ValueError("Nie znaleziono firmy.")
@@ -676,7 +679,13 @@ def create_draft_after_payment(conn, source_id: int) -> Optional[int]:
     source = conn.execute("SELECT * FROM faktury WHERE id = %s FOR UPDATE", (source_id,)).fetchone()
     if not _source_is_fully_paid(conn, source):
         return None
-    if conn.execute("SELECT 1 FROM faktury WHERE dokument_zrodlowy_id = %s", (source_id,)).fetchone():
+    if conn.execute("""
+        SELECT 1 FROM faktury WHERE dokument_zrodlowy_id = %s
+        UNION ALL
+        SELECT 1 FROM faktury_kosz WHERE restored_at IS NULL
+          AND faktura_json->>'dokument_zrodlowy_id' = %s AND faktura_json->>'eksportowana' = '1'
+        LIMIT 1
+    """, (source_id, str(source_id))).fetchone():
         return None
     source = dict(source)
     columns = [c for c in _COPIED_COLUMNS if c in source]
@@ -830,6 +839,18 @@ def validate_invoice_extra_services_ready(invoice_ids: List[int], *, conn=None, 
         ).fetchone()
         if pending:
             raise ValueError("Najpierw zakończ zadania czynności dodatkowych umieszczonych na fakturze.")
+        archived = cur.execute(
+            """SELECT i.pozycje_json, ARRAY(
+                       SELECT a.extra_service_row_id FROM faktury_uslugi_dodatkowe a
+                       JOIN uslugi_dodatkowe_firma uf ON uf.id = a.extra_service_row_id
+                       WHERE uf.firma_id = i.firma_id AND uf.miesiac = i.miesiac AND a.trash_id IS NOT NULL
+                   ) AS reserved
+               FROM faktury i WHERE i.id = ANY(%s) AND i.eksportowana = 0""", (invoice_ids,),
+        ).fetchall()
+        if any(set(row['reserved']).intersection(
+            item.get('extra_service_row_id') for item in decode_positions(row['pozycje_json']) if isinstance(item, dict)
+        ) for row in archived):
+            raise InvoiceLockedError("Czynność dodatkowa znajduje się na wystawionej fakturze w koszu.")
         _validate_annual_invoice_activities(conn, invoice_ids)
     finally:
         if own_connection:
@@ -1513,20 +1534,26 @@ def trash_invoice(invoice_id: int, actor_id: int) -> None:
         row = conn.execute("SELECT * FROM faktury WHERE id = %s FOR UPDATE", (invoice_id,)).fetchone()
         if not row:
             raise ValueError("Nie znaleziono faktury.")
-        if conn.execute("SELECT 1 FROM faktury_platnosci WHERE faktura_id = %s OR source_correction_id = %s LIMIT 1", (invoice_id, invoice_id)).fetchone():
+        if _has_invoice_payments(conn, row):
             raise InvoiceLockedError("Faktura ma zapisane płatności. Najpierw cofnij rozliczenia.")
         if conn.execute(
-            "SELECT 1 FROM faktury WHERE dokument_zrodlowy_id = %s AND COALESCE(eksportowana, 0) = 0 LIMIT 1",
+            "SELECT 1 FROM faktury WHERE dokument_zrodlowy_id = %s LIMIT 1",
             (invoice_id,),
         ).fetchone():
-            raise InvoiceLockedError("Najpierw usuń fakturę roboczą utworzoną z tego dokumentu.")
-        conn.execute(
+            raise InvoiceLockedError("Dokument źródłowy jest powiązany z fakturą końcową.")
+        if row['eksportowana'] and row['firma_id'] is not None:
+            _backfill_extra_service_allocations(conn, row['firma_id'], row['miesiac'])
+        trash_id = conn.execute(
             "INSERT INTO faktury_kosz (faktura_id, firma_id, miesiac, numer, ksef_numer, faktura_json, pozycje_json, deleted_by) "
-            "SELECT f.id, f.firma_id, f.miesiac, f.numer, f.ksef_numer, to_jsonb(f), "
+            "SELECT f.id, f.firma_id, f.miesiac, f.numer, f.ksef_numer, to_jsonb(f) || "
+            "jsonb_build_object('linked_correction_ids', ARRAY(SELECT c.id FROM faktury c WHERE c.korygowana_faktura_id = f.id)), "
             "(SELECT COALESCE(jsonb_agg(to_jsonb(p)), '[]'::jsonb) FROM faktury_pozycje p "
-            " WHERE p.faktura_id = f.id OR p.invoice_id = f.id), %s FROM faktury f WHERE f.id = %s",
+            " WHERE p.faktura_id = f.id OR p.invoice_id = f.id), %s FROM faktury f WHERE f.id = %s RETURNING id",
             (actor_id, invoice_id),
-        )
+        ).fetchone()[0]
+        if row['eksportowana']:
+            conn.execute('UPDATE faktury_uslugi_dodatkowe SET invoice_id = NULL, trash_id = %s WHERE invoice_id = %s',
+                         (trash_id, invoice_id))
         # Keep even legacy/directly imported KSeF document numbers reserved.
         if row['ksef_numer'] or row['ksef_status'] in ('wysylanie', 'oczekuje', 'do_sprawdzenia', 'przyjeta'):
             _reserve_number(conn, invoice_id, row['numer'])
@@ -1570,11 +1597,14 @@ def restore_trashed_invoice(trash_id: int, actor_id: int) -> int:
                 except ValueError as exc:
                     raise InvoiceLockedError('Nie można przywrócić: numer został już wykorzystany przez inny dokument.') from exc
                 archived = entry['faktura_json']
+                source_id = archived.get('dokument_zrodlowy_id')
+                if source_id and not conn.execute('SELECT 1 FROM faktury WHERE id = %s', (source_id,)).fetchone():
+                    raise InvoiceLockedError("Najpierw przywróć dokument źródłowy faktury końcowej.")
                 parent = archived.get('korygowana_faktura_id')
-                if parent and archived.get('ksef_correction_origin') and not conn.execute(
+                if parent and not conn.execute(
                     'SELECT 1 FROM faktury WHERE id = %s', (parent,),
                 ).fetchone():
-                    # The XML reference can resolve the relationship when the original is restored.
+                    # Preserve the parent in the archive until both documents are available.
                     archived = dict(archived, korygowana_faktura_id=None)
                 restored = conn.execute(
                     """INSERT INTO faktury SELECT * FROM jsonb_populate_record(
@@ -1590,6 +1620,19 @@ def restore_trashed_invoice(trash_id: int, actor_id: int) -> int:
                        ) position
                        WHERE k.id = %s""",
                     (trash_id,))
+                if archived.get('eksportowana'):
+                    service_ids = [item['extra_service_row_id'] for item in decode_positions(archived.get('pozycje_json'))
+                                   if isinstance(item, dict) and item.get('extra_service_row_id')]
+                    if service_ids and conn.execute("""
+                        SELECT 1 FROM faktury_uslugi_dodatkowe
+                        WHERE extra_service_row_id = ANY(%s) AND trash_id IS DISTINCT FROM %s LIMIT 1
+                    """, (service_ids, trash_id)).fetchone():
+                        raise InvoiceLockedError("Czynność dodatkowa z tej faktury jest już przypisana do innego dokumentu.")
+                    conn.execute('UPDATE faktury_uslugi_dodatkowe SET invoice_id = %s, trash_id = NULL WHERE trash_id = %s',
+                                 (entry['faktura_id'], trash_id))
+                else:
+                    _sync_extra_service_allocations(conn, entry['faktura_id'], decode_positions(archived.get('pozycje_json')))
+                _restore_local_correction_links(conn, entry['faktura_id'])
                 link_imported_corrections(conn, company_id=restored['firma_id'], contractor_id=restored['kontrahent_id'])
         except psycopg.errors.UniqueViolation:
             raise InvoiceLockedError(
@@ -1600,6 +1643,41 @@ def restore_trashed_invoice(trash_id: int, actor_id: int) -> int:
             "INSERT INTO audit_log(tabela, rekord_id, akcja, uzytkownik_id, szczegoly) "
             "VALUES ('faktury', %s, 'przywrocenie', %s, %s)", (entry["faktura_id"], actor_id, entry["numer"] or ""))
         return int(entry["faktura_id"])
+
+
+def _restore_local_correction_links(conn, restored_id):
+    """Reconnect exact invoice IDs saved by the trash in either restore order."""
+    conn.execute("""
+        WITH latest AS (
+            SELECT DISTINCT ON (faktura_id) faktura_id, faktura_json
+            FROM faktury_kosz ORDER BY faktura_id, id DESC
+        ), links AS (
+            SELECT faktura_id AS correction_id, (faktura_json->>'korygowana_faktura_id')::integer AS original_id
+            FROM latest WHERE faktura_json->>'korygowana_faktura_id' IS NOT NULL
+            UNION
+            SELECT correction.value::integer, faktura_id FROM latest
+            CROSS JOIN LATERAL jsonb_array_elements_text(faktura_json->'linked_correction_ids') AS correction(value)
+        ), matched AS (
+            SELECT c.id, min(i.id) AS original_id FROM links
+            JOIN faktury c ON c.id = links.correction_id
+            JOIN faktury i ON i.id = links.original_id AND i.id <> c.id
+              AND i.firma_id IS NOT DISTINCT FROM c.firma_id AND i.kontrahent_id IS NOT DISTINCT FROM c.kontrahent_id
+            WHERE c.rodzaj = 'korekta' AND c.korygowana_faktura_id IS NULL AND i.cancelled_at IS NULL
+            GROUP BY c.id HAVING count(*) = 1 AND (c.id = %s OR min(i.id) = %s)
+        )
+        UPDATE faktury c SET korygowana_faktura_id = matched.original_id FROM matched WHERE c.id = matched.id
+    """, (restored_id, restored_id))
+
+
+def _has_invoice_payments(conn, invoice):
+    source_id = invoice['dokument_zrodlowy_id']
+    if source_id is not None:
+        conn.execute('SELECT id FROM faktury WHERE id = %s FOR UPDATE', (source_id,))
+    return bool(invoice['ksef_paid_in_full'] or conn.execute(
+        """SELECT 1 FROM faktury_platnosci
+           WHERE faktura_id IN (%s, %s) OR source_correction_id = %s LIMIT 1""",
+        (invoice['id'], source_id, invoice['id']),
+    ).fetchone())
 
 
 def link_imported_corrections(conn, *, company_id=None, contractor_id=None, ksef_numbers=None):
@@ -1650,8 +1728,10 @@ def cancel_invoice(invoice_id: int, actor_id: int, reason: str) -> None:
             raise InvoiceLockedError("Faktura jest już anulowana.")
         if row["ksef_numer"] or row["ksef_status"] in ("wysylanie", "oczekuje", "do_sprawdzenia", "przyjeta"):
             raise InvoiceLockedError("Dokument KSeF wymaga korekty.")
-        if conn.execute("SELECT 1 FROM faktury_platnosci WHERE faktura_id = %s OR source_correction_id = %s", (invoice_id, invoice_id)).fetchone():
+        if _has_invoice_payments(conn, row):
             raise InvoiceLockedError("Faktura ma historię płatności. Użyj korekty.")
+        if conn.execute("SELECT 1 FROM faktury WHERE dokument_zrodlowy_id = %s LIMIT 1", (invoice_id,)).fetchone():
+            raise InvoiceLockedError("Dokument źródłowy jest powiązany z fakturą końcową.")
         archive_invoice_positions(conn, dict(row))
         # Snapshot z numerem zostaje w archiwum i audycie; sama faktura wraca do roboczych bez numeru.
         conn.execute("UPDATE faktury_archiwum SET restore_manual = 0 WHERE faktura_id = %s", (invoice_id,))

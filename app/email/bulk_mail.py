@@ -10,7 +10,7 @@ from PyQt6.QtCore import QObject, QTimer, Qt, pyqtSignal
 
 from app.db.dao_companies import list_mailing_companies
 from app.db.dao_conn import get_conn
-from app.email.email_actions import choose_copy_folder, send_email_smtp
+from app.email.email_actions import choose_copy_folder, send_email_smtp, send_email_smtp_outcome
 from app.email import email_storage
 from app.security.authorization import allowed_tabs, assigned_company_ids
 from app.utils.background import CommandRunner
@@ -56,21 +56,31 @@ def overdue_documents(actor_id, month):
     """Return deadlines for visible companies whose document set is still outstanding."""
     if 'E-mail' not in allowed_tabs(actor_id):
         raise PermissionError('Brak dostępu do modułu E-mail.')
-    start, end = _document_period(month)
-    deadline_month = date.fromisoformat(end)
     today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
     company_ids = sorted(assigned_company_ids(actor_id))
+    with get_conn() as conn:
+        return _overdue_documents(conn, company_ids, month, today)
+
+
+def _overdue_documents(conn, company_ids, month, today):
+    start, end = _document_period(month)
+    deadline_month = date.fromisoformat(end)
     if not company_ids or deadline_month >= today:
         return {}
-    with get_conn() as conn:
-        rows = conn.execute("""
-            SELECT f.id, f.dzien_dostarczania_dokumentow
-            FROM firmy f
-            LEFT JOIN statusy_miesieczne s ON s.firma_id = f.id AND s.miesiac = %s
-            WHERE f.id = ANY(%s) AND COALESCE(s.dokumenty_dostarczone, 0) = 0
-              AND (NULLIF(f.data_rozpoczecia_obslugi, '') IS NULL OR f.data_rozpoczecia_obslugi < %s)
-              AND (NULLIF(f.data_zakonczenia_obslugi, '') IS NULL OR f.data_zakonczenia_obslugi >= %s)
-        """, (month, company_ids, end, start)).fetchall()
+    rows = conn.execute("""
+        SELECT f.id, f.dzien_dostarczania_dokumentow
+        FROM firmy f
+        LEFT JOIN statusy_miesieczne s ON s.firma_id = f.id AND s.miesiac = %s
+        WHERE f.id = ANY(%s) AND COALESCE(s.dokumenty_dostarczone, 0) = 0
+          AND (NULLIF(f.data_rozpoczecia_obslugi, '') IS NULL OR f.data_rozpoczecia_obslugi < %s)
+          AND (NULLIF(f.data_zakonczenia_obslugi, '') IS NULL OR f.data_zakonczenia_obslugi >= %s)
+          AND NOT EXISTS (
+              SELECT 1 FROM email_reminder_log log WHERE NOT log.retryable
+                AND log.target = f.id::text || ':' || %s
+                AND ((log.kind = 'manual_documents' AND log.scheduled_date = %s)
+                     OR (log.kind = 'documents' AND (log.created_at AT TIME ZONE 'Europe/Warsaw')::date = %s))
+          )
+    """, (month, company_ids, end, start, month, today, today)).fetchall()
 
     result = {}
     for company_id, day in rows:
@@ -78,6 +88,31 @@ def overdue_documents(actor_id, month):
         if deadline < today:
             result[company_id] = deadline.isoformat()
     return result
+
+
+def _reserve_document_reminders(plan, recipients):
+    from app.services.manual_reminders import claim_manual_reminder, lock_day
+
+    today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
+    batch = {address.casefold() for address in recipients}
+    companies = {
+        company_id: tuple(address for address in addresses if address.casefold() in batch)
+        for company_id, addresses in plan.companies
+    }
+    companies = {company_id: addresses for company_id, addresses in companies.items() if addresses}
+    targets = {company_id: f'{company_id}:{plan.document_month}' for company_id in companies}
+    with get_conn() as conn:
+        for company_id in sorted(targets):
+            lock_day(conn, 'documents', targets[company_id], today)
+        if set(_overdue_documents(conn, sorted(targets), plan.document_month, today)) != set(targets):
+            raise ValueError('Status dokumentów, termin lub historia wysyłki zmieniły się. Odśwież listę odbiorców.')
+        claims = []
+        for company_id, target in targets.items():
+            claim = claim_manual_reminder(conn, 'documents', target, today, companies[company_id], plan.subject, plan.body)
+            if claim is None:
+                raise ValueError('Dziś podjęto już wysyłkę przypomnienia. Odśwież listę odbiorców.')
+            claims.append(claim)
+        return claims
 
 
 def signed_bulk_body(actor_id, body):
@@ -186,7 +221,7 @@ def send_bulk_batch(plan, recipients):
             batch = {address.casefold() for address in recipients}
             if any(company_id not in overdue and any(address.casefold() in batch for address in addresses)
                    for company_id, addresses in plan.companies):
-                raise ValueError('Status dokumentów lub termin się zmienił. Odśwież filtr i sprawdź odbiorców.')
+                raise ValueError('Status dokumentów, termin lub historia wysyłki zmieniły się. Odśwież listę odbiorców.')
 
         for company_id, confirmed in plan.companies:
             current = companies.get(company_id)
@@ -197,6 +232,8 @@ def send_bulk_batch(plan, recipients):
                 raise PermissionError(
                     'Dane odbiorców zmieniły się. Zatrzymano wysyłkę; sprawdź listę firm.'
                 )
+        if plan.document_bcc:
+            claims = _reserve_document_reminders(plan, recipients)
 
     except Exception as exc:
         return {
@@ -211,7 +248,20 @@ def send_bulk_batch(plan, recipients):
         **({'html_body': plan.html_body} if plan.html_body else {}),
     }
     if plan.document_bcc:
-        ok, info = send_email_smtp(plan.account_id, [], plan.subject, plan.body, bcc=list(recipients), **options)
+        try:
+            outcome, info = send_email_smtp_outcome(
+                plan.account_id, [], plan.subject, plan.body, bcc=list(recipients), **options,
+            )
+        except Exception:
+            outcome, info = 'uncertain', 'Nie udało się potwierdzić wyniku wysyłki.'
+        ok = outcome == 'sent'
+        retryable = outcome == 'failed_before_send'
+        with get_conn() as conn:
+            conn.execute("""
+                UPDATE email_reminder_log SET status=%s, error=%s, retryable=%s,
+                    sent_at=CASE WHEN %s THEN now() ELSE NULL END WHERE id=ANY(%s)
+            """, ('sent' if ok else 'failed', None if ok else info, retryable, ok, claims))
+        return {'ok': ok, 'blocked': retryable, 'info': str(info).splitlines()[0] if info else ''}
     else:
         for address in recipients:
             folder = choose_copy_folder(plan.account_id, plan.sender, [address], plan.subject)

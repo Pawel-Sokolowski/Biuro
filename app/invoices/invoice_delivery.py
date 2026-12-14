@@ -196,6 +196,7 @@ def official_pdf(invoice, xml_path):
                 'nabywca_email':data['buyer_email'] or invoice.get('nabywca_email'),
                 'konto_bankowe':data['account'],
                 'kwota_netto':data['net'], 'kwota_brutto':data['gross'],
+                'ksef_paid_in_full':data['paid_in_full'],
                 'rodzaj':INVOICE_KINDS.get(data['kind'], 'faktura'),
                 'przyczyna_korekty':data['correction_reason'],
                 'korygowana_faktura_numer':data['corrected_number']}

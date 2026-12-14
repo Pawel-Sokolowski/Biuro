@@ -14,7 +14,8 @@ from app.db.typed_values_schema import apply as apply_typed_values
 from app.db.saldeo_settlements_schema import apply as apply_saldeo_settlements
 from app.db.annual_document_limit_schema import apply as apply_annual_document_limit
 from app.db.reminder_retry_schema import apply as apply_reminder_retries
-from app.db.ksef_correction_schema import VERSION as SCHEMA_VERSION, apply as apply_ksef_correction_origin
+from app.db.ksef_correction_schema import apply as apply_ksef_correction_origin
+from app.db.invoice_recovery_schema import VERSION as SCHEMA_VERSION, apply as apply_invoice_recovery
 
 
 def init_db():
@@ -82,6 +83,7 @@ def init_db():
         apply_annual_document_limit(conn)
         apply_reminder_retries(conn)
         apply_ksef_correction_origin(conn)
+        apply_invoice_recovery(conn)
 
 
 @office_endpoint('app.db.schema.schema_is_current')

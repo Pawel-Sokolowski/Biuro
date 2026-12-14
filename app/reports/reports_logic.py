@@ -530,7 +530,7 @@ def generate_annual_document_limit_activities(pracownik_id: int, year: int, mies
             return result
         existing = {row['firma_id']: row for row in conn.execute("""
             SELECT uf.firma_id, uf.id, uf.ilosc, uf.fakturowac, uf.zadanie_id,
-                   i.id AS invoice_id, i.eksportowana, i.status AS invoice_status,
+                   i.id AS invoice_id, a.trash_id, i.eksportowana, i.status AS invoice_status,
                    i.cancelled_at
             FROM uslugi_dodatkowe_firma uf
             LEFT JOIN faktury_uslugi_dodatkowe a ON a.extra_service_row_id = uf.id
@@ -545,7 +545,7 @@ def generate_annual_document_limit_activities(pracownik_id: int, year: int, mies
             activity = existing.get(company_id)
             if company['missing_months']:
                 result['incomplete'].append(company['nazwa'])
-                if activity and activity['invoice_id'] is None:
+                if activity and activity['invoice_id'] is None and activity['trash_id'] is None:
                     conn.execute('UPDATE uslugi_dodatkowe_firma SET fakturowac = 0 WHERE id = %s AND fakturowac = 1',
                                  (activity['id'],))
                 continue
@@ -555,6 +555,9 @@ def generate_annual_document_limit_activities(pracownik_id: int, year: int, mies
                 billable = int(excess > 0)
                 if activity['ilosc'] == excess and activity['fakturowac'] == billable:
                     result['existing'] += 1
+                    continue
+                if activity['trash_id'] is not None:
+                    result['issued_conflicts'].append(company['nazwa'])
                     continue
                 if activity['invoice_id'] is not None:
                     if activity['eksportowana'] or activity['cancelled_at'] or activity['invoice_status'] == 'wystawiona':

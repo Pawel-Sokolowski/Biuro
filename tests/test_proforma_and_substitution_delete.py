@@ -6,7 +6,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication
 
 from app.db.dao_conn import get_conn
-from app.db.dao_invoices import InvoiceLockedError, create_manual_invoice, get_exported_invoices, mark_exported
+from app.db.dao_invoices import (
+    InvoiceLockedError, cancel_invoice, create_manual_invoice, get_exported_invoices, get_invoice_positions,
+    list_trashed_invoices, mark_exported, restore_trashed_invoice, trash_invoice,
+)
 from app.db.dao_monthly import list_active_substitutions, set_substitution
 from app.db.dao_payments import (
     PaymentError, get_invoice_payment_summary, list_invoice_choices, monthly_invoice_payments,
@@ -138,16 +141,42 @@ class ProformaAndAdvanceTests(DbTestCase):
         self.assertEqual(list_invoice_choices(1, references=[number]), [])
         with self.assertRaises(PaymentError):
             record_cash_payment(final, "2026-09-06", "1.00", 1)
+        with self.assertRaises(InvoiceLockedError):
+            cancel_invoice(final, 1, "Próba anulowania opłaconej faktury")
+        with self.assertRaises(InvoiceLockedError):
+            trash_invoice(final, 1)
+
+        from app.invoices.invoice_preview import invoice_html
+        printable = invoice_html(self._row(final), get_invoice_positions(final), show_ksef=False)
+        self.assertRegex(printable, r'Razem do zapłaty:</td><td[^>]*>0\.00&nbsp;PLN')
 
         revert_settlement(inherited["id"], 1)
         self.assertEqual(get_invoice_payment_summary(final, 1)["balance"], 123)
+        with self.assertRaisesRegex(InvoiceLockedError, 'powiązany z fakturą końcową'):
+            trash_invoice(proforma, 1)
         choice, = list_invoice_choices(1, references=[number])
         self.assertEqual((choice["id"], choice["balance"]), (final, 123))
+        record_cash_payment(final, "2026-09-06", "123.00", 1)
+        with self.assertRaises(PaymentError):
+            record_cash_payment(proforma, "2026-09-07", "1.00", 1)
 
     def test_regular_invoice_payment_does_not_create_documents(self):
         regular = self._document("faktura")
         record_cash_payment(regular, "2026-09-05", "123.00", 1)
         self.assertEqual(self._children(regular), [])
+
+    def test_repaying_a_proforma_reuses_the_final_invoice_in_trash(self):
+        proforma = self._document("proforma")
+        record_cash_payment(proforma, "2026-09-05", "123.00", 1)
+        final = self._children(proforma)[0]["id"]
+        mark_exported([final], 1)
+        revert_settlement(get_invoice_payment_summary(proforma, 1)["payments"][0]["id"], 1)
+        trash_invoice(final, 1)
+        record_cash_payment(proforma, "2026-09-06", "123.00", 1)
+        self.assertEqual(self._children(proforma), [])
+        entry, = list_trashed_invoices(1)
+        self.assertEqual(restore_trashed_invoice(entry["id"], 1), final)
+        self.assertEqual(get_invoice_payment_summary(final, 1)["balance"], 0)
 
     def test_reverting_and_repaying_does_not_duplicate_draft(self):
         proforma = self._document("proforma")

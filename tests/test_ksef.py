@@ -430,6 +430,25 @@ class KsefTests(DbTestCase):
         self.assertEqual(action, "utworzone")
         self.assertEqual(dao_invoices.get_invoice_by_id(invoice_id)["rodzaj"], "zaliczkowa")
 
+    def test_import_keeps_buyer_email_and_rejects_unsupported_manual_assignment(self):
+        from app.invoices.invoice_delivery import delivery_plan
+
+        company = self.make_company("Kontakt z KSeF", nip="5252525252")
+        number = "1234567890-20261015-AAAAAA-BB"
+        xml = FA3_XML.replace('</Podmiot2>', '<DaneKontaktowe><Email>xml@example.com</Email></DaneKontaktowe></Podmiot2>')
+        unsupported = ksef_sync.parse_fa3_invoice(xml.replace('<KodWaluty>PLN', '<KodWaluty>EUR'))
+        with self.assertRaises(ksef_client.KsefError):
+            ksef_sync.assign_downloaded_invoice(unsupported, number, company_id=company)
+        action, invoice_id = ksef_sync.assign_downloaded_invoice(
+            ksef_sync.parse_fa3_invoice(xml), number, company_id=company,
+        )
+        self.assertEqual(action, 'utworzone')
+        self.assertEqual(delivery_plan([invoice_id], 1)[0]['recipients'], ['xml@example.com'])
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET nabywca_email='local@example.com' WHERE id=%s", (invoice_id,))
+        ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(xml), number, company_id=company)
+        self.assertEqual(delivery_plan([invoice_id], 1)[0]['recipients'], ['local@example.com'])
+
     def test_sync_and_manual_import_respect_the_trash(self):
         company = self.make_company('KSeF kosz', nip='5252525252')
         number = '1234567890-20261015-AAAAAA-BB'

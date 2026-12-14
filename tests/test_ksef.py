@@ -408,6 +408,28 @@ class KsefTests(DbTestCase):
         client.download_invoice_bytes.assert_called_once_with(number)
         client.export_invoice_package.assert_not_called()
 
+    def test_scheduled_and_manual_import_keep_advance_invoice_type(self):
+        company = self.make_company("Zaliczka KSeF", nip="5252525252")
+        number = "1234567890-20261015-AAAAAA-BB"
+        advance_xml = (FA3_XML.replace("<RodzajFaktury>VAT</RodzajFaktury>", "<RodzajFaktury>ZAL</RodzajFaktury>")
+                       .replace("<TerminPlatnosci>", "<Platnosc><TerminPlatnosci>")
+                       .replace("</TerminPlatnosci>", "</TerminPlatnosci></Platnosc>"))
+        client = mock.Mock()
+        client.query_invoices.return_value = [{"ksefNumber": number, "invoiceNumber": "7/10/2026"}]
+        client.download_invoice_bytes.return_value = advance_xml.encode()
+        result = ksef_sync.sync_month("2026-10", client=client)
+        self.assertEqual(result["utworzone"], [number])
+        imported, = dao_invoices.list_invoices(1, True, "2026-10", company)
+        self.assertEqual(imported["rodzaj"], "zaliczkowa")
+        self.assertEqual(imported["termin_platnosci"], "2026-10-29")
+
+        manual_xml = advance_xml.replace("7/10/2026", "8/10/2026")
+        action, invoice_id = ksef_sync.assign_downloaded_invoice(
+            ksef_sync.parse_fa3_invoice(manual_xml), "1234567890-20261015-CCCCCC-DD", company_id=company,
+        )
+        self.assertEqual(action, "utworzone")
+        self.assertEqual(dao_invoices.get_invoice_by_id(invoice_id)["rodzaj"], "zaliczkowa")
+
     def test_sync_and_manual_import_respect_the_trash(self):
         company = self.make_company('KSeF kosz', nip='5252525252')
         number = '1234567890-20261015-AAAAAA-BB'
@@ -438,9 +460,31 @@ class KsefTests(DbTestCase):
                                    f'<NrKSeFFaKorygowanej>{original_number}</NrKSeFFaKorygowanej>'
                                    '</DaneFaKorygowanej>'))
         correction = ksef_sync.parse_fa3_invoice(correction_xml)
+        correction["invoice_hash"] = base64.b64encode(hashlib.sha256(correction_xml.encode()).digest()).decode()
         _, correction_id = ksef_sync._upsert_downloaded_invoice(correction, correction_number)
         self.assertIsNone(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'])
         _, original_id = ksef_sync._upsert_downloaded_invoice(ksef_sync.parse_fa3_invoice(FA3_XML), original_number)
+        self.assertEqual(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'], original_id)
+
+        dao_invoices.trash_invoice(original_id, 1)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'])
+        original_entry, = dao_invoices.list_trashed_invoices(1)
+        dao_invoices.restore_trashed_invoice(original_entry['id'], 1)
+        self.assertEqual(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'], original_id)
+
+        # Both documents can also be restored when the correction is restored first.
+        dao_invoices.trash_invoice(correction_id, 1)
+        dao_invoices.trash_invoice(original_id, 1)
+        entries = {row['faktura_id']: row['id'] for row in dao_invoices.list_trashed_invoices(1)}
+        dao_invoices.restore_trashed_invoice(entries[correction_id], 1)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'])
+        dao_invoices.restore_trashed_invoice(entries[original_id], 1)
+        self.assertEqual(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'], original_id)
+
+        # Repair a link lost by a previous version before skipping the existing XML.
+        with get_conn() as conn:
+            conn.execute('UPDATE faktury SET korygowana_faktura_id = NULL WHERE id = %s', (correction_id,))
+        self.assertEqual(ksef_sync._already_imported_ksef_numbers([correction_number]), {correction_number})
         self.assertEqual(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'], original_id)
 
     def test_import_keeps_unnumbered_draft_with_same_amount_separate(self):

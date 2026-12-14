@@ -1569,10 +1569,18 @@ def restore_trashed_invoice(trash_id: int, actor_id: int) -> int:
                     _reserve_number(conn, entry['faktura_id'], entry['numer'])
                 except ValueError as exc:
                     raise InvoiceLockedError('Nie można przywrócić: numer został już wykorzystany przez inny dokument.') from exc
-                conn.execute(
+                archived = entry['faktura_json']
+                parent = archived.get('korygowana_faktura_id')
+                if parent and archived.get('ksef_correction_origin') and not conn.execute(
+                    'SELECT 1 FROM faktury WHERE id = %s', (parent,),
+                ).fetchone():
+                    # The XML reference can resolve the relationship when the original is restored.
+                    archived = dict(archived, korygowana_faktura_id=None)
+                restored = conn.execute(
                     """INSERT INTO faktury SELECT * FROM jsonb_populate_record(
-                        NULL::faktury, '{"invoice_email_attempts": 0}'::jsonb || %s::jsonb)""",
-                    (json.dumps(entry["faktura_json"]),))
+                        NULL::faktury, '{"invoice_email_attempts": 0}'::jsonb || %s::jsonb)
+                       RETURNING firma_id, kontrahent_id""",
+                    (json.dumps(archived),)).fetchone()
                 conn.execute(
                     """INSERT INTO faktury_pozycje
                        SELECT position.*
@@ -1582,6 +1590,7 @@ def restore_trashed_invoice(trash_id: int, actor_id: int) -> int:
                        ) position
                        WHERE k.id = %s""",
                     (trash_id,))
+                link_imported_corrections(conn, company_id=restored['firma_id'], contractor_id=restored['kontrahent_id'])
         except psycopg.errors.UniqueViolation:
             raise InvoiceLockedError(
                 "Nie można przywrócić: istnieje już faktura o tym numerze lub robocza dla tej firmy i miesiąca.")
@@ -1591,6 +1600,37 @@ def restore_trashed_invoice(trash_id: int, actor_id: int) -> int:
             "INSERT INTO audit_log(tabela, rekord_id, akcja, uzytkownik_id, szczegoly) "
             "VALUES ('faktury', %s, 'przywrocenie', %s, %s)", (entry["faktura_id"], actor_id, entry["numer"] or ""))
         return int(entry["faktura_id"])
+
+
+def link_imported_corrections(conn, *, company_id=None, contractor_id=None, ksef_numbers=None):
+    """Resolve unambiguous original-invoice references saved from KSeF XML."""
+    if ksef_numbers is not None:
+        scope, value = "c.ksef_numer = ANY(%s)", ksef_numbers
+    elif company_id is not None:
+        scope, value = "c.firma_id = %s", company_id
+    elif contractor_id is not None:
+        scope, value = "c.kontrahent_id = %s", contractor_id
+    else:
+        return
+    conn.execute(f"""
+        WITH matched AS (
+            SELECT c.id, min(i.id) AS original_id
+            FROM faktury c
+            JOIN faktury i ON (i.firma_id = c.firma_id OR i.kontrahent_id = c.kontrahent_id)
+                 AND i.id <> c.id AND i.cancelled_at IS NULL AND i.rodzaj <> 'proforma'
+                 AND CASE WHEN c.ksef_correction_origin ? 'ksef_number'
+                          THEN i.ksef_numer = c.ksef_correction_origin->>'ksef_number'
+                          ELSE lower(trim(i.numer)) = lower(c.ksef_correction_origin->>'number')
+                               AND (NOT (c.ksef_correction_origin ? 'issue_date') OR
+                                    i.data_wystawienia = c.ksef_correction_origin->>'issue_date')
+                     END
+            WHERE {scope} AND c.rodzaj = 'korekta' AND c.cancelled_at IS NULL
+              AND c.korygowana_faktura_id IS NULL AND c.ksef_correction_origin <> '{{}}'::jsonb
+            GROUP BY c.id HAVING count(*) = 1
+        )
+        UPDATE faktury c SET korygowana_faktura_id = m.original_id
+        FROM matched m WHERE c.id = m.id AND c.korygowana_faktura_id IS NULL
+    """, (value,))
 
 
 @office_endpoint('app.db.dao_invoices.cancel_invoice')

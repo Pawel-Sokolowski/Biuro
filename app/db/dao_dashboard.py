@@ -85,6 +85,7 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
         # z etapem z dowolnej kolumny — wcześniej kafelek pokazywał 0, gdy etap
         # wysyłki był ustawiony tylko w kadrach.
         stages = {"Brak": 0, "Zatwierdzone": 0, "Zaksięgowane": 0, "Wysłane wyniki": 0}
+        companies_with_stage = 0
         sent_companies = set()
         for row in conn.execute(
             "SELECT s.firma_id, s.etap, s.etap_kadry FROM statusy_miesieczne s "
@@ -92,13 +93,14 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
             f"WHERE s.miesiac = %s AND {ACTIVE_COMPANY_SQL.replace('status', 'f.status')}",
             (month,),
         ):
-            values = {row[1] or 'Brak', row[2] or 'Brak'}
+            values = {row[1], row[2]} - {'Brak', None, ''}
+            companies_with_stage += bool(values)
             for value in values:
                 if value in stages:
                     stages[value] += 1
             if 'Wysłane wyniki' in values:
                 sent_companies.add(row[0])
-        stages["Brak"] = max(data["firmy_aktywne"] - sum(v for k, v in stages.items() if k != "Brak"), 0)
+        stages["Brak"] = max(data["firmy_aktywne"] - companies_with_stage, 0)
         data["etapy"] = stages
         data["wyslane_wyniki"] = len(sent_companies)
         data["do_zaksiegowania"] = int(stages.get("Zatwierdzone", 0))

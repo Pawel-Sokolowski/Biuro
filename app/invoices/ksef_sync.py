@@ -17,7 +17,7 @@ from psycopg.types.json import Jsonb
 
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_conn import get_conn
-from app.db.dao_invoices import _reserve_number, list_issued_without_ksef, set_invoice_number, set_ksef_number
+from app.db.dao_invoices import _reserve_number, link_imported_corrections, list_issued_without_ksef, set_invoice_number, set_ksef_number
 from app.invoices.ksef_client import ENVIRONMENTS, KsefClient, KsefError
 from app.utils.crypto import decrypt_password, encrypt_password
 from app.utils.parsing import normalize_identifier as _digits
@@ -30,8 +30,13 @@ ENV_KEY = "ksef_srodowisko"
 # API ogranicza zakres dat pojedynczego zapytania
 WINDOW_DAYS = 90
 BATCH_EXPORT_THRESHOLD = 10
-CORRECTION_KINDS = {"KOR", "KOR_ZAL", "KOR_ROZ"}
-SUPPORTED_KINDS = {"VAT"} | CORRECTION_KINDS
+INVOICE_KINDS = {
+    "VAT": "faktura",
+    "ZAL": "zaliczkowa",
+    "KOR": "korekta",
+    "KOR_ZAL": "korekta",
+    "KOR_ROZ": "korekta",
+}
 
 
 def _valid_ksef_number(value: Any) -> str:
@@ -135,7 +140,11 @@ def parse_fa3_invoice(xml: str, *, allow_buyer_without_nip=False) -> Dict[str, A
     address_pol = _child(address, "AdresPol")
     if address_pol is None:
         address_pol = address
-    due = _text(_child(fa, "TerminPlatnosci"), "Termin")
+    payment = _child(fa, "Platnosc")
+    due = (_text(_child(payment, "TerminPlatnosci"), "Termin")
+           or _text(_child(fa, "TerminPlatnosci"), "Termin"))
+    account = (_text(_child(payment, "RachunekBankowy"), "NrRB")
+               or _text(_child(fa, "RachunekBankowy"), "NrRB"))
     originals = [element for element in fa if _local_name(element) == "DaneFaKorygowanej"]
     original = originals[0] if len(originals) == 1 else None
     return {
@@ -148,7 +157,7 @@ def parse_fa3_invoice(xml: str, *, allow_buyer_without_nip=False) -> Dict[str, A
         "seller_email": _text(_child(seller, "DaneKontaktowe"), "Email"),
         "buyer_email": _text(_child(buyer, "DaneKontaktowe"), "Email"),
         "seller_address": " ".join(filter(None, (_text(_child(seller, "Adres"), "AdresL1"), _text(_child(seller, "Adres"), "AdresL2")))),
-        "account": _text(_child(fa, "RachunekBankowy"), "NrRB"),
+        "account": account,
         "buyer_country": _text(address_pol, "KodKraju", "PL"),
         "buyer_address": _text(address_pol, "AdresL1"), "buyer_address_2": _text(address_pol, "AdresL2"),
         "net": total_net.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "gross": total_gross,
@@ -159,29 +168,6 @@ def parse_fa3_invoice(xml: str, *, allow_buyer_without_nip=False) -> Dict[str, A
         "corrected_issue_date": _text(original, "DataWystFaKorygowanej"),
         "currency": _text(fa, "KodWaluty", "PLN"),
     }
-
-
-def _link_imported_corrections(conn, owner_column, owner_id):
-    # Keep ambiguous references pending. Prefer a KSeF ID over a local number.
-    conn.execute(f"""
-        WITH matched AS (
-            SELECT c.id, min(i.id) AS original_id
-            FROM faktury c
-            JOIN faktury i ON i.{owner_column}=c.{owner_column} AND i.id<>c.id
-                 AND i.cancelled_at IS NULL AND i.rodzaj<>'proforma'
-                 AND CASE WHEN c.ksef_correction_origin ? 'ksef_number'
-                          THEN i.ksef_numer = c.ksef_correction_origin->>'ksef_number'
-                          ELSE lower(trim(i.numer)) = lower(c.ksef_correction_origin->>'number')
-                               AND (NOT (c.ksef_correction_origin ? 'issue_date') OR
-                                    i.data_wystawienia = c.ksef_correction_origin->>'issue_date')
-                     END
-            WHERE c.{owner_column}=%s AND c.rodzaj='korekta' AND c.cancelled_at IS NULL
-              AND c.korygowana_faktura_id IS NULL AND c.ksef_correction_origin <> '{{}}'::jsonb
-            GROUP BY c.id HAVING count(*)=1
-        )
-        UPDATE faktury c SET korygowana_faktura_id=m.original_id
-        FROM matched m WHERE c.id=m.id
-    """, (owner_id,))
 
 
 def _upsert_downloaded_invoice(
@@ -222,7 +208,7 @@ def _upsert_downloaded_invoice(
             conn.rollback()
             return ("brak_firmy" if not companies else "niejednoznaczna_firma", 0)
         company = dict(companies[0])
-        local_kind = "korekta" if data["kind"] in CORRECTION_KINDS else "faktura"
+        local_kind = INVOICE_KINDS.get(data["kind"], "faktura")
         # Kryteria mają ścisły priorytet. Łączenie ich przez OR zwracało dwa
         # różne rekordy: dokument już oznaczony numerem KSeF i lokalny dokument
         # o tym samym numerze faktury.
@@ -257,9 +243,10 @@ def _upsert_downloaded_invoice(
         if local_kind == "korekta":
             origin = Jsonb({field: value for field in ('number', 'ksef_number', 'issue_date')
                             if (value := str(data.get(f'corrected_{field}') or '').strip())})
+        company_id = company["id"] if owner_column == "firma_id" else None
+        contractor_id = company["id"] if owner_column == "kontrahent_id" else None
         values = (
-            company["id"] if owner_column == "firma_id" else None,
-            company["id"] if owner_column == "kontrahent_id" else None,
+            company_id, contractor_id,
             data["month"], float(data["net"]), float(data["gross"]),
             data["issue_date"], data["sale_date"], data["due_date"],
             company.get("nazwa_skrocona") or data["buyer_name"], data["buyer_name"], address,
@@ -300,7 +287,7 @@ def _upsert_downloaded_invoice(
                     'wystawiona', to_char(now(), 'YYYY-MM-DD HH24:MI:SS')) RETURNING id
             """, values + (ksef_date,)).fetchone()[0]
             action = "utworzone"
-        _link_imported_corrections(conn, owner_column, company['id'])
+        link_imported_corrections(conn, company_id=company_id, contractor_id=contractor_id)
         conn.commit()
         return action, int(invoice_id)
     except Exception:
@@ -365,6 +352,8 @@ def _already_imported_ksef_numbers(numbers: List[str], *, force=False) -> set[st
         return set()
     conn = get_conn()
     try:
+        conn.execute("SELECT pg_advisory_xact_lock(748202)")
+        link_imported_corrections(conn, ksef_numbers=numbers)
         rows = conn.execute(
             "SELECT ksef_numer FROM faktury_kosz WHERE ksef_numer = ANY(%s) AND restored_at IS NULL "
             "UNION ALL SELECT ksef_numer FROM faktury WHERE NOT %s AND ksef_numer = ANY(%s) "
@@ -373,6 +362,7 @@ def _already_imported_ksef_numbers(numbers: List[str], *, force=False) -> set[st
             "AND (rodzaj <> 'korekta' OR korygowana_faktura_id IS NOT NULL OR ksef_correction_origin IS NOT NULL)",
             (numbers, force, numbers),
         ).fetchall()
+        conn.commit()
         return {row["ksef_numer"] for row in rows if row["ksef_numer"]}
     finally:
         conn.close()
@@ -508,7 +498,7 @@ def sync_issued_invoices(
             if progress:
                 progress(index, total, f"{label}: nieobsługiwana waluta")
             continue
-        if data["kind"] not in SUPPORTED_KINDS:
+        if data["kind"] not in INVOICE_KINDS:
             unmatched.append(f"{label} — typ KSeF {data['kind']} wymaga osobnego importu")
             if progress:
                 progress(index, total, f"{label}: typ {data['kind']} pominięty")

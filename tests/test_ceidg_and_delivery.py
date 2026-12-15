@@ -10,6 +10,30 @@ from tests.base import DbTestCase
 
 
 class CeidgStatusTests(unittest.TestCase):
+    def test_scheduled_check_can_retry_after_the_warehouse_is_unavailable(self):
+        from app.companies.ceidg_api import CEIDG_UNAVAILABLE, CeidgRetryLater, get_ceidg_firma_by_nip
+        companies = [
+            {"id": 8, "nip": "1234563218", "status": "Aktywne", "flag": 0},
+            {"id": 9, "nip": "5260001246", "status": "Aktywne", "flag": 0},
+        ]
+        with (patch.object(cs, 'is_check_due', return_value=True),
+              patch.object(cs, '_candidates', return_value=companies),
+              patch.object(cs, 'set_setting') as completed,
+              patch('app.companies.ceidg_api._records', side_effect=CeidgRetryLater(CEIDG_UNAVAILABLE)) as records):
+            cs.run_if_due(get_ceidg_firma_by_nip)
+            records.assert_called_once()
+            completed.assert_not_called()
+            records.side_effect = None
+            records.return_value = []
+            cs.run_if_due(get_ceidg_firma_by_nip)
+            completed.assert_called_once_with(cs.LAST_RUN_KEY, date.today().isoformat())
+
+    def test_scheduler_catches_up_after_missing_month_end_and_the_first_day(self):
+        with patch.object(cs, 'get_setting', return_value='2026-10-25'):
+            self.assertTrue(cs.is_check_due(date(2026, 11, 2)))
+        with patch.object(cs, 'get_setting', return_value='2026-11-01'):
+            self.assertFalse(cs.is_check_due(date(2026, 11, 2)))
+
     def test_removed_registration_does_not_resume_a_suspended_company(self):
         company = {"id": 8, "nip": "1234563218", "status": "Zawieszone", "flag": 1}
 
@@ -66,6 +90,22 @@ class CeidgSuspensionTests(DbTestCase):
 
         self.assertEqual(cs.check_suspensions(fetch), [])
         self.assertEqual(asked, ["1234563218"])
+
+    def test_scan_does_not_apply_a_result_after_the_company_nip_changes(self):
+        from app.db.dao_conn import get_conn
+
+        company = self._company("Firma", "1234563218")
+
+        def fetch(_nip):
+            with get_conn() as conn:
+                conn.execute("UPDATE firmy SET nip = '5260001246' WHERE id = %s", (company,))
+            return {"status": "ZAWIESZONY"}
+
+        with patch.object(cs, 'is_check_due', return_value=True), patch.object(cs, 'set_setting') as completed:
+            self.assertEqual(cs.run_if_due(fetch), [])
+            completed.assert_not_called()
+        self.assertEqual(get_company(company)["status"], "Aktywne")
+        self.assertEqual(self._tasks(company), [])
 
     def _tasks(self, firma_id):
         from app.db.dao_conn import get_conn

@@ -7,6 +7,28 @@ ERR = {"error": True, "message": "x"}
 
 
 class LookupTests(unittest.TestCase):
+    def test_ceidg_detail_rejects_an_active_result_with_another_nip(self):
+        from unittest.mock import patch
+        from app.companies.ceidg_api import get_ceidg_firma_by_nip
+
+        with patch('app.companies.ceidg_api._records', return_value=[
+            {'status': 'AKTYWNY', 'wlasciciel': {'nip': '5260001246'}},
+        ]):
+            result = get_ceidg_firma_by_nip('1234563218')
+        self.assertIn('inny NIP', result['message'])
+
+    def test_ceidg_detail_uses_the_matching_entry_even_with_missing_start_dates(self):
+        from unittest.mock import patch
+        from app.companies.ceidg_api import get_ceidg_firma_by_nip
+
+        with patch('app.companies.ceidg_api._records', return_value=[
+            {'status': 'AKTYWNY', 'wlasciciel': {'nip': '5260001246'}},
+            {'status': 'WYKREŚLONY', 'dataRozpoczecia': None, 'wlasciciel': {'nip': '1234563218'}},
+            {'status': 'ZAWIESZONY', 'dataRozpoczecia': '2026-03-01', 'wlasciciel': {'nip': '1234563218'}},
+        ]):
+            result = get_ceidg_firma_by_nip('1234563218')
+        self.assertEqual((result['nip'], result['status']), ('1234563218', 'ZAWIESZONY'))
+
     def test_api_process_uses_server_registry_keys_with_worker_configuration(self):
         import os
         from pathlib import Path

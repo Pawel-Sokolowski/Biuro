@@ -46,7 +46,8 @@ def is_check_due(today: Optional[date] = None) -> bool:
         return False
     if last is None or (today - last).days > MAX_GAP_DAYS:
         return True
-    return today.day in (1, _last_day(today))
+    checkpoint = today if today.day == _last_day(today) else today.replace(day=1)
+    return last < checkpoint
 
 
 def _candidates() -> List[Dict]:
@@ -61,7 +62,7 @@ def _candidates() -> List[Dict]:
     return [{"id": r[0], "nip": r[1], "status": r[2], "flag": int(r[3])} for r in rows]
 
 
-def _apply(firma_id: int, flag: int, status: Optional[str] = None, since: Optional[str] = None) -> None:
+def _apply(firm: Dict, flag: int, status: Optional[str] = None, since: Optional[str] = None) -> bool:
     sets, params = ["ceidg_zawieszona = %s"], [flag]
     if status is not None:
         sets.append("status = %s")
@@ -71,24 +72,31 @@ def _apply(firma_id: int, flag: int, status: Optional[str] = None, since: Option
         params.append(since)
     conn = get_conn()
     try:
-        conn.execute(f"UPDATE firmy SET {', '.join(sets)} WHERE id = %s", params + [firma_id])
+        result = conn.execute(f"""
+            UPDATE firmy SET {', '.join(sets)}
+            WHERE id = %s AND nip = %s AND COALESCE(status, 'Aktywne') = %s
+              AND COALESCE(ceidg_zawieszona, 0) = %s
+        """, params + [firm["id"], firm["nip"], firm["status"], firm["flag"]])
         conn.commit()
+        return result.rowcount == 1
     finally:
         conn.close()
 
 
 def _process(firm: Dict, data: dict) -> Optional[str]:
-    """Aktualizuje firmę wg odpowiedzi CEIDG. Zwraca "suspended"/"resumed"/None."""
+    """Aktualizuje firmę wg odpowiedzi CEIDG, jeśli kartoteka nadal pasuje do zapytania."""
     status = str(data["status"]).strip().upper()
     if status in SUSPENDED_STATUSES and not firm["flag"]:
         since = data.get("data_zawieszenia") or date.today().isoformat()
         moved = firm["status"] == "Aktywne"
-        _apply(firm["id"], 1, "Zawieszone" if moved else None, since)
+        if not _apply(firm, 1, "Zawieszone" if moved else None, since):
+            return "stale"
         if moved:
             notify_company_suspended(firm["id"])
         return "suspended"
     if status == "AKTYWNY" and firm["flag"]:
-        _apply(firm["id"], 0, "Aktywne" if firm["status"] == "Zawieszone" else None)
+        if not _apply(firm, 0, "Aktywne" if firm["status"] == "Zawieszone" else None):
+            return "stale"
         notify_company_resumed(firm["id"])
         return "resumed"
     return None
@@ -100,11 +108,17 @@ def check_ceidg_state(fetch: Optional[Callable[[str], dict]] = None) -> Tuple[Li
     oba zdarzenia tworzą zadania-powiadomienia. Zawieszenie usług (uslugi_zawieszone)
     jest niezależne i tu się go nie ruszą. Firmy zawieszone ręcznie nie wracają same.
     Zwraca (id zawieszonych, id odwieszonych)."""
+    suspended, resumed, _ = _scan_ceidg(fetch)
+    return suspended, resumed
+
+
+def _scan_ceidg(fetch):
     if fetch is None:
         from app.companies.ceidg_api import get_ceidg_firma_by_nip as fetch
 
     suspended: List[int] = []
     resumed: List[int] = []
+    complete = True
     for firm in _candidates():
         nip = "".join(ch for ch in str(firm["nip"]) if ch.isdigit())
         if len(nip) != 10:
@@ -113,15 +127,23 @@ def check_ceidg_state(fetch: Optional[Callable[[str], dict]] = None) -> Tuple[Li
             data = fetch(nip)
         except Exception:
             logger.warning("CEIDG: błąd zapytania dla firmy %s", firm["id"], exc_info=True)
+            complete = False
             continue
         if not data or data.get("error") or not data.get("status"):
+            if not data or not data.get("not_found"):
+                complete = False
+            if data and data.get("retry_later"):
+                logger.warning("CEIDG: %s", data.get("message") or "Odczyt przerwany. Spróbuj ponownie później.")
+                break
             continue
         outcome = _process(firm, data)
         if outcome == "suspended":
             suspended.append(firm["id"])
         elif outcome == "resumed":
             resumed.append(firm["id"])
-    return suspended, resumed
+        elif outcome == "stale":
+            complete = False
+    return suspended, resumed, complete
 
 
 @office_endpoint('app.utils.ceidg_suspension.check_company_ceidg')
@@ -151,7 +173,10 @@ def check_company_ceidg(firma_id: int, fetch: Optional[Callable[[str], dict]] = 
     state = DISPLAY_STATES.get(status)
     if state is None:
         return {"state": None, "change": None, "error": f"CEIDG zwrócił nieobsługiwany status „{status}”."}
-    return {"state": state, "change": _process(firm, data), "error": None, "raw": status}
+    change = _process(firm, data)
+    if change == "stale":
+        return {"state": None, "change": None, "error": "Dane firmy zmieniły się podczas odczytu. Sprawdź ponownie."}
+    return {"state": state, "change": change, "error": None, "raw": status}
 
 
 def check_suspensions(fetch: Optional[Callable[[str], dict]] = None) -> List[int]:
@@ -171,8 +196,9 @@ def run_if_due(fetch: Optional[Callable[[str], dict]] = None) -> Optional[List[i
             load_environment()
             if not ceidg_settings()[0]:
                 return None
-        marked = check_suspensions(fetch)
-        set_setting(LAST_RUN_KEY, date.today().isoformat())
+        marked, _, complete = _scan_ceidg(fetch)
+        if complete:
+            set_setting(LAST_RUN_KEY, date.today().isoformat())
         return marked
     finally:
         _lock.release()

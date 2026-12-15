@@ -7,11 +7,16 @@ import requests
 from app.companies.company_names import clean_company_name
 from app.companies.address_parsing import split_street_address
 from app.utils.env_config import load_environment
+from app.utils.parsing import normalize_identifier
 
 load_environment()
 
 DEFAULT_CEIDG_URL = "https://dane.biznes.gov.pl/api/ceidg/v3"
 CEIDG_UNAVAILABLE = "Hurtownia danych CEIDG jest czasowo niedostępna. Spróbuj ponownie później."
+
+
+class CeidgRetryLater(ValueError):
+    """The remaining requests in the current batch would hit the same service error."""
 
 
 def ceidg_settings():
@@ -32,13 +37,15 @@ def _records(path, params, result_key):
         response = requests.get(f"{base_url}/{path}", params=params, headers={"Authorization": "Bearer " + key},
                                 timeout=10)
     except requests.RequestException:
-        raise ValueError("Brak połączenia z CEIDG z procesu Biuro. Sprawdź dostęp do rejestru i CEIDG_BASE_URL.") from None
+        raise CeidgRetryLater("Brak połączenia z CEIDG z procesu Biuro. Sprawdź dostęp do rejestru i CEIDG_BASE_URL.") from None
     if response.status_code in (401, 403):
-        raise ValueError(f"CEIDG odrzucił klucz API (HTTP {response.status_code}).")
+        raise CeidgRetryLater(f"CEIDG odrzucił klucz API (HTTP {response.status_code}).")
     if response.status_code == 204:
         return []
     if response.status_code == 503:
-        raise ValueError(CEIDG_UNAVAILABLE)
+        raise CeidgRetryLater(CEIDG_UNAVAILABLE)
+    if response.status_code == 429:
+        raise CeidgRetryLater("CEIDG ogranicza liczbę zapytań (HTTP 429). Spróbuj ponownie później.")
     if response.status_code != 200:
         raise ValueError(f"CEIDG zwrócił błąd HTTP {response.status_code}.")
     try:
@@ -46,7 +53,7 @@ def _records(path, params, result_key):
     except ValueError:
         body = " ".join(unescape(response.text).casefold().split())
         if "hurtownia danych jest czasowo niedostępna" in body:
-            raise ValueError(CEIDG_UNAVAILABLE) from None
+            raise CeidgRetryLater(CEIDG_UNAVAILABLE) from None
         if "text/html" in response.headers.get("Content-Type", "").lower() or body.startswith(("<html", "<!doctype html")):
             raise ValueError("CEIDG zwrócił stronę HTML (HTTP 200). Sprawdź CEIDG_BASE_URL.") from None
         raise ValueError("CEIDG zwrócił odpowiedź w nieprawidłowym formacie. Sprawdź CEIDG_BASE_URL.") from None
@@ -100,25 +107,27 @@ def get_ceidg_civil_partners(nip_sc: str):
 def get_ceidg_firma_by_nip(nip: str):
     try:
         firma_list = _records("firma", {"nip": nip}, "firma")
+    except CeidgRetryLater as exc:
+        return {"error": True, "message": str(exc), "retry_later": True}
     except ValueError as exc:
         return {"error": True, "message": str(exc)}
     if not firma_list:
-        return {"error": True, "message": "Nie znaleziono firmy o podanym NIP w CEIDG."}
+        return {"error": True, "not_found": True, "message": "Nie znaleziono firmy o podanym NIP w CEIDG."}
 
-    # wybór wpisu aktywnego
-    f = None
-    for firma in firma_list:
-        if firma.get("status") == "AKTYWNY":
-            f = firma
-            break
-
-    # jeśli brak aktywnego → wybierz najnowszy po dacie rozpoczęcia
+    expected_nip = normalize_identifier(nip)
+    identified = []
+    for record in firma_list:
+        owner = record.get("wlasciciel")
+        owner_nip = owner.get("nip") if isinstance(owner, dict) else None
+        if returned_nip := normalize_identifier(owner_nip or record.get("nip")):
+            identified.append((returned_nip, record))
+    if identified:
+        firma_list = [record for returned_nip, record in identified if returned_nip == expected_nip]
+        if not firma_list:
+            return {"error": True, "message": "CEIDG zwrócił inny NIP niż wyszukiwany."}
+    f = next((record for record in firma_list if record.get("status") == "AKTYWNY"), None)
     if f is None:
-        f = sorted(
-            firma_list,
-            key=lambda x: x.get("dataRozpoczecia", "1900-01-01"),
-            reverse=True
-        )[0]
+        f = max(firma_list, key=lambda record: str(record.get("dataRozpoczecia") or ""))
 
     dz = f.get("adresDzialalnosci") or {}
     ko = f.get("adresKorespondencyjny") or {}
@@ -147,13 +156,15 @@ def get_ceidg_firma_by_nip(nip: str):
     pkd_list = f.get("pkd", []) or []
     pkd_codes = [p.get("kod") for p in pkd_list if p.get("kod")]
 
-    owner = f.get("wlasciciel") or {}
+    owner = f.get("wlasciciel")
+    if not isinstance(owner, dict):
+        owner = {}
     return {
         "id": f.get("id"),
         "nazwa": clean_company_name(f.get("nazwa")),
         "imie": owner.get("imie") or owner.get("imiona"),
         "nazwisko": owner.get("nazwisko"),
-        "nip": owner.get("nip"),
+        "nip": owner.get("nip") or f.get("nip"),
         "regon": owner.get("regon"),
         "pkd": pkd_codes,
         "data_rozpoczecia": f.get("dataRozpoczecia"),

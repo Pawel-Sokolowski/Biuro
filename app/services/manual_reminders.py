@@ -4,6 +4,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from app.db.dao_conn import get_conn
+from app.db.dao_payments import bank_statement_imported_on
 from app.security.authorization import allowed_tabs, assigned_company_ids, can_manage_invoices
 from app.email.email_storage import get_email_accounts_for_employee
 from app.invoices.invoice_delivery import parse_recipients
@@ -14,12 +15,14 @@ from .reminder_recipients import document_recipients
 
 def _document_company(conn, target_id, month):
     company = conn.execute('''SELECT f.nazwa,f.adres_email,f.forma_dzialalnosci,s.dokumenty_dostarczone,
-        f.dzien_dostarczania_dokumentow,
+        f.dzien_dostarczania_dokumentow,f.bez_przypomnien_o_dokumentach,
         ARRAY(SELECT c.email FROM company_contacts c WHERE c.firma_id=f.id ORDER BY c.id) AS contact_emails
         FROM firmy f LEFT JOIN statusy_miesieczne s ON s.firma_id=f.id AND s.miesiac=%s
         WHERE f.id=%s''', (month,target_id)).fetchone()
     if not company:
         raise ValueError('Firma nie istnieje.')
+    if company['bez_przypomnien_o_dokumentach']:
+        raise ValueError('Przypomnienia o dostarczeniu dokumentów są wyłączone dla tej firmy.')
     if company['dokumenty_dostarczone']:
         raise ValueError('Komplet dokumentów za wybrany miesiąc jest już oznaczony jako dostarczony.')
     return company
@@ -121,6 +124,8 @@ def send(plan, actor_id, message):
         if plan['kind'] == 'documents':
             _document_company(conn, plan['target_id'], plan['month'])
         else:
+            if not bank_statement_imported_on(conn, today):
+                raise ValueError('Zaimportuj dzisiejszy wyciąg bankowy przed wysłaniem przypomnienia o płatności.')
             current = next(_candidates(conn, 'payments', now, plan['target_id']), None)
             if not current or current['pozostalo'] != fresh['context']['pozostalo']:
                 raise ValueError('Saldo faktury zmieniło się. Otwórz ponownie przypomnienie.')

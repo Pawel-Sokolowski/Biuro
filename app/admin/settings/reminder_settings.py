@@ -26,7 +26,8 @@ class RuleEditor(QGroupBox):
             note.setWordWrap(True)
             form.addRow(note)
         else:
-            note = QLabel('Termin z pola „Termin płatności”. Tylko wystawione, nieanulowane faktury '
+            note = QLabel('Przypomnienia po zaimportowaniu wyciągu bankowego w dniu wysyłki. '
+                          'Termin z pola „Termin płatności”. Tylko wystawione, nieanulowane faktury '
                           'i zaliczkowe z dodatnim saldem. Zapłata zatrzymuje przypomnienia.')
             note.setWordWrap(True)
             form.addRow(note)

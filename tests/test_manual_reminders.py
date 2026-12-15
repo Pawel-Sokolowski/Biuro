@@ -109,6 +109,17 @@ class ManualReminderTests(DbTestCase):
             send(plan,self.admin,self.message(plan))
         self.sender.assert_not_called()
 
+    def test_disabling_document_reminders_blocks_an_existing_preview(self):
+        from app.db.dao_companies import save_company
+
+        plan = prepare('documents', self.company, self.admin, '2026-10')
+        save_company({'id': self.company, 'bez_przypomnien_o_dokumentach': 1})
+        with self.assertRaisesRegex(ValueError, 'są wyłączone'):
+            send(plan, self.admin, self.message(plan))
+        with self.assertRaisesRegex(ValueError, 'są wyłączone'):
+            prepare('documents', self.company, self.admin, '2026-10')
+        self.sender.assert_not_called()
+
     def test_completion_while_waiting_for_send_lock_blocks_smtp(self):
         from app.services.manual_reminders import lock_day
 
@@ -139,6 +150,19 @@ class ManualReminderTests(DbTestCase):
         with self.assertRaises(ValueError):
             send(plan,self.admin,self.message(plan))
         self.sender.assert_not_called()
+
+    def test_payment_send_requires_todays_statement_even_after_preview(self):
+        from app.db.dao_app_settings import set_setting
+        from app.db.dao_payments import LAST_BANK_STATEMENT_IMPORT_DAY
+
+        plan = prepare('payments', self.invoice(), self.admin)
+        set_setting(LAST_BANK_STATEMENT_IMPORT_DAY, '2026-11-11')
+        with self.assertRaisesRegex(ValueError, 'Zaimportuj dzisiejszy wyciąg'):
+            send(plan, self.admin, self.message(plan))
+        self.sender.assert_not_called()
+
+        set_setting(LAST_BANK_STATEMENT_IMPORT_DAY, '2026-11-12')
+        self.assertTrue(send(plan, self.admin, self.message(plan))['ok'])
 
     def test_lost_module_or_sender_access_and_changed_contact_prevent_delivery(self):
         with patch('app.services.manual_reminders.allowed_tabs',return_value=[]),self.assertRaises(PermissionError):

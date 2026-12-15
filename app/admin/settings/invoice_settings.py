@@ -5,11 +5,12 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QCheckBox, QComboBox,
-    QPushButton, QMessageBox, QHBoxLayout, QLineEdit, QSpinBox, QFileDialog, QFormLayout
+    QPushButton, QMessageBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QSpinBox, QFileDialog, QFormLayout
 )
 from PyQt6.QtGui import QFont
 
 from app.admin.global_settings_logic import GlobalSettingsLogic
+from app.documents.contract_pack import CONTRACT_FOOTER_KEY, contract_footer_lines, read_contract_footer
 from app.security.authorization import is_administrator
 from app.utils.payment_terms import (
     DAY_OF_MONTH_KEY, DAYS_KEY, MODE_DAY_OF_MONTH, MODE_DAYS, MODE_KEY,
@@ -69,6 +70,14 @@ class InvoiceSettings(QWidget):
             seller_form.addRow(label, field)
         layout.addWidget(QLabel("Dane sprzedawcy na fakturze i PDF:"))
         layout.addLayout(seller_form)
+
+        self.contract_footer = QPlainTextEdit(self.logic.get_setting(CONTRACT_FOOTER_KEY) or "")
+        self.contract_footer.setPlaceholderText("Pełna nazwa biura\nSąd, KRS i kapitał\nFunkcja oraz imię i nazwisko podpisującego")
+        self.contract_footer.setFixedHeight(90)
+        seller_form.addRow("Stopka umów:", self.contract_footer)
+        import_footer = QPushButton("Wczytaj stopkę z DOCX…")
+        import_footer.clicked.connect(self._import_contract_footer)
+        seller_form.addRow(import_footer)
 
         layout.addWidget(QLabel("Wzór numeracji nowych faktur:"))
         self.number_pattern = QLineEdit(self.logic.get_setting(NUMBER_KEY) or NUMBER_DEFAULT)
@@ -298,6 +307,23 @@ class InvoiceSettings(QWidget):
         self.logo_data = ""
         self.logo_status.setText("Brak logo")
 
+    def _import_contract_footer(self):
+        from zipfile import BadZipFile
+        from docx.opc.exceptions import PackageNotFoundError
+        from lxml.etree import XMLSyntaxError
+
+        path, _ = QFileDialog.getOpenFileName(self, "Wybierz wzór z kompletną stopką", "", "Dokumenty Word (*.docx)")
+        if not path:
+            return
+        try:
+            footer = read_contract_footer(path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Stopka umów", str(exc))
+        except (BadZipFile, PackageNotFoundError, XMLSyntaxError, KeyError, OSError):
+            QMessageBox.warning(self, "Stopka umów", "Nie udało się odczytać dokumentu Word.")
+        else:
+            self.contract_footer.setPlainText(footer)
+
     def _get_flag_value(self, *keys: str) -> str:
         for key in keys:
             val = self.logic.get_setting(key)
@@ -322,6 +348,10 @@ class InvoiceSettings(QWidget):
             self.number_preview.setText(str(exc))
 
     def _save(self):
+        footer = contract_footer_lines(self.contract_footer.toPlainText())
+        if footer and len(footer) != 3:
+            QMessageBox.warning(self, "Stopka umów", "Wprowadź trzy wiersze stopki lub wczytaj ją z DOCX.")
+            return
         template = self.number_pattern.text().strip()
         try:
             render_number(template, "FV", date.today())
@@ -383,6 +413,7 @@ class InvoiceSettings(QWidget):
         self.logic.set_setting(URL_TEMPLATE_KEY, self.ksef_url.text().strip() or DEFAULT_URL_TEMPLATE)
         for key, field in self.seller_fields.items():
             self.logic.set_setting(key, field.text().strip())
+        self.logic.set_setting(CONTRACT_FOOTER_KEY, "\n".join(footer))
         self.logic.set_setting("faktury_logo_data", self.logo_data)
 
         QMessageBox.information(self, "OK", "Ustawienia faktur zapisane.")

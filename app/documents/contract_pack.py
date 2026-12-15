@@ -18,13 +18,16 @@ import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from docx import Document
+from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 from docx.image.exceptions import UnrecognizedImageError
 from docx.shared import Inches, Pt
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PyPdfError
 
 TEMPLATES = Path(__file__).with_name('templates')
+CONTRACT_FOOTER_KEY = 'faktury_stopka_umowy'
 STATIC_PDFS = {}
 DOCUMENTS = (
     ('00_framework', 'Umowa ramowa', True),
@@ -105,6 +108,7 @@ def office_context():
     result['office_address'] = ', '.join(v for v in (result['office_street'], result['office_postal']) if v)
     result['office_email'] = office_email()
     result['office_logo'] = get_setting('faktury_logo_data') or ''
+    result['office_contract_footer'] = get_setting(CONTRACT_FOOTER_KEY) or ''
     return result
 
 
@@ -153,6 +157,56 @@ def _replace(paragraph, old, new):
             return
 
 
+def _footer_parts(document):
+    for relation in document.part.rels.values():
+        if relation.reltype == RELATIONSHIP_TYPE.FOOTER and not relation.is_external:
+            yield relation.target_part.element
+
+
+def contract_footer_lines(value):
+    return tuple(line.strip() for line in str(value or '').splitlines() if line.strip())
+
+
+def read_contract_footer(path):
+    """Read the three text lines of an office footer, skipping Word fields."""
+    document = Document(path)
+    candidates = set()
+    field_tags = {qn(tag) for tag in ('w:instrText', 'w:fldChar', 'w:fldSimple')}
+    for footer in _footer_parts(document):
+        texts = []
+        for element in footer.iter(qn('w:p')):
+            if any(node.tag in field_tags for node in element.iter()):
+                continue
+            texts.append(''.join(node.text or '' for node in element.iter(qn('w:t'))))
+        lines = contract_footer_lines('\n'.join(texts))
+        if len(lines) == 3:
+            candidates.add(lines)
+    if len(candidates) != 1:
+        raise ValueError('Wybierz DOCX z jedną trzywierszową stopką danych biura.')
+    return '\n'.join(candidates.pop())
+
+
+def _prepare_footer(template, context):
+    representative = str(context['office_representative'] or '').strip()
+    lines = contract_footer_lines(context.get('office_contract_footer'))
+    if len(lines) != 3:
+        lines = (context['office_name'], context['office_legal_footer'],
+                 f'Reprezentant: {representative}' if representative else '')
+    markers = ('{{ office_name }}', '{{ office_legal_footer }}', 'Reprezentant: {{ office_representative }}')
+    replacements = {}
+    for index, (marker, value) in enumerate(zip(markers, lines), start=1):
+        key = f'contract_footer_line_{index}'
+        context[key] = value
+        replacements[marker] = '{{ ' + key + ' }}'
+
+    document = template.get_docx()
+    for footer in _footer_parts(document):
+        for element in footer.iter(qn('w:p')):
+            caption = ''.join(node.text or '' for node in element.iter(qn('w:t'))).strip()
+            if caption in replacements:
+                _replace(Paragraph(element, document), caption, replacements[caption])
+
+
 def _check(element, selected):
     # Word's content-control checkbox stores both a state and its printed glyph.
     for control in element.iter(qn('w:sdt')):
@@ -192,6 +246,7 @@ def fill_template(key, data, destination):
         partner['name'] = ' '.join(str(partner.get(k) or '') for k in ('imie_pierwsze','nazwisko')).strip()
         context[f'partner_{index+1}'] = partner
     template = DocxTemplate(TEMPLATES / (key + '.docx'))
+    _prepare_footer(template, context)
     template.render(context, autoescape=True)
     rendered = BytesIO()
     template.save(rendered)

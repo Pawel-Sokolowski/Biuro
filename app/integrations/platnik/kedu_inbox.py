@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import sys
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 from xml.etree import ElementTree as ET
@@ -199,4 +200,7 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
     main()

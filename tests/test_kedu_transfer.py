@@ -1,5 +1,8 @@
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
@@ -85,6 +88,11 @@ class KeduReceiverTests(TestCase):
         self.assertEqual([row['declaration'] for row in result], ['01', '02'])
         with self.assertRaisesRegex(ValueError, 'DTD'):
             inspect_batch(b'<!DOCTYPE KEDU [<!ENTITY x "example">]><KEDU/>', '5.7')
+
+    def test_command_help_works_with_a_windows_1252_output_stream(self):
+        run = subprocess.run([sys.executable, '-m', 'app.integrations.platnik.kedu_inbox', '--help'],
+                             env={**os.environ, 'PYTHONIOENCODING': 'cp1252'}, capture_output=True, check=True)
+        self.assertIn('Płatnika', run.stdout.decode('utf-8'))
 
 
 class KeduRouteTests(TestCase):

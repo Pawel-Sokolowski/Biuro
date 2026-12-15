@@ -6,6 +6,7 @@ Użycie:  python run_tests.py            (wszystkie testy)
     python run_tests.py --shards 3 --shard 0
 
 Log trafia do katalogu logs/tests/ (plik z datą oraz test_results_latest.log).
+Przy podziale testów nazwy logów zawierają numer części i liczbę części.
 Kod wyjścia: 0 gdy wszystkie testy przeszły, 1 gdy którykolwiek zawiódł.
 """
 from __future__ import annotations
@@ -69,8 +70,9 @@ def main(argv: list[str]) -> int:
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    log_path = LOG_DIR / f"test_results_{stamp}.log"
-    latest_path = LOG_DIR / "test_results_latest.log"
+    shard_suffix = f"_shard-{args.shard}-of-{args.shards}" if args.shards > 1 else ""
+    log_path = LOG_DIR / f"test_results_{stamp}{shard_suffix}.log"
+    latest_path = LOG_DIR / f"test_results_latest{shard_suffix}.log"
 
     lines: list[str] = [f"Uruchomienie testów: {datetime.now():%Y-%m-%d %H:%M:%S}",
                         f"Python: {sys.executable}", f"Pliki testowe: {len(modules)}", "=" * 70]

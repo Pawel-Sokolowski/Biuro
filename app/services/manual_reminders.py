@@ -1,4 +1,5 @@
 """Reviewed, one-off reminders from monthly/invoice views."""
+import logging
 from app.remote.boundary import endpoint as office_endpoint
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -9,8 +10,11 @@ from app.security.authorization import allowed_tabs, assigned_company_ids, can_m
 from app.email.email_storage import get_email_accounts_for_employee
 from app.invoices.invoice_delivery import parse_recipients
 from app.utils.months import document_deadline, month_bounds
+from app.utils.request_cache import request_scope
 from .email_reminders import FIELDS, load_settings, _candidates, _civil_recipient
 from .reminder_recipients import document_recipients
+
+logger = logging.getLogger(__name__)
 
 
 def _document_company(conn, target_id, month):
@@ -28,12 +32,22 @@ def _document_company(conn, target_id, month):
     return company
 
 
-def _review_data(conn, kind, target_id, actor_id, month, now):
-    if type(target_id) is not int or target_id<=0:
-        raise ValueError('Wybierz firmę albo fakturę.')
+def _check_access(kind, target_id, actor_id):
     if kind == 'documents':
         if 'Widok miesięczny' not in allowed_tabs(actor_id) or target_id not in assigned_company_ids(actor_id):
             raise PermissionError('Brak dostępu do widoku miesięcznego firmy.')
+    elif kind == 'payments':
+        if not can_manage_invoices(actor_id):
+            raise PermissionError('Brak dostępu do faktur.')
+    else:
+        raise ValueError('Nieprawidłowy rodzaj przypomnienia.')
+
+
+def _review_data(conn, kind, target_id, actor_id, month, now):
+    if type(target_id) is not int or target_id <= 0:
+        raise ValueError('Wybierz firmę albo fakturę.')
+    _check_access(kind, target_id, actor_id)
+    if kind == 'documents':
         try:
             period = date.fromisoformat(str(month)+'-01')
         except ValueError:
@@ -49,9 +63,7 @@ def _review_data(conn, kind, target_id, actor_id, month, now):
         except ValueError:
             raise ValueError(f"Firma {company['nazwa']}: popraw adres do przypomnień o dokumentach.") from None
         candidate = {'target': f'{target_id}:{month}', 'due': due, 'firma': company['nazwa'], 'miesiac': month}
-    elif kind == 'payments':
-        if not can_manage_invoices(actor_id):
-            raise PermissionError('Brak dostępu do faktur.')
+    else:
         candidate = next(_candidates(conn, kind, now, target_id), None)
         if not candidate:
             raise ValueError('Wybierz wystawioną, nieanulowaną fakturę lub fakturę zaliczkową z kwotą do zapłaty i terminem płatności.')
@@ -63,8 +75,6 @@ def _review_data(conn, kind, target_id, actor_id, month, now):
             recipients = parse_recipients(candidate['email']) if candidate['email'] else []
         except ValueError:
             raise ValueError(f"Firma {candidate['firma']}: nieprawidłowy adres odbiorcy przypomnienia. Popraw e-mail kontaktowy lub adres do faktur w danych firmy.") from None
-    else:
-        raise ValueError('Nieprawidłowy rodzaj przypomnienia.')
     values = {key: str(candidate.get(key, '')) for key in FIELDS}
     values['termin'] = candidate['due'].isoformat()
     return {'kind': kind, 'target_id': target_id, 'target': candidate['target'], 'month': month,
@@ -89,19 +99,24 @@ def _check_review(reviewed, current):
         raise ValueError('Dane firmy lub faktury zmieniły się. Otwórz ponownie przypomnienie.')
 
 
-@office_endpoint('app.services.manual_reminders.send')
-def send(plan, actor_id, message):
+def _check_sender(account_id, actor_id):
     from app.email.signature import default_sender_id
 
-    # Check eligibility, reviewed contact details and sender access again.
-    fresh = prepare(plan['kind'],plan['target_id'],actor_id,plan['month'])
-    _check_review(plan, fresh)
     sender_id = default_sender_id()
     if sender_id is None:
         raise ValueError('Ustaw główne konto do wysyłania w ustawieniach kont e-mail.')
-    if (message.get('account_id') != sender_id
+    if (account_id != sender_id
             or sender_id not in {account['id'] for account in get_email_accounts_for_employee(actor_id)}):
         raise PermissionError('Przypomnienie wymaga dostępu do aktualnego głównego konta do wysyłania.')
+
+
+@office_endpoint('app.services.manual_reminders.send')
+def send(plan, actor_id, message):
+    # Check eligibility, reviewed contact details and sender access again.
+    fresh = prepare(plan['kind'], plan['target_id'], actor_id, plan['month'])
+    _check_review(plan, fresh)
+    account_id = message.get('account_id')
+    _check_sender(account_id, actor_id)
     cc, bcc = message.get('cc') or None, message.get('bcc') or None
     if plan['kind'] == 'documents':
         from app.email.address_book import normalize_email
@@ -149,11 +164,20 @@ def send(plan, actor_id, message):
         conn.execute('''INSERT INTO audit_log(tabela,rekord_id,akcja,uzytkownik_id,szczegoly)
             VALUES ('email_reminder_log',%s,'manual_send',%s,'{}')''',(claim,actor_id))
     from app.email.email_actions import send_email_smtp_outcome
-    if datetime.now(zone).date() != today:
-        outcome, info = 'failed_before_send', date_changed
+    try:
+        with request_scope():
+            _check_access(plan['kind'], plan['target_id'], actor_id)
+            _check_sender(account_id, actor_id)
+        if datetime.now(zone).date() != today:
+            raise ValueError(date_changed)
+    except (PermissionError, ValueError) as exc:
+        outcome, info = 'failed_before_send', str(exc)
+    except Exception:
+        logger.exception('Nie udało się potwierdzić dostępu przed wysłaniem przypomnienia.')
+        outcome, info = 'failed_before_send', 'Nie udało się potwierdzić dostępu. Spróbuj ponownie.'
     else:
         try:
-            outcome,info = send_email_smtp_outcome(message['account_id'],recipients,subject,body,
+            outcome,info = send_email_smtp_outcome(account_id,recipients,subject,body,
                                                   attachments=message.get('attachments') or None,
                                                   cc=cc,bcc=bcc,
                                                   html_body=message.get('html') or None,save_copy=True)

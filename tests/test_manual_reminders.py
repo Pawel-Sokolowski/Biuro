@@ -161,6 +161,41 @@ class ManualReminderTests(DbTestCase):
                         send(plan, self.admin, self.message(plan))
                 self.sender.assert_not_called()
 
+    def test_request_cache_does_not_allow_send_after_access_is_revoked(self):
+        from app.services.manual_reminders import lock_day
+        from app.utils.request_cache import request_scope
+
+        plan = prepare('documents', self.company, self.admin, '2026-10')
+
+        def lock_and_disable(conn, kind, target, today):
+            lock_day(conn, kind, target, today)
+            with get_conn() as update:
+                update.execute('UPDATE pracownicy SET aktywny = 0 WHERE id = %s', (self.admin,))
+
+        with request_scope(), patch('app.services.manual_reminders.lock_day', side_effect=lock_and_disable):
+            result = send(plan, self.admin, self.message(plan))
+        self.assertFalse(result['ok'])
+        self.assertIn('Brak dostępu', result['info'])
+        self.sender.assert_not_called()
+
+    def test_request_cache_does_not_keep_using_the_previous_main_sender(self):
+        from app.email.signature import DEFAULT_SENDER_KEY
+        from app.services.manual_reminders import lock_day
+        from app.utils.request_cache import request_scope
+
+        plan = prepare('documents', self.company, self.admin, '2026-10')
+
+        def lock_and_change_sender(conn, kind, target, today):
+            lock_day(conn, kind, target, today)
+            with get_conn() as update:
+                update.execute('UPDATE app_settings SET wartosc = %s WHERE klucz = %s', ('100', DEFAULT_SENDER_KEY))
+
+        with request_scope(), patch('app.services.manual_reminders.lock_day', side_effect=lock_and_change_sender):
+            result = send(plan, self.admin, self.message(plan))
+        self.assertFalse(result['ok'])
+        self.assertIn('aktualnego głównego konta', result['info'])
+        self.sender.assert_not_called()
+
     def test_payment_waiting_for_lock_across_midnight_requires_a_current_statement(self):
         from datetime import timedelta
         from app.db.dao_app_settings import set_setting

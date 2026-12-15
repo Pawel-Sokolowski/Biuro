@@ -272,6 +272,19 @@ class HeaderGenerationTests(MailboxFixture):
         rows = self.fetch_headers(self.header_imap(), known_uids=None)
         self.assertEqual([row["uid"] for row in rows], ["1"])
 
+    def test_incremental_sync_loads_cached_uids_once_after_selecting_the_mailbox(self):
+        conn = self.header_imap(generation=b'11')
+        def known_uids(account_id, folder_id):
+            conn.select.assert_called_once()
+            return storage.get_known_uids(account_id, folder_id)
+
+        with mock.patch.object(email_sync, '_get_account_info', return_value={'id': 1}), \
+             mock.patch.object(email_sync, '_connect_imap', return_value=conn), \
+             mock.patch.object(email_sync, 'get_known_uids', side_effect=known_uids) as lookup:
+            self.assertEqual(email_sync.sync_folder(1, 'INBOX', full_sync=False), 1)
+        lookup.assert_called_once_with(1, self.folder)
+        self.assertEqual(storage.get_mailbox_generation(1, 'INBOX'), '11')
+
     def test_empty_search_carries_the_selected_generation(self):
         flags = {}
         self.assertEqual(self.fetch_headers(self.header_imap(empty=True), flags_out=flags), [])

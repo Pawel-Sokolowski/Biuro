@@ -21,6 +21,7 @@ from app.email.bulk_mail import (
 from app.companies.company_names import company_display_name
 from app.companies.holiday_eligibility import list_candidates
 from app.email.email_actions import send_email_smtp
+from app.email.signature import default_sender_id
 from app.monthly_view.month_picker import MonthPicker
 from app.remote.state import client
 from app.utils.background import CommandRunner, TaskRunner
@@ -299,6 +300,7 @@ class BulkMailDialog(QDialog):
 
     def _documents_changed(self, *_):
         enabled = self.document_filter.isChecked()
+        self._set_document_sender(enabled)
         self.document_month.setEnabled(enabled)
         self.batch_size.setEnabled(not enabled)
         self.pause.setEnabled(not enabled)
@@ -316,13 +318,26 @@ class BulkMailDialog(QDialog):
 
         def loaded(deadlines):
             self.document_deadlines = deadlines
-            self.document_note.setText('' if deadlines else 'Brak firm po terminie bez kompletu dokumentów.')
+            self.document_note.setText('' if deadlines else 'Brak firm do przypomnienia za wybrany miesiąc.')
             self._render()
 
         def failed(_error):
             self.document_note.setText('Nie udało się sprawdzić terminów. Wyłącz i włącz filtr, aby ponowić.')
 
         self.document_reader.submit(lambda: overdue_documents(actor_id, month), loaded, failed, key=month)
+
+    def _set_document_sender(self, enabled):
+        if enabled:
+            sender_id = default_sender_id()
+            index = next((index for index in range(self.account.count())
+                          if self.account.itemData(index)['id'] == sender_id), -1)
+            self.account.setCurrentIndex(index)
+            self.account.setToolTip('Przypomnienia o dokumentach są wysyłane z głównego konta biura.')
+        else:
+            if self.account.currentIndex() < 0 and self.account.count():
+                self.account.setCurrentIndex(0)
+            self.account.setToolTip('')
+        self.account.setEnabled(not enabled)
 
     def _visible(self):
         rows = self.companies
@@ -406,6 +421,9 @@ class BulkMailDialog(QDialog):
 
         account = self.account.currentData()
         subject, body = self.subject.text().strip(), self.body.toPlainText()
+        if self.document_filter.isChecked() and (not account or account['id'] != default_sender_id()):
+            QMessageBox.warning(self, 'Wysyłka próbna', 'Sprawdź dostęp do głównego konta do wysyłania.')
+            return
         if not account or not subject or not body.strip():
             QMessageBox.warning(self, 'Wysyłka próbna', 'Wybierz konto nadawcze i uzupełnij temat oraz treść.')
             return
@@ -478,6 +496,8 @@ class BulkMailDialog(QDialog):
         account = self.account.currentData() or {}
 
         try:
+            if self.document_filter.isChecked() and (not account or account['id'] != default_sender_id()):
+                raise ValueError('Sprawdź dostęp do głównego konta do wysyłania.')
             plan = BulkMailPlan(
                 self.actor_id,
                 account.get('id'),
@@ -592,14 +612,14 @@ class BulkMailDialog(QDialog):
                             'Raport zawiera wynik dla każdego adresu.')
         if result.get('error'):
             self.status.setText(self.status.text() + ' ' + result['error'])
-            if not result['entries']:
-                for control in self._controls:
-                    control.setEnabled(True)
-                self.document_filter.setEnabled(self._document_supported)
-                self.document_month.setEnabled(self.document_filter.isChecked())
-                self.batch_size.setEnabled(not self.document_filter.isChecked())
-                self.pause.setEnabled(not self.document_filter.isChecked())
-                self.send_button.setEnabled(True)
+        retry_documents = (self.document_filter.isChecked() and result['entries']
+                           and all(entry['status'] == 'blocked' for entry in result['entries']))
+        if retry_documents or (result.get('error') and not result['entries']):
+            for control in self._controls:
+                control.setEnabled(True)
+            self.document_filter.setEnabled(self._document_supported)
+            self._documents_changed()
+            self.send_button.setEnabled(True)
         self.details.setPlainText('\n'.join(f'{STATUS_LABELS[entry["status"]]}: {", ".join(entry["recipients"])}\n{entry["info"]}'
                                             for entry in result['entries']))
         self.details.show()

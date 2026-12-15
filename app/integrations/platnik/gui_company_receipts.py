@@ -124,20 +124,26 @@ def _selected_nip(picker, expected, engine):
     return False
 
 
-def _context_loaded(main, symbol, engine, *, checked_notices=None):
+def _context_loaded(main, symbol, engine, *, notice_attempts=None):
     pid = main.process_id()
     notice = _window(pid, 'TfKomunikatBox')
     if notice and notice.is_enabled():
-        if checked_notices is None or notice.handle not in checked_notices:
-            if checked_notices is not None:
-                checked_notices.add(notice.handle)
-            try:
-                acknowledge_correction_deadline_notice(notice, engine)
-            except Exception:
-                # The operator may close the dialog while its controls are being read.
-                live_notice = _window(pid, 'TfKomunikatBox')
-                if live_notice is not None and live_notice.handle == notice.handle:
-                    raise
+        now = monotonic()
+        if notice_attempts is not None and now < notice_attempts.get(notice.handle, 0):
+            return False
+        try:
+            acknowledged = acknowledge_correction_deadline_notice(notice, engine)
+        except ReadError:
+            # The control may be visible before its text or buttons are ready.
+            acknowledged = False
+        except Exception:
+            # The operator may close the dialog while its controls are being read.
+            live_notice = _window(pid, 'TfKomunikatBox')
+            if live_notice is not None and live_notice.handle == notice.handle:
+                raise
+            acknowledged = False
+        if notice_attempts is not None:
+            notice_attempts[notice.handle] = float('inf') if acknowledged else now + 1
         return False
     if main.is_enabled():
         title = re.fullmatch(r'płatnik\s+[-–—]\s+(.+)', label(main.window_text()))
@@ -193,8 +199,8 @@ def select_company(main, payer, engine, *, open_sent_sets=True):
     if not _selected_nip(picker, payer['nip'], engine):
         raise ReadError('ProfileMismatch', detail='Nie udało się potwierdzić NIP-u wybranego płatnika.')
     click_on_control(grid, point, double=True)
-    checked_notices = set()
-    _wait(lambda: _context_loaded(main, payer['symbol'], engine, checked_notices=checked_notices)
+    notice_attempts = {}
+    _wait(lambda: _context_loaded(main, payer['symbol'], engine, notice_attempts=notice_attempts)
           and not _window(pid, 'TfWybierzPlatnika'),
           'Płatnik nie potwierdził zmiany płatnika. Zamknij komunikat i sprawdź nazwę płatnika w głównym oknie.',
           timeout=45)

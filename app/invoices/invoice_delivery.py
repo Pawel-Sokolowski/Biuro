@@ -177,7 +177,7 @@ def queue_deliveries(plans, actor_id, account_id):
 
 
 def official_pdf(invoice, xml_path):
-    from app.invoices.ksef_sync import parse_fa3_invoice
+    from app.invoices.ksef_sync import INVOICE_KINDS, parse_fa3_invoice
     from app.invoices.invoice_preview import _qr_data_url
     raw = Path(xml_path).read_bytes()
     digest = base64.b64encode(hashlib.sha256(raw).digest()).decode('ascii')
@@ -186,7 +186,7 @@ def official_pdf(invoice, xml_path):
     data = parse_fa3_invoice(raw.decode('utf-8-sig'), allow_buyer_without_nip=True)
     official = {**invoice, '_official':True, 'ksef_nip_wysylki':data['seller_nip'],
                 'ksef_hash_faktury':digest, 'numer':data['number'], 'data_wystawienia':data['issue_date'],
-                'data_sprzedazy':data['sale_date'], 'termin_platnosci':data['due_date'],
+                'data_sprzedazy':data['sale_date'], 'termin_platnosci':data['payment_terms'] or '—',
                 'nabywca_pelna':data['buyer_name'], 'nabywca_nip':data['buyer_nip'],
                 'nabywca_adres':' '.join(filter(None,(data['buyer_address'],data['buyer_address_2']))),
                 'nabywca_kod':'','nabywca_miasto':'','nabywca_kraj':data['buyer_country'],
@@ -195,8 +195,11 @@ def official_pdf(invoice, xml_path):
                 'sprzedawca_email':data['seller_email'] or None,
                 'nabywca_email':data['buyer_email'] or invoice.get('nabywca_email'),
                 'konto_bankowe':data['account'],
+                'sposob_zaplaty':data['payment_method'] or '—',
                 'kwota_netto':data['net'], 'kwota_brutto':data['gross'],
-                'rodzaj':'korekta' if data['kind'] in ('KOR','KOR_ZAL','KOR_ROZ') else 'faktura',
+                '_official_amount_due':data['amount_due'], '_official_amount_to_settle':data['amount_to_settle'],
+                'ksef_paid_in_full':data['paid_in_full'],
+                'rodzaj':INVOICE_KINDS.get(data['kind'], 'faktura'),
                 'przyczyna_korekty':data['correction_reason'],
                 'korygowana_faktura_numer':data['corrected_number']}
     official['_qr_data_url'] = _qr_data_url(official)

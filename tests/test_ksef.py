@@ -408,6 +408,132 @@ class KsefTests(DbTestCase):
         client.download_invoice_bytes.assert_called_once_with(number)
         client.export_invoice_package.assert_not_called()
 
+    def test_scheduled_and_manual_import_keep_advance_invoice_type(self):
+        company = self.make_company("Zaliczka KSeF", nip="5252525252")
+        number = "1234567890-20261015-AAAAAA-BB"
+        advance_xml = (FA3_XML.replace("<RodzajFaktury>VAT</RodzajFaktury>", "<RodzajFaktury>ZAL</RodzajFaktury>")
+                       .replace("<TerminPlatnosci>", "<Platnosc><TerminPlatnosci>")
+                       .replace("</TerminPlatnosci>", "</TerminPlatnosci></Platnosc>"))
+        client = mock.Mock()
+        client.query_invoices.return_value = [{"ksefNumber": number, "invoiceNumber": "7/10/2026"}]
+        client.download_invoice_bytes.return_value = advance_xml.encode()
+        result = ksef_sync.sync_month("2026-10", client=client)
+        self.assertEqual(result["utworzone"], [number])
+        imported, = dao_invoices.list_invoices(1, True, "2026-10", company)
+        self.assertEqual(imported["rodzaj"], "zaliczkowa")
+        self.assertEqual(imported["termin_platnosci"], "2026-10-29")
+
+        manual_xml = advance_xml.replace("7/10/2026", "8/10/2026")
+        action, invoice_id = ksef_sync.assign_downloaded_invoice(
+            ksef_sync.parse_fa3_invoice(manual_xml), "1234567890-20261015-CCCCCC-DD", company_id=company,
+        )
+        self.assertEqual(action, "utworzone")
+        self.assertEqual(dao_invoices.get_invoice_by_id(invoice_id)["rodzaj"], "zaliczkowa")
+
+    def test_import_keeps_buyer_email_and_rejects_unsupported_manual_assignment(self):
+        from app.invoices.invoice_delivery import delivery_plan
+
+        company = self.make_company("Kontakt z KSeF", nip="5252525252")
+        number = "1234567890-20261015-AAAAAA-BB"
+        xml = FA3_XML.replace('</Podmiot2>', '<DaneKontaktowe><Email>xml@example.com</Email></DaneKontaktowe></Podmiot2>')
+        unsupported = ksef_sync.parse_fa3_invoice(xml.replace('<KodWaluty>PLN', '<KodWaluty>EUR'))
+        with self.assertRaises(ksef_client.KsefError):
+            ksef_sync.assign_downloaded_invoice(unsupported, number, company_id=company)
+        action, invoice_id = ksef_sync.assign_downloaded_invoice(
+            ksef_sync.parse_fa3_invoice(xml), number, company_id=company,
+        )
+        self.assertEqual(action, 'utworzone')
+        self.assertEqual(delivery_plan([invoice_id], 1)[0]['recipients'], ['xml@example.com'])
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET nabywca_email='local@example.com' WHERE id=%s", (invoice_id,))
+        ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(xml), number, company_id=company)
+        self.assertEqual(delivery_plan([invoice_id], 1)[0]['recipients'], ['local@example.com'])
+
+    def test_import_does_not_invent_a_deadline_and_uses_the_last_of_multiple_dates(self):
+        from app.services.email_reminders import _candidates
+
+        company = self.make_company("Terminy KSeF", nip="5252525252", adres_email="client@example.com")
+        dated = "<TerminPlatnosci><Termin>2026-10-29</Termin></TerminPlatnosci>"
+        undated_xml = FA3_XML.replace(dated, "")
+        number = "1234567890-20261015-AAAAAA-BB"
+        _, invoice_id = ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(undated_xml), number, company_id=company)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(invoice_id)["termin_platnosci"])
+        with get_conn() as conn:
+            self.assertIsNone(next(_candidates(conn, 'payments', dt.datetime(2026, 10, 29), invoice_id), None))
+
+        # Older builds saved P_1 when XML did not contain a payment date.
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET termin_platnosci=data_wystawienia WHERE id=%s", (invoice_id,))
+        ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(undated_xml), number, company_id=company)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(invoice_id)["termin_platnosci"])
+
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET termin_platnosci='2026-11-03' WHERE id=%s", (invoice_id,))
+        ksef_sync.assign_downloaded_invoice(ksef_sync.parse_fa3_invoice(undated_xml), number, company_id=company)
+        self.assertEqual(dao_invoices.get_invoice_by_id(invoice_id)["termin_platnosci"], "2026-11-03")
+
+        schedule = f"<Platnosc>{dated}{dated.replace('2026-10-29', '2026-11-29')}</Platnosc>"
+        parsed = ksef_sync.parse_fa3_invoice(FA3_XML.replace(dated, schedule))
+        self.assertEqual(parsed["due_date"], "2026-11-29")
+        self.assertEqual(parsed["payment_terms"], "2026-10-29, 2026-11-29")
+
+    def test_sync_and_manual_import_respect_the_trash(self):
+        company = self.make_company('KSeF kosz', nip='5252525252')
+        number = '1234567890-20261015-AAAAAA-BB'
+        data = ksef_sync.parse_fa3_invoice(FA3_XML)
+        _, invoice_id = ksef_sync._upsert_downloaded_invoice(data, number)
+        dao_invoices.trash_invoice(invoice_id, 1)
+        archived, = dao_invoices.list_trashed_invoices(1)
+        client = mock.Mock()
+        client.query_invoices.return_value = [{'ksefNumber': number, 'invoiceNumber': data['number']}]
+        for force in (False, True):
+            result = ksef_sync.sync_issued_invoices(dt.datetime(2026, 10, 1), dt.datetime(2026, 11, 1),
+                                                    client=client, force=force)
+            self.assertEqual(result['pominiete'], [number])
+            self.assertEqual(result['utworzone'], [])
+        client.download_invoice_bytes.assert_not_called()
+        self.assertEqual(ksef_sync.assign_downloaded_invoice(data, number, company_id=company), ('w_koszu', 0))
+        self.assertEqual(dao_invoices.restore_trashed_invoice(archived['id'], 1), invoice_id)
+
+    def test_correction_imported_first_links_when_its_exact_original_arrives(self):
+        self.make_company('KSeF korekty', nip='5252525252')
+        original_number = '1234567890-20261015-AAAAAA-BB'
+        correction_number = '1234567890-20261015-CCCCCC-DD'
+        correction_xml = (FA3_XML.replace('7/10/2026', 'KOR/7/10/2026')
+                          .replace('<RodzajFaktury>VAT</RodzajFaktury>',
+                                   '<RodzajFaktury>KOR</RodzajFaktury><DaneFaKorygowanej>'
+                                   '<DataWystFaKorygowanej>2026-10-15</DataWystFaKorygowanej>'
+                                   '<NrFaKorygowanej>7/10/2026</NrFaKorygowanej>'
+                                   f'<NrKSeFFaKorygowanej>{original_number}</NrKSeFFaKorygowanej>'
+                                   '</DaneFaKorygowanej>'))
+        correction = ksef_sync.parse_fa3_invoice(correction_xml)
+        correction["invoice_hash"] = base64.b64encode(hashlib.sha256(correction_xml.encode()).digest()).decode()
+        _, correction_id = ksef_sync._upsert_downloaded_invoice(correction, correction_number)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'])
+        _, original_id = ksef_sync._upsert_downloaded_invoice(ksef_sync.parse_fa3_invoice(FA3_XML), original_number)
+        self.assertEqual(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'], original_id)
+
+        dao_invoices.trash_invoice(original_id, 1)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'])
+        original_entry, = dao_invoices.list_trashed_invoices(1)
+        dao_invoices.restore_trashed_invoice(original_entry['id'], 1)
+        self.assertEqual(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'], original_id)
+
+        # Both documents can also be restored when the correction is restored first.
+        dao_invoices.trash_invoice(correction_id, 1)
+        dao_invoices.trash_invoice(original_id, 1)
+        entries = {row['faktura_id']: row['id'] for row in dao_invoices.list_trashed_invoices(1)}
+        dao_invoices.restore_trashed_invoice(entries[correction_id], 1)
+        self.assertIsNone(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'])
+        dao_invoices.restore_trashed_invoice(entries[original_id], 1)
+        self.assertEqual(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'], original_id)
+
+        # Repair a link lost by a previous version before skipping the existing XML.
+        with get_conn() as conn:
+            conn.execute('UPDATE faktury SET korygowana_faktura_id = NULL WHERE id = %s', (correction_id,))
+        self.assertEqual(ksef_sync._already_imported_ksef_numbers([correction_number]), {correction_number})
+        self.assertEqual(dao_invoices.get_invoice_by_id(correction_id)['korygowana_faktura_id'], original_id)
+
     def test_import_keeps_unnumbered_draft_with_same_amount_separate(self):
         company = self.make_company("KSeF identity", nip="5252525252")
         draft_id = dao_invoices.create_manual_invoice(

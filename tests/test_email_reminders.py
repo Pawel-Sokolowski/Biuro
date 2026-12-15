@@ -86,6 +86,17 @@ class ReminderDeliveryTests(DbTestCase):
         self.assertEqual(self.sender.call_count, 1)
         self.assertEqual(self.sender.call_args.args[0], 999)
 
+    def test_document_reminder_uses_service_dates_in_the_accounting_month(self):
+        self.enable('documents')
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET data_zakonczenia_obslugi = '2026-10-15' WHERE id = %s", (self.company,))
+        self.make_company("Zakończona wcześniej", ksiegowa_id=1, adres_email='outside@example.com',
+                          data_zakonczenia_obslugi='2026-09-30')
+        self.make_company("Rozpoczęta później", ksiegowa_id=1, adres_email='future@example.com',
+                          data_rozpoczecia_obslugi='2026-11-01')
+        self.assertEqual(run_reminders(at('2026-11-12')), 1)
+        self.assertIn('company@example.com', str(self.sender.call_args))
+
     def test_missing_or_unusable_main_account_does_not_send_from_system_mailbox(self):
         self.enable('documents')
         for account_id in (None, 998):
@@ -133,6 +144,49 @@ class ReminderDeliveryTests(DbTestCase):
         with get_conn() as conn:
             conn.execute("INSERT INTO faktury_platnosci (faktura_id, kwota, data_zaplaty, sposob) VALUES (%s, 100, '2026-11-10', 'gotowka')", (invoice,))
         self.assertEqual(run_reminders(at('2026-11-12')), 0)
+
+    def test_issued_final_invoice_uses_source_payment_for_automatic_reminders(self):
+        source = self.invoice(rodzaj='zaliczkowa', numer='FZ/test')
+        final = self.invoice(dokument_zrodlowy_id=source)
+        with get_conn() as conn:
+            conn.execute("INSERT INTO faktury_platnosci (faktura_id, kwota, data_zaplaty, sposob) "
+                         "VALUES (%s, 123, '2026-11-08', 'gotowka')", (source,))
+        self.enable('payments')
+        self.assertEqual(run_reminders(at('2026-11-09')), 0)
+        self.sender.assert_not_called()
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury_platnosci SET kwota = 100 WHERE faktura_id = %s", (source,))
+        self.assertEqual(run_reminders(at('2026-11-12')), 1)
+        self.assertIn('23.00 PLN', self.sender.call_args.args[3])
+        with get_conn() as conn:
+            self.assertEqual(conn.execute("SELECT target FROM email_reminder_log").fetchone()[0], str(final))
+
+    def test_ksef_paid_invoice_is_excluded_from_all_payment_reminders(self):
+        from unittest.mock import Mock
+
+        from app.invoices import ksef_sync
+        from app.services.manual_reminders import prepare
+        from tests.test_ksef import FA3_XML
+
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET nip='5252525252' WHERE id=%s", (self.company,))
+        xml = (FA3_XML.replace('<TerminPlatnosci>',
+                               '<Platnosc><Zaplacono>1</Zaplacono><DataZaplaty>2026-10-15</DataZaplaty><TerminPlatnosci>')
+               .replace('</TerminPlatnosci>', '</TerminPlatnosci></Platnosc>'))
+        number = '1234567890-20261015-AAAAAA-BB'
+        client = Mock()
+        client.query_invoices.return_value = [{'ksefNumber': number, 'invoiceNumber': '7/10/2026'}]
+        client.download_invoice_bytes.return_value = xml.encode()
+        self.assertEqual(ksef_sync.sync_month('2026-10', client=client)['utworzone'], [number])
+        with get_conn() as conn:
+            invoice_id, = conn.execute('SELECT id FROM faktury WHERE ksef_numer = %s', (number,)).fetchone()
+            conn.execute('UPDATE faktury SET ksef_paid_in_full = NULL WHERE id = %s', (invoice_id,))
+        self.assertEqual(ksef_sync.sync_month('2026-10', client=client)['zaktualizowane'], [number])
+        self.enable('payments')
+        self.assertEqual(run_reminders(at('2026-10-29')), 0)
+        self.sender.assert_not_called()
+        with self.assertRaisesRegex(ValueError, 'kwotą do zapłaty'):
+            prepare('payments', invoice_id, 1)
 
     def test_before_send_window_and_after_claim_skip_detailed_reads(self):
         self.invoice()

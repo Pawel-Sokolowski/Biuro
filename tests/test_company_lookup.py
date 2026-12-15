@@ -42,6 +42,40 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(result['status_vat'], 'Czynny')
         self.assertIn('Odrzucony klucz CEIDG', result['_registry_warning'])
 
+    def test_ceidg_accepts_an_escaped_https_url_from_worker_env(self):
+        import os
+        from unittest.mock import patch
+        from app.companies.ceidg_api import DEFAULT_CEIDG_URL, get_ceidg_firma_by_nip
+
+        with (patch.dict(os.environ, {'CEIDG_API_KEY': 'test', 'CEIDG_BASE_URL': r'https\://dane.biznes.gov.pl/api/ceidg/v3/'}),
+              patch('app.companies.ceidg_api.requests.get') as request):
+            request.return_value.status_code = 204
+            get_ceidg_firma_by_nip('1234563218')
+        self.assertEqual(request.call_args.args[0], f'{DEFAULT_CEIDG_URL}/firma')
+
+    def test_ceidg_explains_maintenance_and_unexpected_html(self):
+        import os
+        from unittest.mock import patch
+        from requests import Response
+        from app.companies.ceidg_api import get_ceidg_firma_by_nip
+
+        for status, body, expected in (
+            (200, '<html>Informujemy, że Hurtownia danych jest czasowo niedostępna.</html>', 'czasowo niedostępna'),
+            (503, '', 'czasowo niedostępna'),
+            (200, '<html>Strona logowania</html>', 'stronę HTML'),
+        ):
+            with self.subTest(status=status, body=body):
+                response = Response()
+                response.status_code = status
+                response.headers['Content-Type'] = 'text/html; charset=utf-8'
+                response.encoding = 'utf-8'
+                response._content = body.encode()
+                with (patch.dict(os.environ, {'CEIDG_API_KEY': 'test'}),
+                      patch('app.companies.ceidg_api.requests.get', return_value=response)):
+                    result = get_ceidg_firma_by_nip('1234563218')
+                self.assertTrue(result['error'])
+                self.assertIn(expected, result['message'])
+
     def test_civil_partners_registry_failure_keeps_company_data_and_shows_error(self):
         import os
         from unittest.mock import patch

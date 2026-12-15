@@ -147,6 +147,28 @@ class HistoryReadTests(TestCase):
         })
         self.assertEqual(updates[-1][1]['unverified_reasons'], result['unverified_reasons'])
 
+    def test_bad_history_entry_does_not_hide_a_verifiable_duplicate(self):
+        operation = {'company': 'ALFA', 'period': 'Listopad 2026', 'action_count': 1}
+        confirmed = {**operation, 'completion_basis': 'verified'}
+        with patch('app.integrations.saldeo_web.browser._verify_operation',
+                   side_effect=[([], 'destination_timeout', True), ([confirmed], None, True)]) as verify:
+            result, _updates, _context = self.run_history(
+                operations=[{**operation, 'action_count': 0}, operation, operation, operation],
+            )
+        self.assertEqual(result['items'], [confirmed])
+        self.assertEqual(result['unverified'], 0)
+        self.assertEqual(verify.call_count, 2)
+
+    def test_partial_verification_publishes_current_month_and_retries_previous_month(self):
+        operation = {'company': 'ALFA', 'period': 'Grudzień 2026', 'action_count': 1}
+        current = {**operation, 'completion_basis': 'verified'}
+        previous = {**current, 'period': 'Listopad 2026'}
+        with patch('app.integrations.saldeo_web.browser._verify_operation',
+                   side_effect=[([current], 'previous_period_unverified', True), ([current, previous], None, True)]):
+            result, _updates, _context = self.run_history(operations=[operation, operation])
+        self.assertEqual(result['items'], [current, previous])
+        self.assertEqual(result['unverified'], 0)
+
     def test_uses_registered_short_name_for_combined_notification_label(self):
         operation = {'company': 'Nowa nazwa (oddział) (DEMOCO.)', 'period': 'Listopad 2026', 'action_count': 1}
         settings = {'verification_company_names': {'democo.': {'democo.', 'przykładowa firma'}}}
@@ -443,7 +465,7 @@ class CompletionVerificationTests(TestCase):
         row.locator.assert_called_once_with(':scope > bs-mat-cell.col-order-7 button')
         action.click.assert_called_once()
 
-    def test_current_month_tick_with_previous_month_unticked_is_inferred_locally(self):
+    def test_current_month_tick_with_previous_month_unticked_applies_only_to_current_month(self):
         from datetime import date
         from app.integrations.saldeo_web.browser import _verify_operation, DOCUMENT_LIST_PATH
         from app.integrations.saldeo_web.settings import OPERATIONS_ROWS, SALDEO_ORIGIN, SESSION_SELECTOR
@@ -487,8 +509,7 @@ class CompletionVerificationTests(TestCase):
 
         self.assertEqual([(item['period'], item['completion_basis'], item['source_period'])
                           for item in completions],
-                         [('grudzień 2026', 'inferred_previous_month', 'styczeń 2027')])
-        self.assertIn('Saldeo nie zostało zmienione', completions[0]['text'])
+                         [('styczeń 2027', 'verified', 'styczeń 2027')])
         self.assertIsNone(reason)
         self.assertTrue(restored)
         self.assertEqual(visited, [
@@ -532,10 +553,10 @@ class CompletionVerificationTests(TestCase):
         self.assertEqual((current, previous), ('styczeń 2027', 'grudzień 2026'))
         operation = {'company': 'DEMOCO', 'period': current, 'time': ''}
 
-        inferred = _completion_outputs(operation, 'complete', 'unchecked', date(2027, 1, 4))
-        self.assertEqual([(item['period'], item['completion_basis']) for item in inferred],
-                         [('grudzień 2026', 'inferred_previous_month')])
-        self.assertEqual(inferred[0]['source_period'], 'styczeń 2027')
+        current_only = _completion_outputs(operation, 'complete', 'unchecked', date(2027, 1, 4))
+        self.assertEqual([(item['period'], item['completion_basis']) for item in current_only],
+                         [('styczeń 2027', 'verified')])
+        self.assertEqual(current_only[0]['source_period'], 'styczeń 2027')
         both_checked = _completion_outputs(operation, 'complete', 'complete', date(2027, 1, 4))
         self.assertEqual({(item['period'], item['completion_basis']) for item in both_checked},
                          {('styczeń 2027', 'verified'), ('grudzień 2026', 'verified')})

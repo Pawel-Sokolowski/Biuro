@@ -208,6 +208,16 @@ class CalendarOutboxTests(DbTestCase):
         self.assertEqual(outbox.operations(1, 'google', 'old')[0]['action'], 'delete')
         self.assertEqual(outbox.operations(1, 'google', 'new')[0]['action'], 'upsert')
 
+    def test_moving_an_imported_google_event_queues_deletion_from_its_original_calendar(self):
+        event_id = events.save_event(1, {'tytul': 'Imported', 'start': '2026-12-14T09:00',
+                                         'koniec': '2026-12-14T10:00', 'google_calendar_id': 'old',
+                                         'google_event_id': 'original-id'}, from_remote=True)
+        events.save_event(1, {**events.get_event(event_id), 'google_calendar_id': 'new'})
+        old, = outbox.operations(1, 'google', 'old')
+        new, = outbox.operations(1, 'google', 'new')
+        self.assertEqual((old['action'], old['remote_id']), ('delete', 'original-id'))
+        self.assertEqual(new['action'], 'upsert')
+
     def test_moving_to_google_queues_caldav_deletion_and_detaches_old_identity(self):
         caldav_sync.save_config('https://fake/', 'u', 'secret')
         scope = outbox.caldav_scope()

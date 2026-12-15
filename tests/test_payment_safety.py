@@ -30,6 +30,21 @@ def statement(number="1", account="PL44105000997603123456789123", currency="PLN"
 
 
 class Mt940SafetyTests(unittest.TestCase):
+    def test_ing_operation_field_keeps_advance_and_proforma_references(self):
+        from app.db.dao_payments import bank_invoice_references, match_invoice_contractor
+
+        for number in ("FZAL/001/09/2026", "PRO/001/09/2026", "FKOR/001/09/2026"):
+            with self.subTest(number=number):
+                raw = statement().replace(b":86:FV/001/09/2026", f":86:~00{number}~20Zaplata".encode())
+                record, = parse_ing_mt940(raw)
+                self.assertEqual(record["invoice_number"], number)
+                self.assertIn(number, record["title"])
+                existing = {"opis_surowy": record["raw_title"], "tytul": "Zaplata", "kwota": "123.00"}
+                invoice = {"id": 1, "firma_id": 2, "numer": number, "balance": "123.00"}
+                self.assertIn(number.replace("/", ""), bank_invoice_references([existing]))
+                self.assertEqual(match_invoice_contractor(existing, [invoice])["company_key"], ("firma", 2))
+                self.assertEqual(suggested_invoice_ids(existing, [invoice]), [1])
+
     def test_fingerprints_are_stable_for_separate_and_combined_statements(self):
         first = statement()
         second = statement("2", account="PL22105000997603123456789123", currency="EUR")

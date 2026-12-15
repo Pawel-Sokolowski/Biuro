@@ -37,6 +37,7 @@ OPERATOR_WAIT_SECONDS = 300
 DOWNLOAD_TIMEOUT_SECONDS = 180
 AGREEMENT_SETTLE_SECONDS = 5
 NO_AGREEMENT_CONFIRMATION_SECONDS = 1
+CORRECTION_NOTICE_GRACE_SECONDS = 5
 INFRASTRUCTURE_WINDOWS = ('TApplication', 'SysShadow', 'Internet Explorer_Hidden', *POPUP_CLASSES)
 logger = logging.getLogger(__name__)
 
@@ -179,7 +180,7 @@ class _DownloadAuthorization:
         self.agreement_clicked = False
         self.no_send_since = None
         self.already_current = False
-        self.checked_deadline_notices = set()
+        self.deadline_notice_attempts = {}
         self.message = MANUAL
         self.skipped = False
 
@@ -188,17 +189,22 @@ class _DownloadAuthorization:
         self.message = MANUAL
         classname = prompt.element_info.class_name.casefold()
         if classname == 'tfkomunikatbox':
-            if prompt.handle in self.checked_deadline_notices:
+            now = monotonic()
+            if now < self.deadline_notice_attempts.get(prompt.handle, 0):
                 return False
-            self.checked_deadline_notices.add(prompt.handle)
+            self.deadline_notice_attempts[prompt.handle] = now + 1
             try:
                 if engine is None:
                     with menu_ocr() as engine:
-                        return acknowledge_correction_deadline_notice(prompt, engine)
-                return acknowledge_correction_deadline_notice(prompt, engine)
+                        acknowledged = acknowledge_correction_deadline_notice(prompt, engine)
+                else:
+                    acknowledged = acknowledge_correction_deadline_notice(prompt, engine)
             except ReadError as error:
                 logger.debug('platnik_deadline_notice_read_failed error_code=%s', error.code)
                 return False
+            if acknowledged:
+                self.deadline_notice_attempts[prompt.handle] = float('inf')
+            return acknowledged
 
         if not self.confirmed and (yes := _confirm_update(prompt)) is not None:
             self.confirmed = True
@@ -419,6 +425,8 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
     waiting_for_operator = False
     update_class = update.element_info.class_name
     authorization = _DownloadAuthorization()
+    correction_notice = None
+    correction_notice_until = 0
     while monotonic() < deadline:
         checking_driver = driver_pin is not None and authorization.sign_started and not authorization.sent
         visible = desktop_windows() if checking_driver else None
@@ -444,15 +452,20 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
         update = next((dialog for dialog in current if dialog.handle == handle), None)
         other = [dialog for dialog in current if dialog.handle != handle and dialog.is_enabled()]
         if other:
-            if (len(other) == 1 and other[0].element_info.class_name.casefold() == 'tfkomunikatbox'
-                    and stop is not None and stop.is_set()):
-                return _UpdateOutcome('Przerwano oczekiwanie. Płatnik pozostawił otwarty komunikat.')
-            if (len(other) == 1 and other[0].element_info.class_name.casefold() == 'tfkomunikatbox'
-                    and authorization.advance(other[0], current, engine)):
-                waiting_for_operator = False
-                deadline = max(deadline, monotonic() + timeout)
-                sleep(POLL_INTERVAL)
-                continue
+            if len(other) == 1 and other[0].element_info.class_name.casefold() == 'tfkomunikatbox':
+                if stop is not None and stop.is_set():
+                    return _UpdateOutcome('Przerwano oczekiwanie. Płatnik pozostawił otwarty komunikat.')
+                if authorization.advance(other[0], current, engine):
+                    waiting_for_operator = False
+                    deadline = max(deadline, monotonic() + timeout)
+                    sleep(POLL_INTERVAL)
+                    continue
+                if correction_notice != other[0].handle:
+                    correction_notice = other[0].handle
+                    correction_notice_until = monotonic() + CORRECTION_NOTICE_GRACE_SECONDS
+                if monotonic() < correction_notice_until:
+                    sleep(POLL_INTERVAL)
+                    continue
             if len(other) != 1 or not (_known_updater(other[0])
                                        or authorization.skipped and _is_update_result(other[0])):
                 if update is None or update.element_info.class_name != update_class or not _is_update_dialog(update):

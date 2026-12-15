@@ -12,7 +12,7 @@ from lxml import etree
 from PyQt6.QtWidgets import QApplication
 from app.invoices import invoice_delivery, ksef_submission
 from app.invoices.ksef_sync import parse_fa3_invoice
-from app.invoices.fa3_builder import build_fa3_xml
+from app.invoices.fa3_builder import build_fa3_xml, validate_fa3
 from app.invoices.vat_summary import vat_summary
 from tests.test_vat_and_direct_ksef import INVOICE, POSITION, SELLER
 
@@ -64,6 +64,34 @@ class ReviewInvoiceIntegrityTests(unittest.TestCase):
         self.assertEqual(group['vat'], Decimal('0.01'))
         self.assertEqual(group['gross'], Decimal('0.11'))
 
+    def test_official_advance_invoice_pdf_keeps_the_xml_document_type(self):
+        advance = {**INVOICE, 'rodzaj': 'zaliczkowa'}
+        xml = build_fa3_xml(advance, [POSITION], SELLER)
+        html = self.render_official(xml, INVOICE)
+        self.assertIn('FAKTURA ZALICZKOWA', html)
+
+    def test_official_pdf_uses_payment_form_and_total_paid_in_installments(self):
+        invoice = {**INVOICE, 'sposob_zaplaty': 'gotówka'}
+        root = etree.fromstring(build_fa3_xml(invoice, [POSITION], SELLER))
+        payment = root.xpath('//*[local-name()="Platnosc"]')[0]
+        namespace = payment.nsmap[None]
+        full = etree.Element(f'{{{namespace}}}ZnacznikZaplatyCzesciowej')
+        full.text = '2'
+        payment.insert(0, full)
+        for index, value in enumerate(('50.00', '73.00'), 1):
+            installment = etree.Element(f'{{{namespace}}}ZaplataCzesciowa')
+            etree.SubElement(installment, f'{{{namespace}}}KwotaZaplatyCzesciowej').text = value
+            etree.SubElement(installment, f'{{{namespace}}}DataZaplatyCzesciowej').text = f'2026-09-0{index}'
+            etree.SubElement(installment, f'{{{namespace}}}FormaPlatnosci').text = '2'
+            payment.insert(index, installment)
+        xml = etree.tostring(root)
+        validate_fa3(xml)
+        html = self.render_official(xml, INVOICE)
+        self.assertIn('Sposób zapłaty:</b>&nbsp; Gotówka', html)
+        self.assertRegex(html, r'Razem do zapłaty:</td><td[^>]*>0\.00&nbsp;PLN')
+        full.text = '1'
+        self.assertFalse(parse_fa3_invoice(etree.tostring(root).decode())['paid_in_full'])
+
     def test_official_correction_pdf_identifies_corrected_invoice(self):
         correction = {**INVOICE, 'numer':'KOR/1', 'rodzaj':'korekta', 'kwota_netto':-100, 'kwota_brutto':-123, 'przyczyna_korekty':'Zwrot'}
         xml = build_fa3_xml(correction, [{**POSITION,'ilosc':-1}], SELLER, corrected=INVOICE)
@@ -71,6 +99,52 @@ class ReviewInvoiceIntegrityTests(unittest.TestCase):
         self.assertIn('FAKTURA KORYGUJĄCA', html)
         self.assertIn(INVOICE['numer'], html)
         self.assertIn('Zwrot', html)
+
+    def test_pdf_shows_relative_payment_terms_and_remaining_amount_after_an_installment(self):
+        root = etree.fromstring(build_fa3_xml(INVOICE, [POSITION], SELLER))
+        payment, = root.xpath('//*[local-name()="Platnosc"]')
+        ns = payment.nsmap[None]
+        term, = payment.xpath('./*[local-name()="TerminPlatnosci"]')
+        term.clear()
+        description = etree.SubElement(term, f'{{{ns}}}TerminOpis')
+        for element, value in (('Ilosc', '14'), ('Jednostka', 'dni'), ('ZdarzeniePoczatkowe', 'od dostawy')):
+            etree.SubElement(description, f'{{{ns}}}{element}').text = value
+        flag = etree.Element(f'{{{ns}}}ZnacznikZaplatyCzesciowej')
+        flag.text = '1'
+        installment = etree.Element(f'{{{ns}}}ZaplataCzesciowa')
+        etree.SubElement(installment, f'{{{ns}}}KwotaZaplatyCzesciowej').text = '50.00'
+        etree.SubElement(installment, f'{{{ns}}}DataZaplatyCzesciowej').text = '2026-09-01'
+        payment.insert(0, flag)
+        payment.insert(1, installment)
+        xml = etree.tostring(root)
+        validate_fa3(xml)
+        html = self.render_official(xml, INVOICE)
+        self.assertIn('Termin płatności:</b>&nbsp; 14 dni od dostawy', html)
+        self.assertRegex(html, r'Razem do zapłaty:</td><td[^>]*>73\.00&nbsp;PLN')
+        self.assertIn('123.00', html)
+
+        term.insert(0, etree.Element(f'{{{ns}}}Termin'))
+        term[0].text = '2026-09-15'
+        settlement = etree.Element(f'{{{ns}}}Rozliczenie')
+        payment.addprevious(settlement)
+        adjustment = etree.SubElement(settlement, f'{{{ns}}}Odliczenia')
+        etree.SubElement(adjustment, f'{{{ns}}}Kwota').text = '10.00'
+        etree.SubElement(adjustment, f'{{{ns}}}Powod').text = 'Odliczenie'
+        balance = etree.SubElement(settlement, f'{{{ns}}}DoZaplaty')
+        balance.text = '113.00'
+        xml = etree.tostring(root)
+        validate_fa3(xml)
+        html = self.render_official(xml, INVOICE)
+        self.assertIn('2026-09-15 – 14 dni od dostawy', html)
+        self.assertRegex(html, r'Razem do zapłaty:</td><td[^>]*>63\.00&nbsp;PLN')
+
+        adjustment[0].text = '130.00'
+        balance.tag = f'{{{ns}}}DoRozliczenia'
+        balance.text = '7.00'
+        xml = etree.tostring(root)
+        validate_fa3(xml)
+        html = self.render_official(xml, INVOICE)
+        self.assertRegex(html, r'Do rozliczenia:</td><td[^>]*>7\.00&nbsp;PLN')
 
     def test_fa3_keeps_historical_line_amounts_when_unit_price_is_missing(self):
         invoice = {**INVOICE, 'kwota_netto': 10, 'kwota_brutto': 12.3}

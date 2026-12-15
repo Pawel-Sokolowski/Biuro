@@ -48,8 +48,8 @@ def _validate_activity(miesiac, ilosc, cena_netto):
 
 def _check_billed_activity_status(conn, service_id, status):
     if status != "Zakończone" and conn.execute(
-        "SELECT 1 FROM faktury_uslugi_dodatkowe a JOIN faktury i ON i.id = a.invoice_id "
-        "WHERE a.extra_service_row_id = %s AND COALESCE(i.eksportowana, 0) = 1 LIMIT 1", (service_id,)
+        "SELECT 1 FROM faktury_uslugi_dodatkowe a LEFT JOIN faktury i ON i.id = a.invoice_id "
+        "WHERE a.extra_service_row_id = %s AND (a.trash_id IS NOT NULL OR i.eksportowana = 1) LIMIT 1", (service_id,)
     ).fetchone():
         raise ValueError(BILLED_ACTIVITY_TASK_ERROR)
 
@@ -81,8 +81,9 @@ def _check_activity_can_change(conn, service_id, actor_id):
     if activity["zadanie_id"]:
         _check_task(conn, activity["zadanie_id"], activity["firma_id"], actor_id)
     invoice = conn.execute(
-        "SELECT i.eksportowana FROM faktury_uslugi_dodatkowe a "
-        "JOIN faktury i ON i.id = a.invoice_id WHERE a.extra_service_row_id = %s", (service_id,)
+        "SELECT CASE WHEN a.trash_id IS NOT NULL THEN 1 ELSE i.eksportowana END AS eksportowana "
+        "FROM faktury_uslugi_dodatkowe a LEFT JOIN faktury i ON i.id = a.invoice_id "
+        "WHERE a.extra_service_row_id = %s", (service_id,)
     ).fetchone()
     if invoice and invoice["eksportowana"]:
         raise ValueError("Czynność jest na wystawionej fakturze. Zmiany rozliczenia wymagają korekty.")
@@ -270,8 +271,9 @@ def list_extra_activities(
         where = "WHERE " + " AND ".join(filters) if filters else ""
         rows = conn.execute(f"""
             SELECT uf.*, {company_label_sql('f')} AS firma_nazwa, u.nazwa, u.stawka_vat,
-                   invoice.id AS invoice_id, invoice.numer AS invoice_number,
-                   invoice.eksportowana AS invoice_issued,
+                   invoice.id AS invoice_id, COALESCE(invoice.numer, trash.numer) AS invoice_number,
+                   CASE WHEN trash.id IS NOT NULL THEN 1 ELSE invoice.eksportowana END AS invoice_issued,
+                   trash.id IS NOT NULL AS invoice_in_trash,
                    z.tytul AS task_title, z.status AS task_status,
                    z.pracownik_id AS task_employee_id, z.termin AS task_due,
                    p.imie || ' ' || p.nazwisko AS task_employee_name,
@@ -286,6 +288,7 @@ def list_extra_activities(
             LEFT JOIN pracownicy p ON p.id = z.pracownik_id
             LEFT JOIN faktury_uslugi_dodatkowe allocation ON allocation.extra_service_row_id = uf.id
             LEFT JOIN faktury invoice ON invoice.id = allocation.invoice_id
+            LEFT JOIN faktury_kosz trash ON trash.id = allocation.trash_id
             {where} ORDER BY uf.miesiac DESC, firma_nazwa, uf.id DESC
         """, params).fetchall()
         return [dict(row) for row in rows if state is None or row["state"] == state]

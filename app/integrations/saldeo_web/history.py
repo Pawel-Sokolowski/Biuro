@@ -52,18 +52,15 @@ def _event_identity(item, source):
 def verified_event_keys(items, source):
     keys = {}
     for item in items:
-        basis = item.get('completion_basis')
-        if basis not in ('verified', 'inferred_previous_month'):
+        if item.get('completion_basis') != 'verified':
             continue
         identity = _event_identity(item, source)
         if identity and identity[3]:
             key = identity[0]
-            previous = keys.get(key) or {}
-            if previous.get('basis') != 'verified':
-                keys[key] = {
-                    'basis': basis,
-                    'source_period': item.get('source_period') or item.get('period'),
-                }
+            keys.setdefault(key, {
+                'basis': 'verified',
+                'source_period': item.get('source_period') or item.get('period'),
+            })
     return keys
 
 
@@ -127,6 +124,9 @@ def ingest(items, source):
 
 
 def apply_pending(verified_keys=None):
+    if isinstance(verified_keys, dict):
+        verified_keys = {key: evidence for key, evidence in verified_keys.items()
+                         if evidence.get('basis') == 'verified'}
     if verified_keys is not None and not verified_keys:
         return 0
     applied = 0
@@ -150,6 +150,8 @@ def apply_pending(verified_keys=None):
         if verified_keys is not None:
             query += ' AND event_key=ANY(%s)'
             params = (list(verified_keys),)
+        if not isinstance(verified_keys, dict):
+            query += " AND completion_basis IS DISTINCT FROM 'inferred_previous_month'"
         query += """ ORDER BY (state='pending') DESC, attempts, detected_at, event_key LIMIT 500
             FOR UPDATE SKIP LOCKED"""
         events = conn.execute(query, params).fetchall()

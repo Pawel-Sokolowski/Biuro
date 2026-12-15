@@ -481,6 +481,24 @@ class PlatnikInformationTests(TestCase):
         acknowledge.assert_called_once_with(notice, engine)
         self.assertEqual(self.press.call_args_list, [call(ready, download), call(report, close)])
 
+    def test_deadline_notice_retries_before_handing_off_to_operator(self):
+        download = control('Pobierz aktualizację')
+        ready = control('', classname='TfAktualizacja', handle=2, children=[download])
+        notice = control('Informacja', classname='TfKomunikatBox', handle=3)
+        close = control('Zamknij')
+        report = control('', classname='TfAktualizacja', handle=2,
+                         children=[control(information.REPORT), close])
+        self.windows.side_effect = [[self.main], [self.main, ready], [self.main, notice], [self.main, notice],
+                                    [self.main, report], [self.main, report], [self.main]]
+        clock = [0]
+        with patch.object(information, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(information, 'sleep', side_effect=lambda _: clock.__setitem__(0, clock[0] + 1)), \
+             patch.object(information, 'acknowledge_correction_deadline_notice',
+                          side_effect=[False, True]) as acknowledge:
+            outcome = information._download_for_current(self.main, EXE, close_result=True, engine=Mock())
+        self.assertTrue(outcome.ready_for_next)
+        self.assertEqual(acknowledge.call_count, 2)
+
     def test_batch_revalidates_report_before_pressing_close(self):
         download = control('Pobierz aktualizację')
         ready = control(information.UPDATE_TITLE, handle=2, children=[download])

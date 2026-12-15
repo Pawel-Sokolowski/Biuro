@@ -247,6 +247,10 @@ def save_event(pracownik_id: int, data: Dict[str, Any], *, from_remote=False) ->
                 outbox.queue_deletion(conn, pracownik_id, dict(existing), provider="google")
                 values["zrodlo"] = "lokalne"
             if existing["google_calendar_id"] != values["google_calendar_id"]:
+                if not from_remote and values["google_calendar_id"] and existing["google_event_id"] and existing["google_calendar_id"]:
+                    # A downloaded event may not have an outbox binding until its first edit.
+                    outbox.bind(conn, pracownik_id, "google", existing["google_calendar_id"],
+                                event_id, existing["google_event_id"])
                 values["google_event_id"] = None
             sets = ", ".join(f"{k} = %s" for k in EVENT_FIELDS)
             cur.execute(

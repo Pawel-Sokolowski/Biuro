@@ -323,14 +323,27 @@ class SingleReceiptTests(TestCase):
     def test_company_context_resumes_if_operator_closes_notice_between_reads(self):
         main = window('Płatnik - Test payer', classname=filing.MAIN_WINDOW_CLASS)
         notice = window('Informacja', classname='TfKomunikatBox', handle=51)
-        checked = set()
+        attempts = {}
         engine = Mock()
         with patch.object(gui_company_receipts, '_window', side_effect=[notice, None, None]), \
              patch.object(gui_company_receipts, 'acknowledge_correction_deadline_notice',
                           side_effect=RuntimeError('window closed')) as acknowledge:
-            self.assertFalse(gui_company_receipts._context_loaded(main, 'Test payer', engine, checked_notices=checked))
-            self.assertTrue(gui_company_receipts._context_loaded(main, 'Test payer', engine, checked_notices=checked))
+            self.assertFalse(gui_company_receipts._context_loaded(main, 'Test payer', engine, notice_attempts=attempts))
+            self.assertTrue(gui_company_receipts._context_loaded(main, 'Test payer', engine, notice_attempts=attempts))
         acknowledge.assert_called_once_with(notice, engine)
+
+    def test_company_context_retries_notice_when_controls_render_late(self):
+        main = window('Płatnik - Test payer', classname=filing.MAIN_WINDOW_CLASS)
+        notice = window('Informacja', classname='TfKomunikatBox', handle=51)
+        attempts, engine = {}, Mock()
+        with patch.object(gui_company_receipts, '_window', side_effect=[notice, notice, notice, None]), \
+             patch.object(gui_company_receipts, 'monotonic', side_effect=[0, 0.5, 1]), \
+             patch.object(gui_company_receipts, 'acknowledge_correction_deadline_notice',
+                          side_effect=[False, True]) as acknowledge:
+            for _ in range(3):
+                self.assertFalse(gui_company_receipts._context_loaded(main, 'Test payer', engine, notice_attempts=attempts))
+            self.assertTrue(gui_company_receipts._context_loaded(main, 'Test payer', engine, notice_attempts=attempts))
+        self.assertEqual(acknowledge.call_count, 2)
 
     def test_receipt_wait_accepts_final_step_only_on_expected_window(self):
         wrapper = window('Kreator potwierdzania zestawów — krok 5/5', handle=51)

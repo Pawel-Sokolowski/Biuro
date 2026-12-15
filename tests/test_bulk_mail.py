@@ -35,9 +35,11 @@ class BulkMailTests(DbTestCase):
     def setUp(self):
         super().setUp()
         from app.db.dao_conn import get_conn
+        from app.email.signature import set_default_sender_id
         with get_conn() as conn:
             conn.execute("INSERT INTO konta_email(id,email) VALUES (10,'office@example.com')")
             conn.execute('INSERT INTO pracownik_konto_email(pracownik_id,konto_id) VALUES (1,10)')
+        set_default_sender_id(10)
 
     def test_addresses_validate_and_deduplicate(self):
         self.assertEqual(client_addresses('Jan <a@example.com>; A@example.com, b@example.com'),
@@ -281,7 +283,8 @@ class BulkMailTests(DbTestCase):
             conn.execute("UPDATE firmy SET data_rozpoczecia_obslugi='2027-01-01' WHERE nazwa='Domyślna firma'")
             conn.execute("INSERT INTO statusy_miesieczne(firma_id,miesiac,dokumenty_dostarczone) VALUES (%s,'2026-12',1)",
                          (delivered,))
-        dialog = BulkMailDialog(1, [{'id': 10, 'email': 'office@example.com'}], 10)
+        dialog = BulkMailDialog(1, [{'id': 10, 'email': 'office@example.com'},
+                                    {'id': 11, 'email': 'other@example.com'}], 11)
         self.addCleanup(dialog.close)
         self.assertTrue(dialog.windowState() & Qt.WindowState.WindowMaximized)
         dialog._select_visible()
@@ -291,6 +294,8 @@ class BulkMailTests(DbTestCase):
             clock.now.return_value = datetime(2027, 1, 8)
             self.assertEqual(bulk_mail.overdue_documents(1, '2026-12'), {overdue: '2027-01-07'})
             dialog.document_filter.setChecked(True)
+            self.assertEqual(dialog.account.currentData()['id'], 10)
+            self.assertFalse(dialog.account.isEnabled())
             self.assertTrue(wait_until(lambda: dialog.table.rowCount() == 1))
             self.assertEqual(dialog.table.item(0, 6).text(), '2027-01-07')
             dialog._select_visible()
@@ -333,7 +338,7 @@ class BulkMailTests(DbTestCase):
         sender.finished.connect(results.append)
         with mock.patch.object(bulk_mail, 'datetime') as clock, \
                 mock.patch.object(sender._jobs, 'submit', side_effect=lambda work, done, _fail: done(work())), \
-                mock.patch.object(bulk_mail, 'send_email_smtp', return_value=(True, 'OK')) as smtp:
+                mock.patch.object(bulk_mail, 'send_email_smtp_outcome', return_value=('sent', 'OK')) as smtp:
             clock.now.return_value = datetime(2027, 1, 16)
             self.assertTrue(send_bulk_batch(campaign, campaign.recipients[:1])['blocked'])
             sender.start(campaign)
@@ -346,6 +351,53 @@ class BulkMailTests(DbTestCase):
         self.assertEqual(len(run['batches']), 1)
         self.assertEqual(json.loads(run['batches'][0]['recipients']), list(campaign.recipients))
         self.assertEqual(results[0]['entries'][0]['recipients'], campaign.recipients)
+
+    def test_bulk_reminders_share_daily_send_state_and_allow_confirmed_failure_retry(self):
+        from app.db.dao_conn import get_conn
+        from app.services.bulk_mail_log import send_campaign_batch, start_run
+        from app.services.manual_reminders import sent_manually_today
+
+        company = self.make_company('Zaległa', adres_email='client@example.com')
+        campaign = BulkMailPlan(1, 10, 'office@example.com', 'Dokumenty', 'Prosimy o dokumenty',
+                                ((company, ('client@example.com',)),), document_month='2026-12', document_bcc=True)
+        today = datetime(2027, 1, 16, 9)
+        with get_conn() as conn:
+            sent_id, = conn.execute("""
+                INSERT INTO email_reminder_log(kind,target,scheduled_date,recipient,subject,body,created_at,status)
+                VALUES ('documents',%s,'2027-01-08','client@example.com','Dokumenty','Treść','2027-01-16 08:00+01','sent')
+                RETURNING id""", (f'{company}:2026-12',)).fetchone()
+        with (
+            mock.patch.object(bulk_mail, 'datetime') as clock,
+            mock.patch.object(bulk_mail, 'send_email_smtp_outcome',
+                              side_effect=[('failed_before_send', 'SMTP login'), ('sent', 'OK')]) as smtp,
+        ):
+            clock.now.return_value = today
+            self.assertTrue(send_campaign_batch(start_run(campaign), campaign, 0)['blocked'])
+            smtp.assert_not_called()
+            with get_conn() as conn:
+                conn.execute('DELETE FROM email_reminder_log WHERE id = %s', (sent_id,))
+            self.assertTrue(send_campaign_batch(start_run(campaign), campaign, 0)['blocked'])
+            self.assertTrue(send_campaign_batch(start_run(campaign), campaign, 0)['ok'])
+            self.assertTrue(send_campaign_batch(start_run(campaign), campaign, 0)['blocked'])
+            self.assertEqual(smtp.call_count, 2)
+        with get_conn() as conn:
+            self.assertTrue(sent_manually_today(conn, 'documents', f'{company}:2026-12', today.date()))
+
+    def test_document_campaign_rejects_another_accessible_sender(self):
+        from app.db.dao_conn import get_conn
+
+        with get_conn() as conn:
+            conn.execute("INSERT INTO konta_email(id,email) VALUES (11,'other@example.com')")
+            conn.execute('INSERT INTO pracownik_konto_email(pracownik_id,konto_id) VALUES (1,11)')
+        company = self.make_company('Klient', adres_email='client@example.com')
+        campaign = BulkMailPlan(1, 11, 'other@example.com', 'Dokumenty', 'Prosimy o dokumenty',
+                                ((company, ('client@example.com',)),), document_month='2026-11', document_bcc=True)
+        with mock.patch.object(bulk_mail, 'overdue_documents', return_value={company: '2026-12-07'}), \
+             mock.patch.object(bulk_mail, 'send_email_smtp') as smtp:
+            result = send_bulk_batch(campaign, campaign.recipients)
+        self.assertTrue(result['blocked'])
+        self.assertIn('głównego konta', result['info'])
+        smtp.assert_not_called()
 
     def test_test_send_uses_only_the_confirmed_address_and_leaves_campaign_ready(self):
         dialog = self.dialog()

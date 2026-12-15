@@ -235,6 +235,46 @@ class AccountingDocumentReportsTests(DbTestCase):
         self.assertEqual((repeated['created'], repeated['existing'], repeated['missing_prices']), (0, 2, ['Bez stawki']))
         self.assertEqual(len(list_extra_activities(actor)), 2)
 
+    def test_issued_annual_charge_stays_allocated_in_the_trash(self):
+        from app.db.dao_invoices import get_invoice_for_company_month, list_trashed_invoices, mark_exported
+        from app.db.dao_invoices import restore_trashed_invoice, trash_invoice
+        from app.db.dao_services import list_extra_activities
+        from app.invoices.faktury_logic import FakturyLogic
+
+        company = self.make_company('Roczna dopłata', fakturowac=0, limit_dokumentow=100, cena_ponad_limit=2.5)
+        self._status(company, '2026-01', 1208)
+        self._record_remaining_months(company)
+        month = '2027-01'
+        self.assertEqual(generate_annual_document_limit_activities(1, 2026, month)['created'], 1)
+        logic = FakturyLogic()
+        self.assertEqual(logic.generate_and_save_invoices_for_month(month, firma_id=company)['created'], 1)
+        invoice_id = get_invoice_for_company_month(company, month)['id']
+        mark_exported([invoice_id], 1)
+        trash_invoice(invoice_id, 1)
+        trash, = list_trashed_invoices(1)
+        activity, = list_extra_activities(1)
+        self.assertTrue(activity['invoice_in_trash'])
+        self.assertTrue(activity['invoice_issued'])
+        self.assertEqual(logic.generate_and_save_invoices_for_month(month, firma_id=company)['created'], 0)
+        self._status(company, '2026-02', 1)
+        self.assertEqual(generate_annual_document_limit_activities(1, 2026, month)['issued_conflicts'], ['Roczna dopłata'])
+        # Older releases dropped this reservation when the original was trashed.
+        with get_conn() as conn:
+            conn.execute('DELETE FROM faktury_uslugi_dodatkowe WHERE trash_id = %s', (trash['id'],))
+        self.assertEqual(logic.generate_and_save_invoices_for_month(month, firma_id=company)['created'], 1)
+        duplicate = get_invoice_for_company_month(company, month)['id']
+        from app.db.invoice_recovery_schema import apply
+        with get_conn() as conn:
+            apply(conn)
+        with self.assertRaisesRegex(ValueError, 'wystawionej fakturze w koszu'):
+            mark_exported([duplicate], 1)
+        from app.db.dao_invoices import delete_draft_invoice
+        delete_draft_invoice(duplicate)
+        restore_trashed_invoice(trash['id'], 1)
+        activity, = list_extra_activities(1)
+        self.assertEqual(activity['invoice_id'], invoice_id)
+        self.assertFalse(activity['invoice_in_trash'])
+
     def test_concurrent_generation_with_different_billing_months_creates_one_activity(self):
         company = self.make_company('Rozliczenie równoległe', fakturowac=0, limit_dokumentow=100, cena_ponad_limit=2)
         self._status(company, '2026-01', 1201)

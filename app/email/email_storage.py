@@ -602,6 +602,14 @@ def record_mailbox_generation(konto_id: int, folder: str, generation: str,
         return bool(retired)
 
 
+def has_known_uids(konto_id: int, folder_id: int) -> bool:
+    with get_conn() as conn:
+        return conn.execute("""
+            SELECT EXISTS (SELECT 1 FROM wiadomosci_email
+                WHERE konto_id=%s AND folder_id=%s AND uid NOT LIKE 'retired:%%')
+        """, (konto_id, folder_id)).fetchone()[0]
+
+
 def get_known_uids(konto_id: int, folder_id: int) -> set:
     conn = get_conn()
     try:

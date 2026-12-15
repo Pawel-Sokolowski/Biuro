@@ -18,7 +18,7 @@ import mt940
 from app.db.company_labels import company_label_sql
 
 from app.db.dao_conn import get_conn
-from app.db.dao_invoices import can_access_invoice, create_draft_after_payment
+from app.db.dao_invoices import PAYMENT_TRIGGER_KINDS, can_access_invoice, create_draft_after_payment
 from app.db.company_bank_account_schema import NORMALIZED_COMPANY_BANK_ACCOUNT
 from app.db.query_index_schema import BANK_RECEIPTS, NORMALIZED_BANK_ACCOUNT
 from app.db.review_fixes_schema import BANK_INVOICE_ELIGIBLE, INVOICE_REFERENCE
@@ -32,7 +32,10 @@ class PaymentError(ValueError):
 
 
 PAYABLE_KINDS = ("faktura", "zaliczkowa", "proforma", "korekta")
+INVOICE_NUMBER_PREFIXES = ("FV", "FS", "FA", "FZAL", "PRO", "FKOR")
 INVOICE_CHOICE_PAGE_SIZE = 2000
+# Wpłata pozostaje na dokumencie źródłowym, ale zmniejsza też saldo faktury końcowej.
+INVOICE_PAYMENT_MATCH = "(p.faktura_id = i.id OR p.faktura_id = i.dokument_zrodlowy_id)"
 
 
 @office_endpoint('app.db.dao_payments.invoice_payment_total')
@@ -41,9 +44,41 @@ def invoice_payment_total(invoice):
     return abs(total) if invoice['rodzaj'] == 'korekta' else total
 
 
-def _paid_amount(conn, invoice_id):
-    return conn.execute('SELECT COALESCE(SUM(kwota), 0) FROM faktury_platnosci '
-                        'WHERE faktura_id = %s OR source_correction_id = %s', (invoice_id, invoice_id)).fetchone()[0]
+def _paid_amount(conn, invoice):
+    source_id = invoice['dokument_zrodlowy_id']
+    if source_id is not None:
+        # Reverting or adding a source payment also locks that invoice.
+        conn.execute('SELECT id FROM faktury WHERE id = %s FOR UPDATE', (source_id,))
+    return conn.execute(
+        'SELECT COALESCE(SUM(kwota), 0) FROM faktury_platnosci '
+        'WHERE faktura_id IN (%s, %s) OR source_correction_id = %s',
+        (invoice['id'], source_id, invoice['id']),
+    ).fetchone()[0]
+
+
+def _final_balances_by_source(conn, source_ids):
+    if not source_ids:
+        return {}
+    rows = conn.execute("""
+        SELECT DISTINCT ON (i.dokument_zrodlowy_id) i.dokument_zrodlowy_id,
+               CAST(i.kwota_brutto AS NUMERIC(14,2)) - COALESCE((
+                   SELECT SUM(p.kwota) FROM faktury_platnosci p WHERE p.faktura_id = i.id
+               ), 0) AS balance
+        FROM faktury i
+        WHERE i.dokument_zrodlowy_id = ANY(%s) AND i.eksportowana = 1 AND i.cancelled_at IS NULL
+        ORDER BY i.dokument_zrodlowy_id, i.id
+    """, (source_ids,)).fetchall()
+    return {row['dokument_zrodlowy_id']: row['balance'] for row in rows}
+
+
+def _remaining_payment_balance(conn, invoice, *, paid=None):
+    if paid is None:
+        paid = _paid_amount(conn, invoice)
+    total = invoice_payment_total(invoice)
+    if invoice['rodzaj'] in PAYMENT_TRIGGER_KINDS:
+        final_balances = _final_balances_by_source(conn, [invoice['id']])
+        total = min(total, final_balances.get(invoice['id'], total))
+    return total - paid
 
 
 def _allowed(actor_id: int) -> bool:
@@ -60,16 +95,10 @@ def _money(text: str) -> Decimal:
         raise PaymentError(f"Nieprawidłowa kwota przelewu: {text}") from exc
 
 def _extract_invoice_number(text: str) -> str:
-    patterns = (
-        r"(FV[/\-][A-Z0-9/\-]+)",
-        r"(FS[/\-][A-Z0-9/\-]+)",
-        r"(FA[/\-][A-Z0-9/\-]+)",
-    )
-
-    for pattern in patterns:
-        m = re.search(pattern, text, re.IGNORECASE)
+    for prefix in INVOICE_NUMBER_PREFIXES:
+        m = re.search(rf"{prefix}[/\-][A-Z0-9/\-]+", text, re.IGNORECASE)
         if m:
-            return m.group(1).strip()
+            return m.group()
 
     return ""
 
@@ -91,7 +120,8 @@ def bank_invoice_references(transfers):
 
 def _numbered_references(text):
     return {_invoice_reference(value) for value in re.findall(
-        r'\b(?:FV|FS|FA)[/-][A-Z0-9]+(?:[/-][A-Z0-9]+)*', text, re.IGNORECASE
+        rf'(?:\b|[~?>]\d{{2}})((?:{"|".join(INVOICE_NUMBER_PREFIXES)})[/-][A-Z0-9]+(?:[/-][A-Z0-9]+)*)',
+        text, re.IGNORECASE,
     )}
 
 
@@ -528,8 +558,13 @@ def list_invoice_choices(
             f"""
             WITH RECURSIVE candidates AS (
                 SELECT id, firma_id, kontrahent_id, numer, miesiac, kwota_brutto, rodzaj,
-                       korygowana_faktura_id, nabywca_pelna, nabywca_nip, data_wystawienia
+                       korygowana_faktura_id, nabywca_pelna, nabywca_nip, data_wystawienia, dokument_zrodlowy_id
                 FROM faktury WHERE {BANK_INVOICE_ELIGIBLE} {candidate_filter}
+            ), issued_finals AS (
+                SELECT DISTINCT ON (i.dokument_zrodlowy_id) i.dokument_zrodlowy_id, i.id, i.kwota_brutto
+                FROM faktury i JOIN candidates source ON source.id = i.dokument_zrodlowy_id
+                WHERE source.rodzaj IN ('proforma', 'zaliczkowa') AND i.eksportowana = 1 AND i.cancelled_at IS NULL
+                ORDER BY i.dokument_zrodlowy_id, i.id
             ), balances AS (
                 SELECT faktura_id, SUM(kwota) AS paid,
                        SUM(kwota) FILTER (WHERE transakcja_id IS NULL AND sposob = 'bank') AS manual_unlinked,
@@ -537,7 +572,8 @@ def list_invoice_choices(
                            FILTER (WHERE transakcja_id IS NULL AND sposob = 'bank') AS manual_payments
                 FROM (
                     SELECT faktura_id, id, kwota, data_zaplaty, sposob, transakcja_id FROM faktury_platnosci
-                    {"WHERE faktura_id IN (SELECT id FROM candidates)" if filtered else ""}
+                    {"WHERE faktura_id IN (SELECT id FROM candidates UNION SELECT dokument_zrodlowy_id FROM candidates "
+                     "UNION SELECT id FROM issued_finals)" if filtered else ""}
                     UNION ALL
                     SELECT source_correction_id, id, kwota, data_zaplaty, 'kompensata', NULL FROM faktury_platnosci
                     WHERE source_correction_id IS NOT NULL
@@ -546,13 +582,20 @@ def list_invoice_choices(
             ), choices AS (
                 SELECT i.id,i.firma_id,i.kontrahent_id,i.numer,i.miesiac,i.kwota_brutto,i.rodzaj,
                        i.korygowana_faktura_id,i.nabywca_pelna,i.nabywca_nip,i.data_wystawienia,
-                       CASE WHEN i.rodzaj = 'korekta' THEN ABS(CAST(i.kwota_brutto AS NUMERIC(14,2)))
-                            ELSE CAST(i.kwota_brutto AS NUMERIC(14,2)) END - COALESCE(p.paid, 0) AS balance,
+                       remaining.amount AS balance,
                        COALESCE(p.manual_payments, '[]'::jsonb) AS manual_payments
                 FROM candidates i LEFT JOIN balances p ON p.faktura_id = i.id
-                WHERE (CASE WHEN i.rodzaj = 'korekta' THEN ABS(CAST(i.kwota_brutto AS NUMERIC(14,2)))
-                            ELSE CAST(i.kwota_brutto AS NUMERIC(14,2)) END > COALESCE(p.paid, 0)
-                       OR COALESCE(p.manual_unlinked, 0) > 0)
+                LEFT JOIN balances source ON source.faktura_id = i.dokument_zrodlowy_id
+                LEFT JOIN issued_finals final ON final.dokument_zrodlowy_id = i.id
+                LEFT JOIN balances final_payments ON final_payments.faktura_id = final.id
+                CROSS JOIN LATERAL (
+                    SELECT LEAST(
+                        CASE WHEN i.rodzaj = 'korekta' THEN ABS(CAST(i.kwota_brutto AS NUMERIC(14,2)))
+                             ELSE CAST(i.kwota_brutto AS NUMERIC(14,2)) END,
+                        CAST(final.kwota_brutto AS NUMERIC(14,2)) - COALESCE(final_payments.paid, 0)
+                    ) - COALESCE(p.paid, 0) - COALESCE(source.paid, 0) AS amount
+                ) remaining
+                WHERE remaining.amount > 0 OR COALESCE(p.manual_unlinked, 0) > 0
                 ORDER BY i.data_wystawienia DESC NULLS LAST, i.id DESC {page}
             ), families(invoice_id, ancestor_id, parent_id, visited) AS (
                 SELECT id,id,korygowana_faktura_id,ARRAY[id] FROM choices WHERE korygowana_faktura_id IS NOT NULL
@@ -897,8 +940,12 @@ class InvoiceSuggestionIndex:
         title = re.sub(r"\s+", "", str(transaction.get("tytul") or "")).casefold()
         numeric_title = re.sub(r"\D", "", title)
         amount = _money(str(transaction.get("remaining") or transaction.get("kwota") or 0))
-        reference = re.sub(r"[^A-Z0-9]", "", _extract_invoice_number(title).upper())
-        candidates = set(self.by_reference.get(reference, ()))
+        references = _numbered_references(str(transaction.get("opis_surowy") or ""))
+        if reference := _invoice_reference(_extract_invoice_number(title)):
+            references.add(reference)
+        candidates = set()
+        for reference in references:
+            candidates.update(self.by_reference.get(reference, ()))
         for length, prefixes in self.by_prefix.items():
             for offset in range(len(title) - length + 1):
                 candidates.update(prefixes.get(title[offset:offset + length], ()))
@@ -909,7 +956,7 @@ class InvoiceSuggestionIndex:
         results = []
         for invoice_id in candidates:
             number, normalized, nip, balance = self.invoices[invoice_id]
-            invoice_in_title = len(number) >= 5 and (number in title or bool(reference and normalized == reference))
+            invoice_in_title = len(number) >= 5 and (number in title or normalized in references)
             nip_in_title = len(nip) == 10 and nip in numeric_title
             if invoice_in_title and balance == amount:
                 score = 0 if nip_in_title else 1
@@ -967,9 +1014,9 @@ def apply_invoice_correction(correction_id, invoice_id, amount, paid_on, actor_i
             return contractor_key({**dict(row), 'nip': row['nabywca_nip'], 'buyer': row['nabywca_pelna']})
         if contractor(credit) != contractor(debit) or root(credit) != root(debit):
             raise PaymentError('Korekta musi dotyczyć tej samej faktury źródłowej i kontrahenta.')
-        if amount > invoice_payment_total(credit) - _paid_amount(conn, correction_id):
+        if amount > _remaining_payment_balance(conn, credit):
             raise PaymentError('Kwota przekracza niewykorzystane saldo korekty.')
-        if amount > invoice_payment_total(debit) - _paid_amount(conn, invoice_id):
+        if amount > _remaining_payment_balance(conn, debit):
             raise PaymentError('Kwota przekracza pozostałą należność faktury.')
         conn.execute("INSERT INTO faktury_platnosci(faktura_id, source_correction_id, data_zaplaty, kwota, sposob, pracownik_id) "
                      "VALUES (%s,%s,%s,%s,'kompensata',%s)", (invoice_id, correction_id, when, amount, actor_id))
@@ -1001,14 +1048,16 @@ def get_invoice_payment_summary(invoice_id: int, actor_id: int) -> dict[str, Any
         if invoice["rodzaj"] not in PAYABLE_KINDS or not invoice["eksportowana"]:
             raise PaymentError("Rozliczać można tylko wystawione faktury.")
         payments = [dict(row) for row in conn.execute(
-            "SELECT * FROM faktury_platnosci WHERE faktura_id = %s OR source_correction_id = %s ORDER BY data_zaplaty, id",
-            (invoice_id, invoice_id),
+            "SELECT * FROM faktury_platnosci WHERE faktura_id IN (%s, %s) OR source_correction_id = %s "
+            "ORDER BY data_zaplaty, id",
+            (invoice_id, invoice['dokument_zrodlowy_id'], invoice_id),
         ).fetchall()]
         total = _money(str(invoice["kwota_brutto"]))
         paid = sum((row["kwota"] for row in payments), Decimal("0.00"))
         last_date = max((row["data_zaplaty"] for row in payments), default=None)
         payable = invoice_payment_total(invoice)
-        return {"total": total, "paid": paid, "balance": payable - paid, "payments": payments,
+        balance = _remaining_payment_balance(conn, invoice, paid=paid)
+        return {"total": total, "paid": paid, "balance": balance, "payments": payments,
                 "paid_on": last_date.isoformat() if last_date and payable > 0 and paid >= payable else None}
     finally:
         conn.close()
@@ -1024,14 +1073,16 @@ def monthly_invoice_payments(month: str, firm_ids: list[int] | None = None) -> d
     conn = get_conn()
     try:
         rows = conn.execute(f"""
-            SELECT i.id, i.firma_id, i.numer, i.kwota_brutto,
+            SELECT i.id, i.firma_id, i.numer, i.kwota_brutto, i.rodzaj,
                    p.id AS payment_id, p.kwota, p.data_zaplaty, p.sposob
-            FROM faktury i LEFT JOIN faktury_platnosci p ON p.faktura_id = i.id
+            FROM faktury i LEFT JOIN faktury_platnosci p ON {INVOICE_PAYMENT_MATCH}
             WHERE i.miesiac = %s AND i.rodzaj IN ('faktura', 'zaliczkowa', 'proforma')
               AND COALESCE(i.eksportowana, 0) = 1 AND i.cancelled_at IS NULL AND i.firma_id IS NOT NULL
               {scope}
             ORDER BY i.id, p.data_zaplaty, p.id
         """, params).fetchall()
+        source_ids = sorted({row['id'] for row in rows if row['rodzaj'] in PAYMENT_TRIGGER_KINDS})
+        final_balances = _final_balances_by_source(conn, source_ids)
         invoices = {}
         for row in rows:
             invoice = invoices.setdefault(row["id"], {
@@ -1045,7 +1096,7 @@ def monthly_invoice_payments(month: str, firm_ids: list[int] | None = None) -> d
             paid = sum((p["kwota"] for p in invoice["payments"]), Decimal("0.00"))
             last_date = max((p["data_zaplaty"] for p in invoice["payments"]), default=None)
             invoice["paid"] = paid
-            invoice["balance"] = invoice["total"] - paid
+            invoice["balance"] = min(invoice["total"], final_balances.get(invoice["id"], invoice["total"])) - paid
             invoice["paid_on"] = last_date if last_date and invoice["total"] > 0 and paid >= invoice["total"] else None
             companies.setdefault(invoice["firma_id"], []).append(invoice)
         return companies
@@ -1090,7 +1141,6 @@ def confirm_bank_payment(transaction_id: int, invoice_id: int, amount: Any, acto
             "SELECT COALESCE(SUM(kwota), 0) FROM faktury_platnosci WHERE transakcja_id = %s",
             (transaction_id,),
         ).fetchone()[0]
-        already_invoice = _paid_amount(conn, invoice_id)
         if amount > abs(transfer["kwota"]) - already_transfer + Decimal("0.009"):
             raise PaymentError("Kwota przekracza niewykorzystaną wartość przelewu.")
         if manual_payment_id is not None:
@@ -1112,7 +1162,7 @@ def confirm_bank_payment(transaction_id: int, invoice_id: int, amount: Any, acto
                              (invoice_id, transaction_id, manual['data_zaplaty'], amount, manual['pracownik_id'], actor_id))
             conn.commit()
             return
-        if amount > invoice_payment_total(invoice) - already_invoice + Decimal("0.009"):
+        if amount > _remaining_payment_balance(conn, invoice) + Decimal("0.009"):
             raise PaymentError("Kwota przekracza nierozliczone saldo faktury.")
         conn.execute(
             """
@@ -1158,8 +1208,7 @@ def _record_unlinked_payment(invoice_id, paid_on, amount, actor_id, method):
             raise PaymentError("Faktura jest anulowana.")
         if not inv["eksportowana"]:
             raise PaymentError("Rozliczać można tylko wystawione faktury.")
-        paid = _paid_amount(conn, invoice_id)
-        if payment > invoice_payment_total(inv) - paid + Decimal("0.009"):
+        if payment > _remaining_payment_balance(conn, inv) + Decimal("0.009"):
             raise PaymentError("Kwota przekracza pozostałe saldo faktury.")
         conn.execute(
             """
@@ -1195,22 +1244,22 @@ def list_company_choices(actor_id: int) -> list[dict[str, Any]]:
 @office_endpoint('app.db.dao_payments.payments_for_invoices')
 def payments_for_invoices(invoice_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
     """Wpłaty przypisane do podanych faktur (do kolumny i podpowiedzi na liście faktur)."""
-    ids = {int(i) for i in invoice_ids}
-    if not ids:
+    if not invoice_ids:
         return {}
     conn = get_conn()
     try:
-        invoice_ids = sorted(ids)
         rows = conn.execute(
-            "SELECT id, faktura_id, source_correction_id, data_zaplaty, kwota, sposob FROM faktury_platnosci "
-            "WHERE faktura_id = ANY(%s) OR source_correction_id = ANY(%s) ORDER BY data_zaplaty, id", (invoice_ids, invoice_ids),
+            f"""
+            SELECT i.id AS invoice_id, p.id, p.faktura_id, p.source_correction_id, p.data_zaplaty, p.kwota, p.sposob
+            FROM faktury i
+            JOIN faktury_platnosci p ON {INVOICE_PAYMENT_MATCH} OR p.source_correction_id = i.id
+            WHERE i.id = ANY(%s) ORDER BY p.data_zaplaty, p.id
+            """, (sorted({int(i) for i in invoice_ids}),),
         ).fetchall()
         result: dict[int, list[dict[str, Any]]] = {}
         for row in rows:
-            if row['faktura_id'] in ids:
-                result.setdefault(row["faktura_id"], []).append(dict(row))
-            if row['source_correction_id'] in ids:
-                result.setdefault(row['source_correction_id'], []).append(dict(row))
+            payment = dict(row)
+            result.setdefault(payment.pop('invoice_id'), []).append(payment)
         return result
     finally:
         conn.close()

@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_conn import get_conn
+from app.db.dao_payments import INVOICE_PAYMENT_MATCH
 from app.invoices.invoice_delivery import parse_recipients
 from app.utils.months import document_deadline
 from .reminder_recipients import document_recipients, select_payment_recipient
@@ -160,19 +161,28 @@ DOCUMENT_SCOPE = """
 PAYMENT_SCOPE = """
     WHERE i.status='wystawiona' AND i.cancelled_at IS NULL
       AND i.rodzaj IN ('faktura', 'zaliczkowa')
-      AND CAST(i.kwota_brutto AS NUMERIC(14,2)) - COALESCE(p.paid, 0) > 0
+      AND i.ksef_paid_in_full IS NOT TRUE
+      AND CAST(i.kwota_brutto AS NUMERIC(14,2)) - paid.amount > 0
+      AND NOT EXISTS (
+          SELECT 1 FROM faktury final
+          WHERE final.dokument_zrodlowy_id=i.id AND final.status='wystawiona' AND final.cancelled_at IS NULL
+      )
       AND NOT EXISTS (SELECT 1 FROM faktury_kosz t WHERE t.faktura_id=i.id AND t.restored_at IS NULL)
 """
 PAYMENT_TOTALS = """
-    LEFT JOIN (SELECT faktura_id, SUM(kwota) AS paid FROM faktury_platnosci GROUP BY faktura_id) p
-      ON p.faktura_id=i.id
+    LEFT JOIN balances own ON own.faktura_id=i.id
+    LEFT JOIN balances source ON source.faktura_id=i.dokument_zrodlowy_id
+    CROSS JOIN LATERAL (SELECT COALESCE(own.amount, 0) + COALESCE(source.amount, 0) AS amount) paid
+"""
+PAYMENT_BALANCES = """
+    WITH balances AS (SELECT faktura_id, SUM(kwota) AS amount FROM faktury_platnosci GROUP BY faktura_id)
 """
 
 
 def _document_period(now):
     first = now.date().replace(day=1)
-    previous = first - timedelta(days=1)
-    return first, (previous.strftime('%Y-%m'), previous.isoformat(), first.isoformat())
+    previous_end = first - timedelta(days=1)
+    return first, (previous_end.strftime('%Y-%m'), previous_end.isoformat(), previous_end.replace(day=1).isoformat())
 
 
 def _invoice_due(value):
@@ -192,6 +202,7 @@ def _unclaimed_targets(conn, kind, now, rule):
                     document_deadline(deadline_month, row['dzien_dostarczania_dokumentow'])) for row in rows)
     else:
         rows = conn.execute(f"""
+            {PAYMENT_BALANCES}
             SELECT i.id,i.termin_platnosci
             FROM faktury i {PAYMENT_TOTALS}
             {PAYMENT_SCOPE} AND NULLIF(i.termin_platnosci, '') IS NOT NULL
@@ -242,15 +253,16 @@ def _candidates(conn, kind, now, target_id=None):
                    'firma': row['firma'], 'miesiac': month, 'numer': '', 'pozostalo': ''}
     else:
         restriction = 'AND i.id=%s' if target else ''
-        totals = """LEFT JOIN LATERAL (
-            SELECT SUM(kwota) AS paid FROM faktury_platnosci WHERE faktura_id=i.id
-        ) p ON true""" if target else PAYMENT_TOTALS
-        rows = conn.execute(f"""SELECT i.id, i.numer, i.miesiac, i.termin_platnosci, f.id AS firma_id, f.forma_dzialalnosci,
+        totals = f"""CROSS JOIN LATERAL (
+            SELECT COALESCE(SUM(p.kwota), 0) AS amount FROM faktury_platnosci p WHERE {INVOICE_PAYMENT_MATCH}
+        ) paid""" if target else PAYMENT_TOTALS
+        rows = conn.execute(f"""{'' if target else PAYMENT_BALANCES}
+            SELECT i.id, i.numer, i.miesiac, i.termin_platnosci, f.id AS firma_id, f.forma_dzialalnosci,
             COALESCE(NULLIF(i.nabywca_pelna, ''), f.nazwa, k.nazwa, '') AS firma,
             i.nabywca_email AS invoice_email, f.email_faktury AS billing_email,
             f.adres_email AS company_email, k.email AS contractor_email,
             ARRAY(SELECT c.email FROM company_contacts c WHERE c.firma_id=f.id ORDER BY c.id) AS contact_emails,
-            CAST(i.kwota_brutto AS NUMERIC(14,2)) - COALESCE(p.paid, 0) AS balance
+            CAST(i.kwota_brutto AS NUMERIC(14,2)) - paid.amount AS balance
             FROM faktury i LEFT JOIN firmy f ON f.id = i.firma_id
             LEFT JOIN kontrahenci k ON k.id = i.kontrahent_id
             {totals} {PAYMENT_SCOPE} {restriction}""", target)

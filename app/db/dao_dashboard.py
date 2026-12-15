@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 from app.db import dao_calendar
 from app.db.company_labels import company_label_sql
 from app.db.dao_conn import get_conn
+from app.utils.months import month_bounds
 
 OPEN_TASK_STATUSES = ("Nowe", "W toku")
 ACTIVE_COMPANY_SQL = "COALESCE(status, 'Aktywne') = 'Aktywne'"
@@ -23,6 +24,7 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
     today = today or date.today()
     day = today.isoformat()
     current_month = today.strftime("%Y-%m")
+    work_start, work_end = month_bounds(current_month)
     # Biuro rozlicza miesiąc poprzedni, więc statystyki miesięczne dotyczą jego.
     current_start = today.replace(day=1)
     previous_start = (current_start - timedelta(days=1)).replace(day=1)
@@ -58,8 +60,9 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
         )
         data["sekundy_miesiac"] = _scalar(
             conn,
-            "SELECT COALESCE(SUM(sekundy), 0) FROM czasomierze WHERE pracownik_id = %s AND miesiac = %s",
-            (pracownik_id, current_month),
+            "SELECT COALESCE(SUM(sekundy), 0) FROM czasomierze WHERE pracownik_id = %s "
+            "AND rozpoczecie >= %s AND rozpoczecie < %s",
+            (pracownik_id, work_start, work_end),
         )
 
         # Kafelek „Komplet dokumentów” to firmy z zaznaczonym kompletem
@@ -82,6 +85,7 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
         # z etapem z dowolnej kolumny — wcześniej kafelek pokazywał 0, gdy etap
         # wysyłki był ustawiony tylko w kadrach.
         stages = {"Brak": 0, "Zatwierdzone": 0, "Zaksięgowane": 0, "Wysłane wyniki": 0}
+        companies_with_stage = 0
         sent_companies = set()
         for row in conn.execute(
             "SELECT s.firma_id, s.etap, s.etap_kadry FROM statusy_miesieczne s "
@@ -89,13 +93,14 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
             f"WHERE s.miesiac = %s AND {ACTIVE_COMPANY_SQL.replace('status', 'f.status')}",
             (month,),
         ):
-            values = {row[1] or 'Brak', row[2] or 'Brak'}
+            values = {row[1], row[2]} - {'Brak', None, ''}
+            companies_with_stage += bool(values)
             for value in values:
                 if value in stages:
                     stages[value] += 1
             if 'Wysłane wyniki' in values:
                 sent_companies.add(row[0])
-        stages["Brak"] = max(data["firmy_aktywne"] - sum(v for k, v in stages.items() if k != "Brak"), 0)
+        stages["Brak"] = max(data["firmy_aktywne"] - companies_with_stage, 0)
         data["etapy"] = stages
         data["wyslane_wyniki"] = len(sent_companies)
         data["do_zaksiegowania"] = int(stages.get("Zatwierdzone", 0))

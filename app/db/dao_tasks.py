@@ -21,8 +21,8 @@ def _assert_task_status_change(conn, task_ids, status):
     if status != "Zakończone" and task_ids and conn.execute(
         "SELECT 1 FROM uslugi_dodatkowe_firma uf "
         "JOIN faktury_uslugi_dodatkowe a ON a.extra_service_row_id = uf.id "
-        "JOIN faktury i ON i.id = a.invoice_id "
-        "WHERE uf.zadanie_id = ANY(%s) AND COALESCE(i.eksportowana, 0) = 1 LIMIT 1",
+        "LEFT JOIN faktury i ON i.id = a.invoice_id "
+        "WHERE uf.zadanie_id = ANY(%s) AND (a.trash_id IS NOT NULL OR i.eksportowana = 1) LIMIT 1",
         (task_ids,),
     ).fetchone():
         raise ValueError(BILLED_ACTIVITY_TASK_ERROR)

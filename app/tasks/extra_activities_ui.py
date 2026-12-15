@@ -291,6 +291,8 @@ class ExtraActivitiesPage(QWidget):
         self.table.setRowCount(len(self.rows))
         for row_number, row in enumerate(self.rows):
             invoice = (row.get("invoice_number") or "faktura robocza (bez numeru)") if row.get("invoice_id") else "—"
+            if row.get("invoice_in_trash"):
+                invoice = f"{row['invoice_number']} (w koszu)" if row.get("invoice_number") else "Faktura w koszu"
             if row.get("invoice_id") and row.get("invoice_number") and not row.get("invoice_issued"):
                 invoice += " (robocza)"
             values = [row["firma_nazwa"], row["miesiac"], invoice, row["nazwa"], f"{row['ilosc']:g} {row['jednostka']}",

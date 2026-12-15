@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from app.db.dao_conn import get_conn
 from app.db.dao_invoices import (
-    list_trashed_invoices, restore_trashed_invoice, trash_invoice, get_invoice_by_id,
+    create_correction, list_trashed_invoices, restore_trashed_invoice, trash_invoice, get_invoice_by_id,
 )
 from tests.base import DbTestCase
 
@@ -69,6 +69,20 @@ class InvoiceTrashTests(DbTestCase):
             value = conn.execute('SELECT cena_netto FROM faktury_pozycje WHERE invoice_id=%s',
                                  (self.invoice_id,)).fetchone()[0]
         self.assertEqual(value, price)
+
+    def test_restore_relinks_local_correction_in_either_order(self):
+        correction = create_correction(self.invoice_id, 'Rabat', actor_id=1)
+        for deleted, restored in (
+            ((self.invoice_id,), (self.invoice_id,)),
+            ((correction, self.invoice_id), (correction, self.invoice_id)),
+            ((self.invoice_id, correction), (self.invoice_id, correction)),
+        ):
+            for invoice_id in deleted:
+                trash_invoice(invoice_id, 1)
+            entries = {row['faktura_id']: row['id'] for row in list_trashed_invoices(1)}
+            for invoice_id in restored:
+                restore_trashed_invoice(entries[invoice_id], 1)
+            self.assertEqual(get_invoice_by_id(correction)['korygowana_faktura_id'], self.invoice_id)
 
     def test_only_administrator_can_trash(self):
         with self.assertRaises(PermissionError):

@@ -241,6 +241,9 @@ class KsefUnmatchedDialog(QDialog):
             QMessageBox.warning(self, "KSeF", "Nie udało się przypisać faktury. Szczegóły zapisano w logach.")
             return
         if action not in ("utworzone", "zaktualizowane"):
+            if action == "w_koszu":
+                QMessageBox.warning(self, "KSeF", "Ta faktura jest w koszu. Przywróć ją z kosza faktur.")
+                return
             if action == "rozbieznosc_kwot":
                 QMessageBox.warning(self, "KSeF", "Kwoty w KSeF różnią się od kwot lokalnej faktury. Sprawdź oba dokumenty.")
                 return
@@ -813,8 +816,8 @@ class FakturyPage(QWidget):
             f"Pobrać faktury sprzedaży {company_label} za {month}?\n\n"
             + ("Cały rok zostanie pobrany osobno miesiąc po miesiącu (limit zakresu KSeF).\n\n"
                if len(month) == 4 else "") +
-            "Firma zostanie dopasowana po NIP-ie. Dane istniejącej faktury o tym samym numerze "
-            "zostaną zastąpione treścią z KSeF. Historia płatności pozostanie bez zmian.",
+            "Firma zostanie dopasowana po NIP-ie. Istniejąca faktura o zgodnym numerze i kwotach "
+            "zostanie powiązana z dokumentem KSeF.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1529,7 +1532,9 @@ class FakturyPage(QWidget):
                     paid_sum = sum((Decimal(str(p["kwota"] or 0)) for p in paid), Decimal("0"))
                     refund = inv.get('rodzaj') == 'korekta' and Decimal(str(inv['kwota_brutto'] or 0)) < 0
                     total = abs(Decimal(str(inv['kwota_brutto'] or 0))) if refund else Decimal(str(inv['kwota_brutto'] or 0))
-                    remaining = max(total - paid_sum, Decimal("0"))
+                    final_balance = inv.get('source_final_balance')
+                    payment_limit = min(total, Decimal(str(final_balance))) if final_balance is not None else total
+                    remaining = max(payment_limit - paid_sum, Decimal("0"))
                     state = "paid" if remaining == 0 else "partial" if paid_sum > 0 else "unpaid"
                     selected_state = self.payment_filter.currentData()
                     matching_states = {"all", state}
@@ -1567,7 +1572,8 @@ class FakturyPage(QWidget):
                             f"FV {inv['numer']}\nwyst. {_fmt_date(inv.get('data_wystawienia'))}"
                         )
                     else:
-                        tooltip(self.ISSUED_NUMBER_COLUMN, "Brak zapłaty")
+                        tooltip(self.ISSUED_NUMBER_COLUMN, "Saldo uwzględnia wpłaty na fakturze końcowej."
+                                if payment_limit < total else "Brak zapłaty")
                     values[self.ISSUED_PREVIEW_COLUMN] = 'Podgląd'
                     tooltip(self.ISSUED_PREVIEW_COLUMN, 'Wyświetl fakturę i umożliw zapis do PDF')
                     if inv["ksef_numer"]:

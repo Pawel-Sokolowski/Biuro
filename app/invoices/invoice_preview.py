@@ -159,6 +159,22 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
     document_title = {"korekta": "FAKTURA KORYGUJĄCA", "zaliczkowa": "FAKTURA ZALICZKOWA",
                       "proforma": "FAKTURA PROFORMA"}.get(invoice.get("rodzaj"), "FAKTURA VAT")
     document_number = invoice.get("numer") or "Dokument KSeF"
+    amount_due = invoice.get('kwota_brutto')
+    amount_label = "Razem do zapłaty"
+    if invoice.get('_official_amount_to_settle') is not None:
+        amount_due = invoice['_official_amount_to_settle']
+        amount_label = "Do rozliczenia"
+    elif invoice.get('ksef_paid_in_full') and invoice.get('rodzaj') in ('faktura', 'zaliczkowa'):
+        amount_due = 0
+    elif invoice.get('_official_amount_due') is not None:
+        amount_due = invoice['_official_amount_due']
+    elif invoice.get('dokument_zrodlowy_id'):
+        from app.db.dao_payments import payments_for_invoices
+
+        invoice_id = int(invoice['id'])
+        payments = payments_for_invoices([invoice_id]).get(invoice_id, ())
+        paid = sum((Decimal(str(payment['kwota'])) for payment in payments), Decimal('0'))
+        amount_due = max(Decimal('0'), Decimal(str(amount_due or 0)) - paid)
     payment_method = invoice.get("sposob_zaplaty") or "Przelew"
     account = invoice.get("konto_bankowe") or ("" if invoice.get("_official") else get_setting("konto_bankowe_biura")) or ""
     ksef_date = str(invoice.get("ksef_data") or "")[:10]
@@ -238,7 +254,7 @@ def invoice_html(invoice: dict, positions: list[dict], *, font_family: str = "Ar
       <div style="margin:7px 0 0 40%">{summary_html(positions, paper=True, accepted_amounts=bool(invoice.get("_official")))}</div>
       {exemption_html}
       <table class="box amount-due" width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-top:7px"><tr>
-        <td width="55%">Razem do zapłaty:</td><td width="45%" align="right">{_money(invoice.get('kwota_brutto'))}&nbsp;PLN</td>
+        <td width="55%">{amount_label}:</td><td width="45%" align="right">{_money(amount_due)}&nbsp;PLN</td>
       </tr></table>
       {f'<div class="box extra-desc" style="margin-top:6px"><b>Uwagi:</b><br>{_escape(invoice.get("opis_dodatkowy"))}</div>' if invoice.get("opis_dodatkowy") else ''}
       {f'<div><b>Faktura korygowana:</b> {_escape(invoice.get("korygowana_faktura_numer"))}<br><b>Przyczyna:</b> {_escape(invoice.get("przyczyna_korekty"))}</div>' if invoice.get('rodzaj') == 'korekta' else ''}

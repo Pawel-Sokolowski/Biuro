@@ -9,14 +9,15 @@ import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from psycopg.types.json import Jsonb
 
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_conn import get_conn
-from app.db.dao_invoices import _reserve_number, list_issued_without_ksef, set_invoice_number, set_ksef_number
+from app.db.dao_invoices import _reserve_number, link_imported_corrections, list_issued_without_ksef, set_invoice_number, set_ksef_number
 from app.invoices.ksef_client import ENVIRONMENTS, KsefClient, KsefError
 from app.utils.crypto import decrypt_password, encrypt_password
 from app.utils.parsing import normalize_identifier as _digits
@@ -29,8 +30,22 @@ ENV_KEY = "ksef_srodowisko"
 # API ogranicza zakres dat pojedynczego zapytania
 WINDOW_DAYS = 90
 BATCH_EXPORT_THRESHOLD = 10
-CORRECTION_KINDS = {"KOR", "KOR_ZAL", "KOR_ROZ"}
-SUPPORTED_KINDS = {"VAT"} | CORRECTION_KINDS
+INVOICE_KINDS = {
+    "VAT": "faktura",
+    "ZAL": "zaliczkowa",
+    "KOR": "korekta",
+    "KOR_ZAL": "korekta",
+    "KOR_ROZ": "korekta",
+}
+PAYMENT_METHODS = {
+    "1": "Gotówka",
+    "2": "Karta",
+    "3": "Bon",
+    "4": "Czek",
+    "5": "Kredyt",
+    "6": "Przelew",
+    "7": "Mobilna",
+}
 
 
 def _valid_ksef_number(value: Any) -> str:
@@ -51,6 +66,60 @@ def ksef_number_date(number: str) -> str:
 
 def _local_name(element: ET.Element) -> str:
     return element.tag.rsplit("}", 1)[-1]
+
+
+def _children(element: Optional[ET.Element], name: str) -> list[ET.Element]:
+    return [child for child in element if _local_name(child) == name] if element is not None else []
+
+
+def _payment_method(payment: Optional[ET.Element]) -> str:
+    if payment is None:
+        return ""
+    # Installment entries can specify a different form from the invoice.
+    fields = {_local_name(element): (element.text or "").strip() for element in payment}
+    if fields.get("PlatnoscInna") == "1":
+        return fields.get("OpisPlatnosci") or "Inna"
+    return PAYMENT_METHODS.get(fields.get("FormaPlatnosci"), "")
+
+
+def _payment_terms(fa: ET.Element, payment: Optional[ET.Element]) -> tuple[Optional[str], str]:
+    terms = _children(payment, "TerminPlatnosci") or _children(fa, "TerminPlatnosci")
+    dates, descriptions = [], []
+    for term in terms:
+        raw_date = _text(term, "Termin")[:10]
+        try:
+            explicit_date = date.fromisoformat(raw_date).isoformat()
+        except ValueError:
+            explicit_date = None
+        if explicit_date:
+            dates.append(explicit_date)
+        detail = _child(term, "TerminOpis")
+        description = " ".join(filter(None, (_text(detail, field) for field in (
+            "Ilosc", "Jednostka", "ZdarzeniePoczatkowe",
+        ))))
+        if explicit_date or description:
+            descriptions.append(" – ".join(filter(None, (explicit_date, description))))
+    # A reminder for the entire balance can wait until all installments fall due.
+    deadline = max(dates) if dates and len(dates) == len(terms) else None
+    return deadline, ", ".join(dict.fromkeys(descriptions))
+
+
+def _settlement_amounts(
+    fa: ET.Element, payment: Optional[ET.Element], gross: Decimal,
+) -> tuple[Optional[Decimal], Optional[Decimal]]:
+    settlement = _child(fa, "Rozliczenie")
+    credit = _text(settlement, "DoRozliczenia")
+    if credit:
+        return None, _decimal(credit, "DoRozliczenia")
+    explicit_due = _text(settlement, "DoZaplaty")
+    due = _decimal(explicit_due, "DoZaplaty") if explicit_due else None
+    base = due if due is not None else gross
+    if base >= 0 and _text(payment, "ZnacznikZaplatyCzesciowej") == "1":
+        paid = sum((_decimal(_text(part, "KwotaZaplatyCzesciowej"), "KwotaZaplatyCzesciowej")
+                    for part in _children(payment, "ZaplataCzesciowa")), Decimal("0"))
+        if paid > 0:
+            due = max(Decimal("0"), base - paid)
+    return due, None
 
 
 def _child(element: Optional[ET.Element], name: str) -> Optional[ET.Element]:
@@ -134,10 +203,21 @@ def parse_fa3_invoice(xml: str, *, allow_buyer_without_nip=False) -> Dict[str, A
     address_pol = _child(address, "AdresPol")
     if address_pol is None:
         address_pol = address
-    due = _text(_child(fa, "TerminPlatnosci"), "Termin")
+    payment = _child(fa, "Platnosc")
+    due, payment_terms = _payment_terms(fa, payment)
+    legacy_due = (_text(_child(payment, "TerminPlatnosci"), "Termin")
+                  or _text(_child(fa, "TerminPlatnosci"), "Termin"))[:10] or issue_date
+    amount_due, amount_to_settle = _settlement_amounts(fa, payment, total_gross)
+    account = (_text(_child(payment, "RachunekBankowy"), "NrRB")
+               or _text(_child(fa, "RachunekBankowy"), "NrRB"))
+    originals = [element for element in fa if _local_name(element) == "DaneFaKorygowanej"]
+    original = originals[0] if len(originals) == 1 else None
     return {
         "number": number, "issue_date": issue_date, "sale_date": (_text(fa, "P_6") or issue_date)[:10],
-        "due_date": due[:10] if due else issue_date, "month": issue_date[:7],
+        "due_date": due, "legacy_due_date": legacy_due, "payment_terms": payment_terms, "month": issue_date[:7],
+        "paid_in_full": _text(payment, "Zaplacono") == "1" or _text(payment, "ZnacznikZaplatyCzesciowej") == "2",
+        "payment_method": _payment_method(payment),
+        "amount_due": amount_due, "amount_to_settle": amount_to_settle,
         "buyer_nip": buyer_nip, "buyer_name": _text(identity, "Nazwa"),
         "seller_nip": _digits(_text(_child(seller, "DaneIdentyfikacyjne"), "NIP")),
         "seller_name": _text(_child(seller, "DaneIdentyfikacyjne"), "Nazwa"),
@@ -145,13 +225,15 @@ def parse_fa3_invoice(xml: str, *, allow_buyer_without_nip=False) -> Dict[str, A
         "seller_email": _text(_child(seller, "DaneKontaktowe"), "Email"),
         "buyer_email": _text(_child(buyer, "DaneKontaktowe"), "Email"),
         "seller_address": " ".join(filter(None, (_text(_child(seller, "Adres"), "AdresL1"), _text(_child(seller, "Adres"), "AdresL2")))),
-        "account": _text(_child(fa, "RachunekBankowy"), "NrRB"),
+        "account": account,
         "buyer_country": _text(address_pol, "KodKraju", "PL"),
         "buyer_address": _text(address_pol, "AdresL1"), "buyer_address_2": _text(address_pol, "AdresL2"),
         "net": total_net.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "gross": total_gross,
         "positions": positions, "kind": _text(fa, "RodzajFaktury", "VAT"),
         "correction_reason": _text(fa, "PrzyczynaKorekty"),
-        "corrected_number": _text(fa, "NrFaKorygowanej"),
+        "corrected_number": _text(original, "NrFaKorygowanej"),
+        "corrected_ksef_number": _text(original, "NrKSeFFaKorygowanej"),
+        "corrected_issue_date": _text(original, "DataWystFaKorygowanej"),
         "currency": _text(fa, "KodWaluty", "PLN"),
     }
 
@@ -164,10 +246,18 @@ def _upsert_downloaded_invoice(
     ksef_number = _valid_ksef_number(ksef_number)
     if not ksef_number:
         raise KsefError("Faktura nie ma prawidłowego numeru KSeF.")
+    if data["currency"] != "PLN" or data["kind"] not in INVOICE_KINDS:
+        raise KsefError("Waluta lub rodzaj faktury KSeF nie jest obsługiwany przez lokalną ewidencję.")
     ksef_date = data.get("ksef_date") or ksef_number_date(ksef_number)
+    buyer_email = data.get("buyer_email") or None
+    paid_in_full = data.get("paid_in_full") is True
     conn = get_conn()
     try:
         conn.execute("SELECT pg_advisory_xact_lock(748202)")
+        if conn.execute(
+            'SELECT 1 FROM faktury_kosz WHERE ksef_numer=%s AND restored_at IS NULL LIMIT 1', (ksef_number,),
+        ).fetchone():
+            return "w_koszu", 0
         owner_column = "firma_id"
         if contractor_id is not None:
             companies = conn.execute("SELECT * FROM kontrahenci WHERE id = %s FOR UPDATE", (contractor_id,)).fetchall()
@@ -190,7 +280,7 @@ def _upsert_downloaded_invoice(
             conn.rollback()
             return ("brak_firmy" if not companies else "niejednoznaczna_firma", 0)
         company = dict(companies[0])
-        local_kind = "korekta" if data["kind"] in CORRECTION_KINDS else "faktura"
+        local_kind = INVOICE_KINDS[data["kind"]]
         # Kryteria mają ścisły priorytet. Łączenie ich przez OR zwracało dwa
         # różne rekordy: dokument już oznaczony numerem KSeF i lokalny dokument
         # o tym samym numerze faktury.
@@ -221,25 +311,21 @@ def _upsert_downloaded_invoice(
         match = re.match(r"^\s*(\d{2}-\d{3})\s+(.+)$", city)
         if match:
             postal, city = match.groups()
-        corrected_invoice_id = None
-        if local_kind == "korekta" and data.get("corrected_number"):
-            corrected = conn.execute(
-                f"SELECT id FROM faktury WHERE {owner_column} = %s AND cancelled_at IS NULL "
-                "AND lower(trim(COALESCE(numer, ''))) = lower(trim(%s)) "
-                "ORDER BY id LIMIT 1",
-                (company["id"], data["corrected_number"]),
-            ).fetchone()
-            corrected_invoice_id = corrected["id"] if corrected else None
+        origin = None
+        if local_kind == "korekta":
+            origin = Jsonb({field: value for field in ('number', 'ksef_number', 'issue_date')
+                            if (value := str(data.get(f'corrected_{field}') or '').strip())})
+        company_id = company["id"] if owner_column == "firma_id" else None
+        contractor_id = company["id"] if owner_column == "kontrahent_id" else None
         values = (
-            company["id"] if owner_column == "firma_id" else None,
-            company["id"] if owner_column == "kontrahent_id" else None,
+            company_id, contractor_id,
             data["month"], float(data["net"]), float(data["gross"]),
             data["issue_date"], data["sale_date"], data["due_date"],
             company.get("nazwa_skrocona") or data["buyer_name"], data["buyer_name"], address,
             postal, city, data["buyer_nip"], data["buyer_country"],
             json.dumps(data["positions"], ensure_ascii=False), data["number"], ksef_number,
             data.get("seller_nip") or None, data.get("invoice_hash") or None,
-            local_kind, corrected_invoice_id, data.get("correction_reason") or None,
+            local_kind, origin, data.get("correction_reason") or None, buyer_email, paid_in_full,
         )
         if existing:
             invoice_id = existing[0]["id"]
@@ -249,15 +335,20 @@ def _upsert_downloaded_invoice(
                 except ValueError:
                     return "niejednoznaczna_faktura", 0
                 conn.execute("UPDATE faktury SET numer=%s WHERE id=%s", (data["number"], invoice_id))
-            # Faktura jest już w systemie: zostają jej własne dane (raporty, płatności),
-            # a z KSeF dopisujemy wyłącznie dane identyfikujące dokument.
+            # Ponowny import może zastąpić termin zapisany wcześniej przez parser.
             conn.execute("""
                 UPDATE faktury SET ksef_numer=%s, ksef_nip_wysylki=%s, ksef_hash_faktury=%s,
                     ksef_data=%s, eksportowana=1, status='wystawiona',
+                    ksef_correction_origin=COALESCE(%s, ksef_correction_origin),
+                    nabywca_email=COALESCE(NULLIF(trim(nabywca_email), ''), %s), ksef_paid_in_full=%s,
+                    termin_platnosci=CASE WHEN ksef_numer = %s AND
+                        (termin_platnosci = %s OR NULLIF(termin_platnosci, '') IS NULL)
+                        THEN %s ELSE termin_platnosci END,
                     data_eksportu=COALESCE(data_eksportu, to_char(now(), 'YYYY-MM-DD HH24:MI:SS')),
                     updated_at=to_char(now(), 'YYYY-MM-DD HH24:MI:SS') WHERE id=%s
             """, (ksef_number, data.get("seller_nip") or None, data.get("invoice_hash") or None,
-                  ksef_date, invoice_id))
+                  ksef_date, origin, buyer_email, paid_in_full,
+                  ksef_number, data.get("legacy_due_date"), data["due_date"], invoice_id))
             action = "zaktualizowane"
         else:
             invoice_id = conn.execute("""
@@ -265,13 +356,14 @@ def _upsert_downloaded_invoice(
                     data_wystawienia, data_sprzedazy, termin_platnosci, nabywca_skrocona,
                     nabywca_pelna, nabywca_adres, nabywca_kod, nabywca_miasto, nabywca_nip,
                     nabywca_kraj, pozycje_json, numer, ksef_numer, ksef_nip_wysylki,
-                    ksef_hash_faktury, rodzaj, korygowana_faktura_id, przyczyna_korekty,
-                    ksef_data, eksportowana, status, data_eksportu)
+                    ksef_hash_faktury, rodzaj, ksef_correction_origin, przyczyna_korekty,
+                    nabywca_email, ksef_paid_in_full, ksef_data, eksportowana, status, data_eksportu)
                 VALUES (%s, %s, 1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, 1,
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1,
                     'wystawiona', to_char(now(), 'YYYY-MM-DD HH24:MI:SS')) RETURNING id
             """, values + (ksef_date,)).fetchone()[0]
             action = "utworzone"
+        link_imported_corrections(conn, company_id=company_id, contractor_id=contractor_id)
         conn.commit()
         return action, int(invoice_id)
     except Exception:
@@ -331,17 +423,23 @@ def _windows(start: datetime, end: datetime):
         cursor += timedelta(days=WINDOW_DAYS)
 
 
-def _already_imported_ksef_numbers(numbers: List[str]) -> set[str]:
+def _already_imported_ksef_numbers(numbers: List[str], *, force=False) -> set[str]:
     if not numbers:
         return set()
     conn = get_conn()
     try:
+        conn.execute("SELECT pg_advisory_xact_lock(748202)")
+        link_imported_corrections(conn, ksef_numbers=numbers)
         rows = conn.execute(
-            "SELECT ksef_numer FROM faktury WHERE ksef_numer = ANY(%s) "
+            "SELECT ksef_numer FROM faktury_kosz WHERE ksef_numer = ANY(%s) AND restored_at IS NULL "
+            "UNION ALL SELECT ksef_numer FROM faktury WHERE NOT %s AND ksef_numer = ANY(%s) "
             "AND COALESCE(ksef_hash_faktury, '') <> '' AND COALESCE(ksef_nip_wysylki, '') <> '' "
-            "AND COALESCE(data_wystawienia, '') <> ''",
-            (numbers,),
+            "AND COALESCE(data_wystawienia, '') <> '' "
+            "AND ksef_paid_in_full IS NOT NULL "
+            "AND (rodzaj <> 'korekta' OR korygowana_faktura_id IS NOT NULL OR ksef_correction_origin IS NOT NULL)",
+            (numbers, force, numbers),
         ).fetchall()
+        conn.commit()
         return {row["ksef_numer"] for row in rows if row["ksef_numer"]}
     finally:
         conn.close()
@@ -378,9 +476,9 @@ def sync_issued_invoices(
     invoice_number: Optional[str] = None,
     force: bool = False,
 ) -> Dict[str, Any]:
-    """Pobiera sprzedaż z KSeF i zastępuje lokalne faktury treścią FA(3).
+    """Pobiera sprzedaż z KSeF i wiąże pasujące faktury lokalne z dokumentami FA(3).
 
-    buyer_nip / invoice_number zawężają pobieranie do jednej firmy lub faktury;
+    buyer_nip / invoice_number zawężają pobieranie do jednej firmy lub faktury.
     force pobiera ponownie także faktury już zapisane lokalnie.
     """
     client = client or client_from_settings()
@@ -410,7 +508,7 @@ def sync_issued_invoices(
                 continue
             metadata.setdefault(ksef_number, meta)
 
-    existing_numbers = set() if force else _already_imported_ksef_numbers(list(metadata))
+    existing_numbers = _already_imported_ksef_numbers(list(metadata), force=force)
     matched: List[str] = []
     unmatched: List[str] = []
     created: List[str] = []
@@ -477,12 +575,17 @@ def sync_issued_invoices(
             if progress:
                 progress(index, total, f"{label}: nieobsługiwana waluta")
             continue
-        if data["kind"] not in SUPPORTED_KINDS:
+        if data["kind"] not in INVOICE_KINDS:
             unmatched.append(f"{label} — typ KSeF {data['kind']} wymaga osobnego importu")
             if progress:
                 progress(index, total, f"{label}: typ {data['kind']} pominięty")
             continue
         action, _invoice_id = _upsert_downloaded_invoice(data, ksef_number)
+        if action == "w_koszu":
+            skipped.append(ksef_number)
+            if progress:
+                progress(index, total, f"{label}: faktura w koszu")
+            continue
         if action not in ("utworzone", "zaktualizowane"):
             reason = {
                 "brak_firmy": "brak firmy o NIP-ie nabywcy",

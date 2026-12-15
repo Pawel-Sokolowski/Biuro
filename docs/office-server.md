@@ -36,6 +36,7 @@ uruchamia ją bez zadań importu.
 Dane CEIDG i GUS pobiera usługa na serwerze. W `%LOCALAPPDATA%\Biuro\worker.env`
 konta Windows uruchamiającego usługę ustaw `CEIDG_API_KEY` i `GUS_API_KEY`.
 Opcjonalne `CEIDG_BASE_URL` i `GUS_API_URL` pozwalają wskazać inny adres rejestru.
+Domyślny adres CEIDG to `https://dane.biznes.gov.pl/api/ceidg/v3`.
 Brakujące ustawienia rejestrów usługa może odczytać z własnego pliku `.env`.
 Po zmianie konfiguracji uruchom usługę ponownie i sprawdź **Pobierz dane** w kartotece firmy.
 

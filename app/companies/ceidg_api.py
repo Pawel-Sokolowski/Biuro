@@ -1,4 +1,5 @@
 from app.remote.boundary import endpoint as office_endpoint
+from html import unescape
 import os
 
 import requests
@@ -10,6 +11,7 @@ from app.utils.env_config import load_environment
 load_environment()
 
 DEFAULT_CEIDG_URL = "https://dane.biznes.gov.pl/api/ceidg/v3"
+CEIDG_UNAVAILABLE = "Hurtownia danych CEIDG jest czasowo niedostępna. Spróbuj ponownie później."
 
 
 def ceidg_settings():
@@ -17,6 +19,8 @@ def ceidg_settings():
     if key.lower().startswith("bearer "):
         key = key[7:].strip()
     url = (os.getenv("CEIDG_BASE_URL") or "").strip() or DEFAULT_CEIDG_URL
+    if url.startswith(r"https\://"):
+        url = url.replace(r"https\://", "https://", 1)
     return key, url.rstrip("/")
 
 
@@ -33,11 +37,18 @@ def _records(path, params, result_key):
         raise ValueError(f"CEIDG odrzucił klucz API (HTTP {response.status_code}).")
     if response.status_code == 204:
         return []
+    if response.status_code == 503:
+        raise ValueError(CEIDG_UNAVAILABLE)
     if response.status_code != 200:
         raise ValueError(f"CEIDG zwrócił błąd HTTP {response.status_code}.")
     try:
         data = response.json()
     except ValueError:
+        body = " ".join(unescape(response.text).casefold().split())
+        if "hurtownia danych jest czasowo niedostępna" in body:
+            raise ValueError(CEIDG_UNAVAILABLE) from None
+        if "text/html" in response.headers.get("Content-Type", "").lower() or body.startswith(("<html", "<!doctype html")):
+            raise ValueError("CEIDG zwrócił stronę HTML (HTTP 200). Sprawdź CEIDG_BASE_URL.") from None
         raise ValueError("CEIDG zwrócił odpowiedź w nieprawidłowym formacie. Sprawdź CEIDG_BASE_URL.") from None
     records = (data.get(result_key) or []) if isinstance(data, dict) else None
     if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):

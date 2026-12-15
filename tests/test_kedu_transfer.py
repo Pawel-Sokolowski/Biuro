@@ -1,0 +1,111 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from app.integrations.platnik.kedu_inbox import SCHEMAS, confirm_import, inspect_batch, scan
+from app.integrations.platnik.kedu_routes import build_routes
+
+
+COMPANY = '1112223344'
+OWNER = '2223334455'
+OTHER = '3334445556'
+
+
+def xml(payer=OWNER, *, rca_payer=None, revision='01', version='5.7', amount=0, day='2026-12-10'):
+    identifier = f'<p1>{revision}</p1><p2>112026</p2>'
+    return f'''<?xml version="1.0" encoding="UTF-8"?>
+    <KEDU xmlns="{SCHEMAS[version]}" wersja_schematu="1">
+      <naglowek.KEDU><data_utworzenia_KEDU>{day}</data_utworzenia_KEDU></naglowek.KEDU>
+      <ZUSDRA id_dokumentu="1"><I><p2>{identifier}</p2></I><II><p1>{payer}</p1></II>
+        <IV><p1>{amount}</p1></IV></ZUSDRA>
+      <ZUSRCA id_dokumentu="2"><I><p1>{identifier}</p1></I><II><p1>{rca_payer or payer}</p1></II></ZUSRCA>
+    </KEDU>'''.encode()
+
+
+class KeduReceiverTests(TestCase):
+    def setUp(self):
+        temp = self.enterContext(TemporaryDirectory())
+        self.share = Path(temp) / 'share'
+        self.local = Path(temp) / 'local'
+        self.outbox = self.share / 'outbox' / COMPANY
+        self.outbox.mkdir(parents=True)
+        self.routes = {'version': 1, 'companies': {COMPANY: {
+            'database': 'Baza_SC', 'payers': [OWNER, OTHER], 'symbols': {OWNER: 'Anna', OTHER: 'Jan'},
+        }}}
+        self.write_routes()
+
+    def write_routes(self):
+        (self.share / 'routes.json').write_text(json.dumps(self.routes), encoding='utf-8')
+
+    def test_payer_and_period_are_taken_from_dra_and_confirmed_on_reports(self):
+        batch = inspect_batch(xml(), '5.7')
+        self.assertEqual((batch.payer, batch.period, batch.declaration), (OWNER, '2026-11', '01'))
+        self.assertEqual(batch, inspect_batch(xml(day='2026-12-11'), '5.7'))
+        self.assertEqual(inspect_batch(xml(version='5.6'), '5.6').payer, OWNER)
+        with self.assertRaisesRegex(ValueError, 'wybranej wersji'):
+            inspect_batch(xml(version='5.6'), '5.7')
+        with self.assertRaisesRegex(ValueError, 'zgodny NIP'):
+            inspect_batch(xml(rca_payer=OTHER), '5.7')
+
+    def test_one_enova_database_routes_two_partners_and_confirms_each_separately(self):
+        (self.outbox / 'a.xml').write_bytes(xml())
+        (self.outbox / 'b.xml').write_bytes(xml(payer=OTHER))
+        (self.outbox / 'unpublished.tmp').write_bytes(xml(revision='02'))
+        result = scan(self.share, self.local, '5.7')
+        self.assertEqual([(row['payer'], row['symbol'], row['state']) for row in result],
+                         [(OWNER, 'Anna', 'gotowy'), (OTHER, 'Jan', 'gotowy')])
+        confirm_import(self.share, self.local, '5.7', result[0]['file'])
+        (self.outbox / 'repeat.xml').write_bytes(xml(day='2026-12-11'))
+        self.assertEqual([row['state'] for row in scan(self.share, self.local, '5.7')],
+                         ['potwierdzony', 'gotowy'])
+
+    def test_conflicting_versions_remove_the_file_from_ready_until_review(self):
+        first = self.outbox / 'first.xml'
+        first.write_bytes(xml())
+        self.assertEqual(scan(self.share, self.local, '5.7')[0]['state'], 'gotowy')
+        (self.outbox / 'conflict.xml').write_bytes(xml(amount=5))
+        result = scan(self.share, self.local, '5.7')
+        self.assertEqual(result[0]['state'], 'do_sprawdzenia')
+        self.assertEqual(list((self.local / 'do_importu').glob('*.xml')), [])
+        self.assertEqual(len(list((self.local / 'do_sprawdzenia').glob('*.xml'))), 1)
+
+    def test_revoked_mapping_and_unrecognised_payer_are_not_staged(self):
+        (self.outbox / 'partner.xml').write_bytes(xml())
+        scan(self.share, self.local, '5.7')
+        self.routes['companies'][COMPANY] = {'database': 'Baza_SC', 'payers': [OTHER], 'symbols': {OTHER: 'Jan'}}
+        self.write_routes()
+        self.assertEqual(scan(self.share, self.local, '5.7')[0]['state'], 'do_sprawdzenia')
+        self.assertEqual(list((self.local / 'do_importu').glob('*.xml')), [])
+
+    def test_correction_is_separate_and_dtd_is_rejected(self):
+        (self.outbox / 'original.xml').write_bytes(xml())
+        (self.outbox / 'correction.xml').write_bytes(xml(revision='02'))
+        result = scan(self.share, self.local, '5.7')
+        self.assertEqual([row['declaration'] for row in result], ['01', '02'])
+        with self.assertRaisesRegex(ValueError, 'DTD'):
+            inspect_batch(b'<!DOCTYPE KEDU [<!ENTITY x "example">]><KEDU/>', '5.7')
+
+
+class KeduRouteTests(TestCase):
+    def test_import_capture_labels_steps_without_retaining_window_titles(self):
+        from app.integrations.platnik.gui_diagnostic_capture import classify_window
+
+        self.assertEqual(classify_window('Kreator importu dokumentów – krok 2/5'),
+                         {'kind': 'import_wizard', 'step': {'current': 2, 'total': 5}})
+
+    def test_only_active_firms_with_unique_enova_mapping_and_confirmed_payers_are_published(self):
+        companies = [
+            {'id': 1, 'nip': COMPANY, 'status': 'Aktywne'},
+            {'id': 2, 'nip': '4445556667', 'status': 'Archiwalne'},
+            {'id': 3, 'nip': '5556667778', 'status': 'Aktywne'},
+        ]
+        sources = [{'nip': COMPANY, 'database': 'Baza_SC'},
+                   {'nip': '4445556667', 'database': 'Archiwum'},
+                   {'nip': '5556667778', 'database': 'Pierwsza'},
+                   {'nip': '5556667778', 'database': 'Druga'}]
+        result = build_routes(companies, sources, {OWNER: 1, OTHER: 1, '5556667778': 3, '4445556667': 2},
+                              {OWNER: 'Anna', '5556667778': 'Ewa', '4445556667': 'Jan'})
+        self.assertEqual(result['companies'], {COMPANY: {
+            'database': 'Baza_SC', 'payers': [OWNER], 'symbols': {OWNER: 'Anna'},
+        }})

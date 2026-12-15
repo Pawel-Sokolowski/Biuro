@@ -1,0 +1,52 @@
+name: KEDU packages
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['addons/enova/Biuro.Kedu/**', 'installer/kedu/**', 'app/integrations/platnik/kedu_*.py', 'docs/kedu-transfer.md', '.github/workflows/kedu.yml']
+  push:
+    branches: [main]
+    paths: ['addons/enova/Biuro.Kedu/**', 'installer/kedu/**', 'app/integrations/platnik/kedu_*.py', 'docs/kedu-transfer.md', '.github/workflows/kedu.yml']
+permissions:
+  contents: read
+jobs:
+  enova-export:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build the Soneta add-on
+        working-directory: addons/enova
+        run: dotnet build Biuro.Kedu/Biuro.Kedu.csproj --configuration Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Biuro-KEDU-Enova-2512.11.13
+          if-no-files-found: error
+          path: |
+            addons/enova/bin/Release/Biuro.Kedu.dll
+            installer/kedu/Install-EnovaKedu.ps1
+            docs/kedu-transfer.md
+  platnik-inbox:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: requirements-build.lock
+      - run: python -m pip install --require-hashes -r requirements-build.lock
+      - run: python -m PyInstaller --clean --noconfirm --onefile --name Biuro-KeduInbox app/integrations/platnik/kedu_inbox.py
+      - name: Verify the packaged receiver opens
+        run: .\dist\Biuro-KeduInbox.exe --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Biuro-KEDU-Platnik-Inbox
+          if-no-files-found: error
+          path: |
+            dist/Biuro-KeduInbox.exe
+            installer/kedu/Install-PlatnikKedu.ps1
+            docs/kedu-transfer.md

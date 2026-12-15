@@ -76,6 +76,31 @@ class LookupTests(unittest.TestCase):
                 self.assertTrue(result['error'])
                 self.assertIn(expected, result['message'])
 
+    def test_ceidg_distinguishes_invalid_json_response_shape_from_an_empty_result(self):
+        import os
+        from unittest.mock import patch
+        from app.companies.ceidg_api import get_ceidg_firma_by_nip
+
+        with (patch.dict(os.environ, {'CEIDG_API_KEY': 'test'}),
+              patch('app.companies.ceidg_api.requests.get') as request):
+            request.return_value.status_code = 200
+            for body in ({'error': 'Service unavailable'}, {'firma': {}}, {'firma': False}):
+                with self.subTest(body=body):
+                    request.return_value.json.return_value = body
+                    result = get_ceidg_firma_by_nip('1234563218')
+                    self.assertIn('nieprawidłowym formacie', result['message'])
+            request.return_value.json.return_value = {'firma': []}
+            self.assertIn('Nie znaleziono firmy', get_ceidg_firma_by_nip('1234563218')['message'])
+
+    def test_jdg_lookup_never_returns_another_company_on_a_ceidg_nip_mismatch(self):
+        result = lookup_company_by_nip(
+            '1234563218', forma_dzialalnosci='JDG',
+            ceidg=lambda _: {'nip': '5260001246', 'nazwa': 'Inna firma'},
+            wl=lambda _: ERR,
+        )
+        self.assertTrue(result['error'])
+        self.assertIn('CEIDG zwrócił inny NIP', result['message'])
+
     def test_civil_partners_registry_failure_keeps_company_data_and_shows_error(self):
         import os
         from unittest.mock import patch

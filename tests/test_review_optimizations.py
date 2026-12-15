@@ -182,7 +182,7 @@ class DatabaseOptimizationTests(DbTestCase):
         from app.db import schema_baseline
         from app.db.schema import schema_is_current, upgrade_database
         expected_head = ScriptDirectory(str(Path(schema_baseline.__file__).parent / 'migrations')).get_current_head()
-        with mock.patch.object(schema_baseline, "init_db", wraps=schema_baseline.init_db) as bootstrap:
+        with mock.patch.object(schema_baseline, "apply", wraps=schema_baseline.apply) as bootstrap:
             upgrade_database()
             upgrade_database()
         self.assertEqual(bootstrap.call_count, 1)

@@ -53,8 +53,11 @@ def _ensure_index(cur: psycopg.Cursor, name: str, table: str, columns: str):
 
 
 def init_db():
-    conn = get_conn()
-    cur = conn.cursor()
+    with get_conn() as conn, conn.cursor() as cur:
+        apply(cur)
+
+
+def apply(cur: psycopg.Cursor):
     # kilka osób może uruchomić aplikację jednocześnie - schemat tworzy jedna sesja naraz
     cur.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK_ID,))
 
@@ -1449,8 +1452,6 @@ def init_db():
         "ON CONFLICT (klucz) DO UPDATE SET wartosc = EXCLUDED.wartosc",
         (SCHEMA_KEY, _schema_hash()),
     )
-    conn.commit()
-    conn.close()
 
 
 if __name__ == "__main__":

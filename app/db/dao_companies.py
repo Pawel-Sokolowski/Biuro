@@ -74,6 +74,7 @@ FIRMA_FIELDS = [
     "miesiac_dok_fakturowanie",
     "miesiac_prac_fakturowanie",
     "dzien_dostarczania_dokumentow",
+    "bez_przypomnien_o_dokumentach",
 
     "seria_fv",
     "seria_kfv",

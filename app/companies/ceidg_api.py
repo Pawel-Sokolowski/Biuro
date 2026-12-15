@@ -50,7 +50,7 @@ def _records(path, params, result_key):
         if "text/html" in response.headers.get("Content-Type", "").lower() or body.startswith(("<html", "<!doctype html")):
             raise ValueError("CEIDG zwrócił stronę HTML (HTTP 200). Sprawdź CEIDG_BASE_URL.") from None
         raise ValueError("CEIDG zwrócił odpowiedź w nieprawidłowym formacie. Sprawdź CEIDG_BASE_URL.") from None
-    records = (data.get(result_key) or []) if isinstance(data, dict) else None
+    records = data.get(result_key) if isinstance(data, dict) else None
     if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
         raise ValueError("CEIDG zwrócił odpowiedź w nieprawidłowym formacie.")
     return records

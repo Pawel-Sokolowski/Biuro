@@ -77,6 +77,21 @@ class ParseTests(unittest.TestCase):
         self.assertIn('Alfa', parse_backup_log(failed + other)['error'])
         self.assertIsNone(parse_backup_log(failed + other + fixed)['error'])
 
+    def test_older_log_section_does_not_restore_errors_after_a_successful_copy(self):
+        success = (
+            '2026-10-15 01:12 The file "Alfa_20261014.BAK" has been compressed\n'
+            '2026-10-15 01:13 Backup done for the task "ENOVA". Errors: 0\n'
+        )
+        failure = (
+            '2026-10-14 01:11 Cannot connect to Alfa\n'
+            '2026-10-14 01:12 Backup done for the task "ENOVA". Errors: 1\n'
+        )
+        parsed = parse_backup_log(success + failure)
+        self.assertIsNone(parsed["error"])
+        self.assertIsNone(parsed["databases"]["Alfa"]["error"])
+        self.assertEqual(parsed["last_seen"], datetime(2026, 10, 15, 1, 13))
+        self.assertEqual(parsed["files"], 1)
+
 
 class StatusTests(DbTestCase):
     def setUp(self):

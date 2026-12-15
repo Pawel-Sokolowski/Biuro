@@ -1,11 +1,30 @@
 import unittest
 from datetime import date, timedelta
+from unittest.mock import patch
 
 from app.db.dao_companies import get_company
 from app.db.dao_monthly import get_month_status
 from app.monthly_view.monthly_view_logic import MonthlyViewLogic
 from app.utils import ceidg_suspension as cs
 from tests.base import DbTestCase
+
+
+class CeidgStatusTests(unittest.TestCase):
+    def test_removed_registration_does_not_resume_a_suspended_company(self):
+        company = {"id": 8, "nip": "1234563218", "status": "Zawieszone", "flag": 1}
+
+        def deleted(_nip):
+            return {"status": "WYKREŚLONY"}
+
+        with (patch.object(cs, "_candidates", return_value=[company]),
+              patch.object(cs, "_apply") as write,
+              patch.object(cs, "notify_company_resumed") as notify):
+            self.assertEqual(cs.check_ceidg_state(deleted), ([], []))
+            result = cs.check_company_ceidg(company["id"], deleted)
+        self.assertEqual(result["state"], "wykreślona z rejestru")
+        self.assertIsNone(result["change"])
+        write.assert_not_called()
+        notify.assert_not_called()
 
 
 class CeidgSuspensionTests(DbTestCase):

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_conn import get_conn
-from app.db.dao_payments import INVOICE_PAYMENT_MATCH
+from app.db.dao_payments import INVOICE_PAYMENT_MATCH, bank_statement_imported_on
 from app.invoices.invoice_delivery import parse_recipients
 from app.utils.months import document_deadline
 from .reminder_recipients import document_recipients, select_payment_recipient
@@ -154,6 +154,7 @@ def _civil_recipient(conn, row, company_id, email_field):
 DOCUMENT_SCOPE = """
     FROM firmy f LEFT JOIN statusy_miesieczne s ON s.firma_id=f.id AND s.miesiac=%s
     WHERE COALESCE(s.dokumenty_dostarczone, 0) = 0 AND f.status='Aktywne'
+      AND f.bez_przypomnien_o_dokumentach = 0
       AND f.ksiegowa_id IS NOT NULL
       AND (NULLIF(f.data_rozpoczecia_obslugi, '') IS NULL OR f.data_rozpoczecia_obslugi <= %s)
       AND (NULLIF(f.data_zakonczenia_obslugi, '') IS NULL OR f.data_zakonczenia_obslugi >= %s)
@@ -318,6 +319,8 @@ def run_reminder_batch(now=None, *, stop=None):
         for kind, rule in rules.items():
             window = fixed_now or datetime.now(zone)
             if not _send_window_is_open(rule, window):
+                continue
+            if kind == 'payments' and not bank_statement_imported_on(conn, window.date()):
                 continue
             template = next(t for t in settings['templates'] if t['name'] == rule['template'])
             for target_id in _unclaimed_targets(conn, kind, window, rule):

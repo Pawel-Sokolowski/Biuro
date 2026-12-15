@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
@@ -52,6 +52,7 @@ class ReminderDeliveryTests(DbTestCase):
     def setUp(self):
         super().setUp()
         self.settings = deepcopy(DEFAULTS)
+        self.enterContext(patch('app.services.email_reminders.bank_statement_imported_on', return_value=True))
         self.company = self.make_company(adres_email='company@example.com', email_faktury='billing@example.com', ksiegowa_id=1)
         self.sender_patch = patch('app.email.email_actions.send_email_smtp_outcome', return_value=('sent', 'OK'))
         self.sender = self.sender_patch.start()
@@ -144,6 +145,37 @@ class ReminderDeliveryTests(DbTestCase):
         with get_conn() as conn:
             conn.execute("INSERT INTO faktury_platnosci (faktura_id, kwota, data_zaplaty, sposob) VALUES (%s, 100, '2026-11-10', 'gotowka')", (invoice,))
         self.assertEqual(run_reminders(at('2026-11-12')), 0)
+
+    def test_payment_reminders_require_a_successful_statement_import_on_the_same_day(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from app.db.dao_payments import PaymentError, bank_statement_imported_on, import_mt940_file
+
+        today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
+        self.invoice(termin_platnosci=today.isoformat())
+        self.settings['payments'].update(time='00:00', weekdays=list(range(7)), holidays=True, offsets=[0, 1])
+        self.enable('payments')
+        now = at(today.isoformat(), 12)
+        with patch('app.services.email_reminders.bank_statement_imported_on', wraps=bank_statement_imported_on):
+            self.assertEqual(run_reminders(now), 0)
+            self.sender.assert_not_called()
+            with TemporaryDirectory() as folder:
+                statement = Path(folder) / 'wyciag.sta'
+                statement.write_text('Nieprawidłowy plik', encoding='utf-8')
+                with self.assertRaises(PaymentError):
+                    import_mt940_file(statement, 1)
+                self.assertEqual(run_reminders(now), 0)
+
+                statement.write_text(
+                    ':20:STATEMENT1\n:25:PL44105000997603123456789123\n:28C:1/1\n'
+                    ':60F:C261001PLN100,00\n:62F:C261001PLN100,00\n',
+                    encoding='ascii',
+                )
+                self.assertEqual(import_mt940_file(statement, 1)['new'], 0)
+            self.assertEqual(run_reminders(now), 1)
+            self.assertEqual(run_reminders(now + timedelta(days=1)), 0)
+        self.sender.assert_called_once()
 
     def test_issued_final_invoice_uses_source_payment_for_automatic_reminders(self):
         source = self.invoice(rodzaj='zaliczkowa', numer='FZ/test')
@@ -430,6 +462,24 @@ class ReminderDeliveryTests(DbTestCase):
             conn.execute('UPDATE firmy SET kadrowa_id=1 WHERE id=%s', (self.company,))
         self.enable('documents')
         self.assertEqual(run_reminders(at('2026-11-12')), 1)
+        self.assertEqual(self.sender.call_args.kwargs['bcc'], ['company@example.com'])
+
+    def test_company_can_pause_document_reminders_and_still_receive_payment_reminders(self):
+        from app.db.dao_companies import save_company
+
+        self.make_company('Other accounting', adres_email='other@example.com', ksiegowa_id=1)
+        save_company({'id': self.company, 'bez_przypomnien_o_dokumentach': 1})
+        self.invoice()
+        self.enable('payments')
+        self.assertEqual(run_reminders(at('2026-11-09')), 1)
+        self.assertEqual(self.sender.call_args.args[1], ['billing@example.com'])
+        self.settings['payments']['enabled'] = False
+        self.enable('documents')
+        self.assertEqual(run_reminders(at('2026-11-12')), 1)
+        self.assertEqual(self.sender.call_args.kwargs['bcc'], ['other@example.com'])
+
+        save_company({'id': self.company, 'bez_przypomnien_o_dokumentach': 0})
+        self.assertEqual(run_reminders(at('2026-11-12', 10)), 1)
         self.assertEqual(self.sender.call_args.kwargs['bcc'], ['company@example.com'])
 
     def test_payment_reminders_still_include_payroll_only_client_invoices(self):

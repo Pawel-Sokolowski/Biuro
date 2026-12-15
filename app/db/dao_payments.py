@@ -34,6 +34,7 @@ class PaymentError(ValueError):
 PAYABLE_KINDS = ("faktura", "zaliczkowa", "proforma", "korekta")
 INVOICE_NUMBER_PREFIXES = ("FV", "FS", "FA", "FZAL", "PRO", "FKOR")
 INVOICE_CHOICE_PAGE_SIZE = 2000
+LAST_BANK_STATEMENT_IMPORT_DAY = 'last_bank_statement_import_day'
 # Wpłata pozostaje na dokumencie źródłowym, ale zmniejsza też saldo faktury końcowej.
 INVOICE_PAYMENT_MATCH = "(p.faktura_id = i.id OR p.faktura_id = i.dokument_zrodlowy_id)"
 
@@ -301,6 +302,20 @@ def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, A
     return result, accounts - {""}
 
 
+def _record_bank_statement_import(conn):
+    conn.execute("""
+        INSERT INTO app_settings(klucz, wartosc)
+        VALUES (%s, to_char(clock_timestamp() AT TIME ZONE 'Europe/Warsaw', 'YYYY-MM-DD'))
+        ON CONFLICT(klucz) DO UPDATE SET wartosc = greatest(app_settings.wartosc, excluded.wartosc)
+    """, (LAST_BANK_STATEMENT_IMPORT_DAY,))
+
+
+def bank_statement_imported_on(conn, day: date) -> bool:
+    return conn.execute("""
+        SELECT EXISTS(SELECT 1 FROM app_settings WHERE klucz = %s AND wartosc = %s)
+    """, (LAST_BANK_STATEMENT_IMPORT_DAY, day.isoformat())).fetchone()[0]
+
+
 @office_endpoint('app.db.dao_payments.import_mt940_file')
 def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> dict[str, int]:
     """Import outside credits from an ING statement with one PostgreSQL upsert."""
@@ -351,6 +366,7 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
                 records.append(entry)
 
         if not records:
+            _record_bank_statement_import(conn)
             conn.commit()
             return {"all": records_all, "new": 0, "duplicates": 0, "own": own_count}
 
@@ -427,6 +443,7 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
             """,
             (payload,),
         ).fetchone()[0]
+        _record_bank_statement_import(conn)
         conn.commit()
     except Exception:
         conn.rollback()

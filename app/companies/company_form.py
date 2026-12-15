@@ -396,6 +396,8 @@ class CompanyForm(QDialog):
             ["Miesiąc dok. fakturowanie:", "Miesiąc prac. fakturowanie:", "Dzień dostarczania dokumentów:"],
             [miesiac_dok_fakturowanie, miesiac_prac_fakturowanie, dzien_dostarczania_dokumentow]
         )
+        bez_przypomnien_o_dokumentach = QCheckBox("Wyłącz przypomnienia o dostarczeniu dokumentów")
+        add_row(["Przypomnienia:"], [bez_przypomnien_o_dokumentach])
 
         ksiegowa_id = QComboBox()
         kadrowa_id = QComboBox()
@@ -444,6 +446,7 @@ class CompanyForm(QDialog):
             "miesiac_dok_fakturowanie": miesiac_dok_fakturowanie,
             "miesiac_prac_fakturowanie": miesiac_prac_fakturowanie,
             "dzien_dostarczania_dokumentow": dzien_dostarczania_dokumentow,
+            "bez_przypomnien_o_dokumentach": bez_przypomnien_o_dokumentach,
             "ksiegowa_id": ksiegowa_id,
             "kadrowa_id": kadrowa_id,
             "uwagi": uwagi,

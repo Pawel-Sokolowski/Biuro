@@ -9,8 +9,12 @@ depends_on = None
 
 
 def upgrade():
-    from app.db.schema_baseline import init_db
-    init_db()
+    from alembic import op
+    from app.db.schema_baseline import apply
+
+    # Use the same transaction for the schema changes and the Alembic revision.
+    with op.get_bind().connection.driver_connection.cursor() as cur:
+        apply(cur)
 
 
 def downgrade():

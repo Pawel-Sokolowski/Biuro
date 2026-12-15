@@ -106,7 +106,26 @@ class ContractTemplateTests(unittest.TestCase):
                            for part in (section.footer, section.even_page_footer, section.first_page_footer)
                            for p in part.paragraphs)
         self.assertIn('KRS TEST', footer)
+        self.assertNotIn('Reprezentant:', footer)
         self.assertNotIn('{{', footer)
+
+    def test_contract_footer_preserves_all_lines_and_keeps_body_identity(self):
+        lines = ['Pełna nazwa testowego biura', 'Sąd testowy & KRS 123; kapitał 1 000 zł',
+                 'Prezes Zarządu: Anna Testowa']
+        self.data.update(office_name='Nazwa biura używana w treści', office_representative='Anna Testowa',
+                         office_contract_footer='\n'.join(lines))
+        for key, _, _ in pack.DOCUMENTS:
+            if not (pack.TEMPLATES / (key + '.docx')).is_file():
+                continue
+            with self.subTest(key=key):
+                result = self.fill(key)
+                self.assertEqual(pack.read_contract_footer(self.root / (key + '.docx')), '\n'.join(lines))
+                if key == '00_framework':
+                    original = Document(pack.TEMPLATES / (key + '.docx'))
+                    def fields(document):
+                        return [node.text for part in pack._footer_parts(document) for node in part.iter(qn('w:instrText'))]
+                    self.assertEqual(fields(result), fields(original))
+                    self.assertIn(self.data['office_name'], '\n'.join(p.text for p in result.paragraphs))
 
     def test_representative_role_is_printed_in_both_agreements_and_pesel_is_optional(self):
         self.data['representatives'] = [dict(imie_pierwsze='Anna', nazwisko='Nowak', stanowisko='Prezes zarządu', pesel='')]

@@ -293,6 +293,30 @@ class ReminderDeliveryTests(DbTestCase):
         self.assertEqual(run_reminders(monday), 0)
         self.assertEqual(self.sender.call_count, 2)
 
+    def test_batch_checks_the_day_after_the_final_eligibility_read(self):
+        from app.services.email_reminders import _candidates
+
+        self.invoice(termin_platnosci='2026-11-20')
+        self.settings['payments'].update(time='23:59', offsets=[0], repeat=0)
+        self.enable('payments')
+        friday = at('2026-11-20', 23).replace(minute=59)
+        saturday = at('2026-11-21', 0)
+
+        with patch('app.services.email_reminders.datetime', wraps=datetime) as clock:
+            clock.now.return_value = friday
+
+            def recheck(*args):
+                candidate = next(_candidates(*args))
+                if candidates.call_count == 2:
+                    clock.now.return_value = saturday
+                return iter([candidate])
+
+            with patch('app.services.email_reminders._candidates', side_effect=recheck) as candidates:
+                self.assertEqual(run_reminders(), 0)
+
+        self.sender.assert_not_called()
+        self.assertEqual(run_reminders(at('2026-11-23', 23).replace(minute=59)), 1)
+
     def test_worker_resumes_after_stopping_between_deliveries(self):
         from app.worker import run_job
 

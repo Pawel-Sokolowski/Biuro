@@ -28,55 +28,65 @@ def _document_company(conn, target_id, month):
     return company
 
 
-@office_endpoint('app.services.manual_reminders.prepare')
-def prepare(kind, target_id, actor_id, month=None):
+def _review_data(conn, kind, target_id, actor_id, month, now):
     if type(target_id) is not int or target_id<=0:
         raise ValueError('Wybierz firmę albo fakturę.')
-    settings = load_settings()
-    now = datetime.now(ZoneInfo('Europe/Warsaw'))
-    with get_conn() as conn:
-        if kind=='documents':
-            if 'Widok miesięczny' not in allowed_tabs(actor_id) or target_id not in assigned_company_ids(actor_id):
-                raise PermissionError('Brak dostępu do widoku miesięcznego firmy.')
-            try:
-                period = date.fromisoformat(str(month)+'-01')
-            except ValueError:
-                raise ValueError('Wybierz konkretny miesiąc.') from None
-            if period.strftime('%Y-%m')!=month:
-                raise ValueError('Wybierz konkretny miesiąc.')
-            company = _document_company(conn, target_id, month)
-            company = _civil_recipient(conn, company, target_id, 'adres_email')
-            deadline_month = date.fromisoformat(month_bounds(month)[1])
-            due = document_deadline(deadline_month, company['dzien_dostarczania_dokumentow'])
-            try:
-                recipients = document_recipients(company['adres_email'], company['contact_emails'])
-            except ValueError:
-                raise ValueError(f"Firma {company['nazwa']}: popraw adres do przypomnień o dokumentach.") from None
-            candidate = {'target':f'{target_id}:{month}','due':due,
-                         'firma':company['nazwa'],'miesiac':month,'numer':'','pozostalo':''}
-        elif kind=='payments':
-            if not can_manage_invoices(actor_id):
-                raise PermissionError('Brak dostępu do faktur.')
-            candidate = next(_candidates(conn,kind,now,target_id),None)
-            if not candidate:
-                raise ValueError('Wybierz wystawioną, nieanulowaną fakturę lub fakturę zaliczkową z kwotą do zapłaty i terminem płatności.')
-            from app.db.dao_invoices import can_access_invoice
-            invoice = conn.execute('SELECT firma_id FROM faktury WHERE id=%s',(target_id,)).fetchone()
-            if not invoice or not can_access_invoice(actor_id,invoice['firma_id']):
-                raise PermissionError('Brak dostępu do faktury.')
-        else:
-            raise ValueError('Nieprawidłowy rodzaj przypomnienia.')
-    if kind == 'payments':
+    if kind == 'documents':
+        if 'Widok miesięczny' not in allowed_tabs(actor_id) or target_id not in assigned_company_ids(actor_id):
+            raise PermissionError('Brak dostępu do widoku miesięcznego firmy.')
+        try:
+            period = date.fromisoformat(str(month)+'-01')
+        except ValueError:
+            raise ValueError('Wybierz konkretny miesiąc.') from None
+        if period.strftime('%Y-%m') != month:
+            raise ValueError('Wybierz konkretny miesiąc.')
+        company = _document_company(conn, target_id, month)
+        company = _civil_recipient(conn, company, target_id, 'adres_email')
+        deadline_month = date.fromisoformat(month_bounds(month)[1])
+        due = document_deadline(deadline_month, company['dzien_dostarczania_dokumentow'])
+        try:
+            recipients = document_recipients(company['adres_email'], company['contact_emails'])
+        except ValueError:
+            raise ValueError(f"Firma {company['nazwa']}: popraw adres do przypomnień o dokumentach.") from None
+        candidate = {'target': f'{target_id}:{month}', 'due': due, 'firma': company['nazwa'], 'miesiac': month}
+    elif kind == 'payments':
+        if not can_manage_invoices(actor_id):
+            raise PermissionError('Brak dostępu do faktur.')
+        candidate = next(_candidates(conn, kind, now, target_id), None)
+        if not candidate:
+            raise ValueError('Wybierz wystawioną, nieanulowaną fakturę lub fakturę zaliczkową z kwotą do zapłaty i terminem płatności.')
+        from app.db.dao_invoices import can_access_invoice
+        invoice = conn.execute('SELECT firma_id FROM faktury WHERE id=%s', (target_id,)).fetchone()
+        if not invoice or not can_access_invoice(actor_id, invoice['firma_id']):
+            raise PermissionError('Brak dostępu do faktury.')
         try:
             recipients = parse_recipients(candidate['email']) if candidate['email'] else []
         except ValueError:
             raise ValueError(f"Firma {candidate['firma']}: nieprawidłowy adres odbiorcy przypomnienia. Popraw e-mail kontaktowy lub adres do faktur w danych firmy.") from None
-    template = next(t for t in settings['templates'] if t['name']==settings[kind]['template'])
-    values = {key:str(candidate.get(key,'')) for key in FIELDS}
+    else:
+        raise ValueError('Nieprawidłowy rodzaj przypomnienia.')
+    values = {key: str(candidate.get(key, '')) for key in FIELDS}
     values['termin'] = candidate['due'].isoformat()
-    return {'kind':kind,'target_id':target_id,'target':candidate['target'],'month':month,
-            'recipients':recipients,'recipient_choices':candidate.get('recipient_choices',[]),'context':values,
-            'subject':template['subject'].format(**values),'body':template['body'].format(**values)}
+    return {'kind': kind, 'target_id': target_id, 'target': candidate['target'], 'month': month,
+            'recipients': recipients, 'recipient_choices': candidate.get('recipient_choices', []), 'context': values}
+
+
+@office_endpoint('app.services.manual_reminders.prepare')
+def prepare(kind, target_id, actor_id, month=None):
+    settings = load_settings()
+    now = datetime.now(ZoneInfo('Europe/Warsaw'))
+    with get_conn() as conn:
+        data = _review_data(conn, kind, target_id, actor_id, month, now)
+    template = next(t for t in settings['templates'] if t['name'] == settings[kind]['template'])
+    data.update(subject=template['subject'].format(**data['context']), body=template['body'].format(**data['context']))
+    return data
+
+
+def _check_review(reviewed, current):
+    if (current['target'] != reviewed['target'] or current['recipients'] != reviewed['recipients']
+            or current['context'] != reviewed['context']
+            or current['recipient_choices'] != reviewed.get('recipient_choices', [])):
+        raise ValueError('Dane firmy lub faktury zmieniły się. Otwórz ponownie przypomnienie.')
 
 
 @office_endpoint('app.services.manual_reminders.send')
@@ -85,10 +95,7 @@ def send(plan, actor_id, message):
 
     # Check eligibility, reviewed contact details and sender access again.
     fresh = prepare(plan['kind'],plan['target_id'],actor_id,plan['month'])
-    if (fresh['target']!=plan['target'] or fresh['recipients']!=plan['recipients']
-            or fresh['context']!=plan['context']
-            or fresh.get('recipient_choices',[])!=plan.get('recipient_choices',[])):
-        raise ValueError('Dane firmy lub faktury zmieniły się. Otwórz ponownie przypomnienie.')
+    _check_review(plan, fresh)
     sender_id = default_sender_id()
     if sender_id is None:
         raise ValueError('Ustaw główne konto do wysyłania w ustawieniach kont e-mail.')
@@ -117,18 +124,18 @@ def send(plan, actor_id, message):
     subject,body = message.get('subject',''),message.get('body','')
     if not subject.strip() or '\n' in subject or '\r' in subject or not body.strip():
         raise ValueError('Uzupełnij temat i treść wiadomości.')
-    now = datetime.now(ZoneInfo('Europe/Warsaw'))
-    today = now.date()
+    zone = ZoneInfo('Europe/Warsaw')
+    today = datetime.now(zone).date()
+    date_changed = 'Zmienił się dzień wysyłki. Otwórz ponownie przypomnienie.'
     with get_conn() as conn:
         lock_day(conn,plan['kind'],plan['target'],today)
-        if plan['kind'] == 'documents':
-            _document_company(conn, plan['target_id'], plan['month'])
-        else:
-            if not bank_statement_imported_on(conn, today):
-                raise ValueError('Zaimportuj dzisiejszy wyciąg bankowy przed wysłaniem przypomnienia o płatności.')
-            current = next(_candidates(conn, 'payments', now, plan['target_id']), None)
-            if not current or current['pozostalo'] != fresh['context']['pozostalo']:
-                raise ValueError('Saldo faktury zmieniło się. Otwórz ponownie przypomnienie.')
+        now = datetime.now(zone)
+        if now.date() != today:
+            raise ValueError(date_changed)
+        if plan['kind'] == 'payments' and not bank_statement_imported_on(conn, today):
+            raise ValueError('Zaimportuj dzisiejszy wyciąg bankowy przed wysłaniem przypomnienia o płatności.')
+        current = _review_data(conn, plan['kind'], plan['target_id'], actor_id, plan['month'], now)
+        _check_review(fresh, current)
         automatic = conn.execute('''SELECT 1 FROM email_reminder_log
             WHERE kind=%s AND target=%s AND NOT retryable
               AND (created_at AT TIME ZONE 'Europe/Warsaw')::date=%s''',
@@ -142,13 +149,16 @@ def send(plan, actor_id, message):
         conn.execute('''INSERT INTO audit_log(tabela,rekord_id,akcja,uzytkownik_id,szczegoly)
             VALUES ('email_reminder_log',%s,'manual_send',%s,'{}')''',(claim,actor_id))
     from app.email.email_actions import send_email_smtp_outcome
-    try:
-        outcome,info = send_email_smtp_outcome(message['account_id'],recipients,subject,body,
-                                              attachments=message.get('attachments') or None,
-                                              cc=cc,bcc=bcc,
-                                              html_body=message.get('html') or None,save_copy=True)
-    except Exception:
-        outcome,info = 'uncertain','Nie potwierdzono wyniku wysyłki. Sprawdź folder Wysłane przed ponowieniem.'
+    if datetime.now(zone).date() != today:
+        outcome, info = 'failed_before_send', date_changed
+    else:
+        try:
+            outcome,info = send_email_smtp_outcome(message['account_id'],recipients,subject,body,
+                                                  attachments=message.get('attachments') or None,
+                                                  cc=cc,bcc=bcc,
+                                                  html_body=message.get('html') or None,save_copy=True)
+        except Exception:
+            outcome,info = 'uncertain','Nie potwierdzono wyniku wysyłki. Sprawdź folder Wysłane przed ponowieniem.'
     ok = outcome == 'sent'
     with get_conn() as conn:
         conn.execute('''UPDATE email_reminder_log SET status=%s,error=%s,retryable=%s,

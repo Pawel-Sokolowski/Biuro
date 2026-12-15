@@ -20,7 +20,10 @@ SUCCESS_RE = re.compile(r"has been compressed|został[oa]? skompresowan|backup c
 ERROR_RE = re.compile(r"error|failed|denied|cannot|can't|could not|unable to|błąd|nie udało", re.I)
 IGNORED_RE = re.compile(r"timed out|update|new versions?|checking for", re.I)
 FILE_IN_QUOTES_RE = re.compile(r'"([^"]+\.(?:bak|zip|7z|sql))"', re.I)
-DB_ERROR_RE = re.compile(r"(?:cannot|can't|could not|unable to)\s+connect\s+to\s+[\"']?([^\s\"',;]+)", re.I)
+DB_ERROR_RE = re.compile(
+    r"""(?:cannot|can't|could not|unable to)\s+connect\s+to\s+(?:"([^"]+)"|'([^']+)'|([^\s"',;]+))""",
+    re.I,
+)
 DONE_TASK_RE = re.compile(r"\bbackup done\b|\bdone for the task\b", re.I)
 TASK_ERRORS_RE = re.compile(r'"([^"]+)".*?\berrors\s*:\s*(\d+)', re.I)
 DONE_RE = re.compile(r'The file "([^"]+)" has been (?:compressed|added to the monolithic archive)', re.I)
@@ -90,7 +93,7 @@ def _error_database(message: str, known: set) -> Optional[str]:
     (np. błędy samego programu backupującego, jak sprawdzanie nowych wersji)."""
     found = DB_ERROR_RE.search(message)
     if found:
-        return backup_name(found.group(1))
+        return found[1] or found[2] or found[3].rstrip(".")
     path = FILE_IN_QUOTES_RE.search(message)
     if path:
         return backup_name(path.group(1))

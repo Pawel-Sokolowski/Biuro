@@ -112,7 +112,8 @@ class ContractTemplateTests(unittest.TestCase):
     def test_contract_footer_preserves_all_lines_and_keeps_body_identity(self):
         lines = ['Pełna nazwa testowego biura', 'Sąd testowy & KRS 123; kapitał 1 000 zł',
                  'Prezes Zarządu: Anna Testowa']
-        self.data.update(office_name='Nazwa biura używana w treści', office_representative='Anna Testowa',
+        self.data.update(office_name='Nazwa biura używana w treści', office_nip=pack.EMKA_NIP,
+                         office_representative='Anna Testowa',
                          office_contract_footer='\n'.join(lines))
         for key, _, _ in pack.DOCUMENTS:
             if not (pack.TEMPLATES / (key + '.docx')).is_file():
@@ -126,6 +127,36 @@ class ContractTemplateTests(unittest.TestCase):
                         return [node.text for part in pack._footer_parts(document) for node in part.iter(qn('w:instrText'))]
                     self.assertEqual(fields(result), fields(original))
                     self.assertIn(self.data['office_name'], '\n'.join(p.text for p in result.paragraphs))
+
+    def test_emka_footer_is_complete_without_a_saved_override(self):
+        self.data.update(office_name='Biuro Rachunkowe EM-KA sp. z o.o.')
+        result = self.fill('00_framework')
+        lines = pack.read_contract_footer(self.root / '00_framework.docx').splitlines()
+        self.assertEqual(lines, [
+            'Biuro Rachunkowe EM-KA spółka z ograniczoną odpowiedzialnością',
+            'Sąd Rejonowy Szczecin-Centrum w Szczecinie XIII Wydział Gospodarczy; '
+            'KRS 0000482087; Kapitał zakładowy 15000zł',
+            'Prezes Zarządu: Monika Sokołowska',
+        ])
+        number, = [node for footer in pack._footer_parts(result) for node in footer.iter(qn('w:t'))
+                   if node.text == '0000482087']
+        self.assertIsNotNone(number.getparent().find('.//' + qn('w:b')))
+
+        self.data['office_nip'] = '1234563218'
+        other = self.fill('00_framework')
+        self.assertFalse(any('0000482087' in (node.text or '') for footer in pack._footer_parts(other)
+                             for node in footer.iter(qn('w:t'))))
+
+    def test_desktop_reads_saved_footer_when_an_older_worker_omits_it(self):
+        output = self.root / 'komplet.zip'
+        old_context = dict(name='Klient testowy', address='Testowa 1', office_name='Nazwa domyślna')
+        footer = 'Pełna nazwa testowa\nSąd testowy i KRS 123\nPrezes Zarządu: Anna Testowa'
+        with patch.object(pack, 'load_context', return_value=old_context), \
+                patch('app.db.dao_app_settings.get_setting', return_value=footer):
+            pack.generate_pack(8, 1, self.data, ['00_framework'], output, docx_only=True)
+        with ZipFile(output) as bundle, bundle.open('00_framework.docx') as document:
+            from io import BytesIO
+            self.assertEqual(pack.read_contract_footer(BytesIO(document.read())), footer)
 
     def test_representative_role_is_printed_in_both_agreements_and_pesel_is_optional(self):
         self.data['representatives'] = [dict(imie_pierwsze='Anna', nazwisko='Nowak', stanowisko='Prezes zarządu', pesel='')]

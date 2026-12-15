@@ -8,10 +8,12 @@ from app.remote.boundary import endpoint as office_endpoint
 
 import base64
 import binascii
+from copy import deepcopy
 import json
 import locale
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,13 +23,22 @@ from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 from docx.image.exceptions import UnrecognizedImageError
 from docx.shared import Inches, Pt
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PyPdfError
+from app.utils.parsing import normalize_identifier
 
 TEMPLATES = Path(__file__).with_name('templates')
 CONTRACT_FOOTER_KEY = 'faktury_stopka_umowy'
+EMKA_NIP = '8522605060'
+EMKA_CONTRACT_FOOTER = (
+    'Biuro Rachunkowe EM-KA spółka z ograniczoną odpowiedzialnością',
+    'Sąd Rejonowy Szczecin-Centrum w Szczecinie XIII Wydział Gospodarczy; '
+    'KRS 0000482087; Kapitał zakładowy 15000zł',
+    'Prezes Zarządu: Monika Sokołowska',
+)
 STATIC_PDFS = {}
 DOCUMENTS = (
     ('00_framework', 'Umowa ramowa', True),
@@ -186,12 +197,24 @@ def read_contract_footer(path):
     return '\n'.join(candidates.pop())
 
 
-def _prepare_footer(template, context):
-    representative = str(context['office_representative'] or '').strip()
+def _contract_footer(context):
     lines = contract_footer_lines(context.get('office_contract_footer'))
-    if len(lines) != 3:
-        lines = (context['office_name'], context['office_legal_footer'],
-                 f'Reprezentant: {representative}' if representative else '')
+    if len(lines) == 3:
+        return lines
+    legal_footer = context['office_legal_footer']
+    if not str(legal_footer or '').strip():
+        nip = normalize_identifier(context.get('office_nip'))
+        name = ''.join(ch for ch in str(context.get('office_name') or '').casefold() if ch.isalnum())
+        emka_names = {'biurorachunkoweemka', 'biurorachunkoweemkaspzoo',
+                      'biurorachunkoweemkaspółkazograniczonąodpowiedzialnością'}
+        if nip == EMKA_NIP or (not nip and name in emka_names):
+            return EMKA_CONTRACT_FOOTER
+    representative = str(context['office_representative'] or '').strip()
+    return (context['office_name'], legal_footer, f'Reprezentant: {representative}' if representative else '')
+
+
+def _prepare_footer(template, context):
+    lines = _contract_footer(context)
     markers = ('{{ office_name }}', '{{ office_legal_footer }}', 'Reprezentant: {{ office_representative }}')
     replacements = {}
     for index, (marker, value) in enumerate(zip(markers, lines), start=1):
@@ -205,6 +228,26 @@ def _prepare_footer(template, context):
             caption = ''.join(node.text or '' for node in element.iter(qn('w:t'))).strip()
             if caption in replacements:
                 _replace(Paragraph(element, document), caption, replacements[caption])
+
+
+def _format_footer_krs(document):
+    for footer in _footer_parts(document):
+        for element in footer.iter(qn('w:p')):
+            paragraph = Paragraph(element, document)
+            for run in paragraph.runs:
+                match = re.search(r'\bKRS\s*:?\s*(\d{10})\b', run.text)
+                if match is None:
+                    continue
+                label, number, suffix = run.text[:match.start(1)], match[1], run.text[match.end(1):]
+                bold_number = Run(deepcopy(run._r), paragraph)
+                bold_number.text = number
+                bold_number.bold = True
+                run.text = label
+                run._r.addnext(bold_number._r)
+                if suffix:
+                    tail = Run(deepcopy(run._r), paragraph)
+                    tail.text = suffix
+                    bold_number._r.addnext(tail._r)
 
 
 def _check(element, selected):
@@ -252,6 +295,7 @@ def fill_template(key, data, destination):
     template.save(rendered)
     rendered.seek(0)
     document = Document(rendered)
+    _format_footer_krs(document)
     logo_type, _, encoded = str(data.get('office_logo') or '').partition(',')
     if logo_type in ('data:image/png;base64', 'data:image/jpeg;base64'):
         headers = {}
@@ -542,6 +586,9 @@ def generate_pack(company_id, actor_id, overrides, selected, destination, *, ext
     from datetime import datetime
     datetime.strptime(data.get('agreement_date', ''), '%d.%m.%Y')
     form_keys = [key for key, _, _ in DOCUMENTS if key in selected and key in ('11_upl', '12_pel', '13_pel_z')]
+    if 'office_contract_footer' not in data and set(selected) - set(form_keys):
+        from app.db.dao_app_settings import get_setting
+        data['office_contract_footer'] = get_setting(CONTRACT_FOOTER_KEY) or ''
     if form_keys:
         from app.documents.power_of_attorney import reviewed_data, resolve_employee, split_street, formatted_address
         candidates = data.get('attorneys') or [data.get('attorney') or {}]

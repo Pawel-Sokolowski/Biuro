@@ -16,6 +16,12 @@ logger = logging.getLogger(__name__)
 
 LAST_RUN_KEY = "ceidg_ostatnie_sprawdzenie_zawieszen"
 SUSPENDED_STATUSES = {"ZAWIESZONY", "ZAWIESZONA"}
+DISPLAY_STATES = {
+    "AKTYWNY": "aktywna",
+    "WYKREŚLONY": "wykreślona z rejestru",
+    "WYKRESLONY": "wykreślona z rejestru",
+    **dict.fromkeys(SUSPENDED_STATUSES, "zawieszona"),
+}
 MAX_GAP_DAYS = 15
 
 _lock = threading.Lock()
@@ -73,15 +79,15 @@ def _apply(firma_id: int, flag: int, status: Optional[str] = None, since: Option
 
 def _process(firm: Dict, data: dict) -> Optional[str]:
     """Aktualizuje firmę wg odpowiedzi CEIDG. Zwraca "suspended"/"resumed"/None."""
-    is_suspended = str(data["status"]).upper() in SUSPENDED_STATUSES
-    if is_suspended and not firm["flag"]:
+    status = str(data["status"]).strip().upper()
+    if status in SUSPENDED_STATUSES and not firm["flag"]:
         since = data.get("data_zawieszenia") or date.today().isoformat()
         moved = firm["status"] == "Aktywne"
         _apply(firm["id"], 1, "Zawieszone" if moved else None, since)
         if moved:
             notify_company_suspended(firm["id"])
         return "suspended"
-    if not is_suspended and firm["flag"]:
+    if status == "AKTYWNY" and firm["flag"]:
         _apply(firm["id"], 0, "Aktywne" if firm["status"] == "Zawieszone" else None)
         notify_company_resumed(firm["id"])
         return "resumed"
@@ -141,9 +147,11 @@ def check_company_ceidg(firma_id: int, fetch: Optional[Callable[[str], dict]] = 
     if not data or data.get("error") or not data.get("status"):
         msg = (data or {}).get("message") or "CEIDG nie zwrócił statusu firmy."
         return {"state": None, "change": None, "error": msg}
-    change = _process(firm, data)
-    state = "zawieszona" if str(data["status"]).upper() in SUSPENDED_STATUSES else "aktywna"
-    return {"state": state, "change": change, "error": None, "raw": str(data["status"]).upper()}
+    status = str(data["status"]).strip().upper()
+    state = DISPLAY_STATES.get(status)
+    if state is None:
+        return {"state": None, "change": None, "error": f"CEIDG zwrócił nieobsługiwany status „{status}”."}
+    return {"state": state, "change": _process(firm, data), "error": None, "raw": status}
 
 
 def check_suspensions(fetch: Optional[Callable[[str], dict]] = None) -> List[int]:

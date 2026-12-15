@@ -81,6 +81,8 @@ def lookup_company_by_nip(
 
     if kind == "jdg":
         registry = ceidg(nip)
+        if _ok(registry) and not _matches_nip(registry, nip):
+            registry = {"error": True, "message": "CEIDG zwrócił inny NIP niż wyszukiwany."}
     elif kind == "civil":
         registry = dict(gus_data)
         if civil_partners is None:

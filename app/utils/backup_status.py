@@ -105,12 +105,13 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
     """Zwraca czas ostatniej udanej kopii i informację, czy po niej wystąpił błąd."""
     last_success: Optional[datetime] = None
     last_seen: Optional[datetime] = None
+    previous_stamp: Optional[datetime] = None
     files = 0
     started: Dict[str, Optional[datetime]] = {}
     done: Dict[str, datetime] = {}
     file_dates: Dict[str, Optional[date]] = {}
     db_errors: Dict[str, tuple[datetime, str]] = {}
-    task_errors: Dict[str, tuple[datetime, str]] = {}
+    task_results: Dict[str, tuple[datetime, Optional[str]]] = {}
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
@@ -122,11 +123,13 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
         except ValueError:
             continue
         if stamp:
-            last_seen = stamp
+            previous_stamp = stamp
+            last_seen = max(last_seen or stamp, stamp)
         start_match = START_RE.search(message)
         if start_match:
             name = backup_name(start_match.group(1))
-            started[name] = stamp
+            if name not in started or (stamp and (started[name] is None or stamp >= started[name])):
+                started[name] = stamp
         done_match = DONE_RE.search(message)
         if done_match and stamp:
             name = backup_name(done_match.group(1))
@@ -139,23 +142,26 @@ def parse_backup_log(text: str) -> Dict[str, Any]:
             task = TASK_ERRORS_RE.search(message)
             if task and stamp:
                 task_name = task[1].casefold()
-                if int(task[2]) > 0:
-                    task_errors[task_name] = (stamp, message)
-                else:
-                    task_errors.pop(task_name, None)
+                previous = task_results.get(task_name)
+                if previous is None or stamp >= previous[0]:
+                    task_results[task_name] = (stamp, message if int(task[2]) > 0 else None)
             continue
         if match and (done_match or SUCCESS_RE.search(message)):
-            if last_success is not None and stamp < last_success:
+            if last_success is not None and stamp.date() < last_success.date():
                 continue
             if last_success is None or stamp.date() != last_success.date():
                 files = 0
-            last_success = stamp
+            last_success = max(last_success or stamp, stamp)
             files += 1
         elif not IGNORED_RE.search(message) and ERROR_RE.search(message):
             db_name = _error_database(message, set(started) | set(done))
             if db_name:
-                db_errors[db_name] = (stamp or last_seen or datetime.min, message)
-    error_at, error = max((*db_errors.values(), *task_errors.values()), default=(None, None))
+                error_stamp = stamp or previous_stamp or datetime.min
+                previous = db_errors.get(db_name)
+                if error_stamp >= done.get(db_name, datetime.min) and (previous is None or error_stamp >= previous[0]):
+                    db_errors[db_name] = (error_stamp, message)
+    task_errors = [result for result in task_results.values() if result[1] is not None]
+    error_at, error = max((*db_errors.values(), *task_errors), default=(None, None))
     return {
         "last_success": last_success,
         "last_seen": last_seen,

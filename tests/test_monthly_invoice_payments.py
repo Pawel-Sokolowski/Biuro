@@ -90,6 +90,24 @@ class MonthlyInvoicePaymentTests(DbTestCase):
         self.assertEqual(row["faktura_zaplacona"], "")
         self.assertIn("07-09-2026: 50.00 PLN (gotówka)", row["faktura_platnosci_tooltip"])
 
+    def test_invoice_paid_in_ksef_shows_no_balance_without_a_local_payment(self):
+        company = self.make_company("Klient KSeF")
+        invoice_id = create_or_update_invoice(
+            company, "2026-09", [{"nazwa": "Usługa", "ilosc": 1, "cena_netto": 100, "vat": 23}], 100, 123,
+        )
+        mark_exported([invoice_id], 1)
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET ksef_paid_in_full = true WHERE id = %s", (invoice_id,))
+
+        rows = MonthlyViewLogic(1).get_monthly_rows("2026-09", 0, "Wszystkie")
+        row = next(r for r in rows if r["id"] == company)
+        invoice = row["invoice_payments"][0]
+        self.assertEqual(row["faktura_zaplacona"], "wg KSeF")
+        self.assertEqual(invoice["balance"], 0)
+        self.assertIsNone(invoice["paid_on"])
+        self.assertEqual(invoice["payments"], [])
+        self.assertIn("opłacona według KSeF", row["faktura_platnosci_tooltip"])
+
     def test_payment_date_from_october_remains_attached_to_september_invoice(self):
         company = self.make_company("Płatność w następnym miesiącu")
         invoice = create_or_update_invoice(company, "2026-09", [{"nazwa": "Usługa", "ilosc": 1, "cena_netto": 100, "vat": 23}], 100, 123)

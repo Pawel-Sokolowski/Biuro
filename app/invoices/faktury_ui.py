@@ -1535,6 +1535,10 @@ class FakturyPage(QWidget):
                     final_balance = inv.get('source_final_balance')
                     payment_limit = min(total, Decimal(str(final_balance))) if final_balance is not None else total
                     remaining = max(payment_limit - paid_sum, Decimal("0"))
+                    paid_in_ksef = inv.get("ksef_paid_in_full") and inv.get("rodzaj") in ("faktura", "zaliczkowa")
+                    if paid_in_ksef and remaining > 0:
+                        remaining = Decimal("0")
+                        paid_text = f"{paid_text} · wg KSeF" if paid_text else "wg KSeF"
                     state = "paid" if remaining == 0 else "partial" if paid_sum > 0 else "unpaid"
                     selected_state = self.payment_filter.currentData()
                     matching_states = {"all", state}
@@ -1564,13 +1568,16 @@ class FakturyPage(QWidget):
                     roles = {c: {Qt.ItemDataRole.TextAlignmentRole: Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter} for c in (6,7,8,9)}
                     def tooltip(column, text):
                         roles.setdefault(column, {})[Qt.ItemDataRole.ToolTipRole] = text
+                    payment_details = ["Opłacona według KSeF"] if paid_in_ksef else []
                     if paid:
-                        lines = "\n".join(f"{_fmt_date(p['data_zaplaty'])} — {p['kwota']:.2f} zł"
-                                          + (' (rozliczenie korektą)' if p.get('sposob') == 'kompensata' else '') for p in paid)
-                        tooltip(self.ISSUED_NUMBER_COLUMN, "Rozliczono:\n" + lines)
+                        payment_details.append("Rozliczono:")
+                        payment_details.extend(f"{_fmt_date(p['data_zaplaty'])} — {p['kwota']:.2f} zł"
+                                               + (' (rozliczenie korektą)' if p.get('sposob') == 'kompensata' else '') for p in paid)
                         tooltip(self.ISSUED_PAID_COLUMN,
                             f"FV {inv['numer']}\nwyst. {_fmt_date(inv.get('data_wystawienia'))}"
                         )
+                    if payment_details:
+                        tooltip(self.ISSUED_NUMBER_COLUMN, "\n".join(payment_details))
                     else:
                         tooltip(self.ISSUED_NUMBER_COLUMN, "Saldo uwzględnia wpłaty na fakturze końcowej."
                                 if payment_limit < total else "Brak zapłaty")

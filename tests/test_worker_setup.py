@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import urlsplit, unquote
 from cryptography.fernet import Fernet
 from app.services.worker_setup import database_url, save_local_config, _check_tokens
+from tests.base import DbTestCase
 
 
 class WorkerSetupTests(TestCase):
@@ -125,3 +126,20 @@ class WorkerSetupTests(TestCase):
             os.environ['BIO_ENCRYPTION_KEY'] = 'inherited-old-key'
             load_environment()
             self.assertEqual(os.environ['BIO_ENCRYPTION_KEY'],key)
+
+
+class WorkerDatabaseProbeTests(DbTestCase):
+    def test_probe_uses_the_schema_in_the_connection_string(self):
+        from psycopg.conninfo import make_conninfo
+        from app.config import get_dsn
+        from app.db.dao_conn import get_conn
+        from app.services.worker_setup import CredentialKeyError, probe_database
+
+        key = Fernet.generate_key()
+        token = Fernet(key).encrypt(b'example').decode()
+        with get_conn() as conn:
+            conn.execute("INSERT INTO app_settings(klucz,wartosc) VALUES ('worker_probe_test',%s)", (token,))
+        dsn = make_conninfo(get_dsn(), options=f'-c search_path={self.schema_name}')
+        self.assertTrue(probe_database(dsn, key.decode()))
+        with self.assertRaises(CredentialKeyError):
+            probe_database(dsn, Fernet.generate_key().decode())

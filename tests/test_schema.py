@@ -10,6 +10,28 @@ from tests.base import DbTestCase
 
 
 class AlembicDeploymentTests(unittest.TestCase):
+    def test_failed_first_upgrade_rolls_back_baseline_and_can_be_retried(self):
+        from unittest.mock import patch
+        from app.config import get_schema
+        from app.db.schema import SCHEMA_VERSION, schema_is_current, upgrade_database
+        from tests.base import create_test_schema, drop_test_schema
+
+        previous = get_schema()
+        schema = create_test_schema()
+        self.addCleanup(drop_test_schema, schema, previous)
+        with patch('app.db.sync_schema.apply', side_effect=RuntimeError('Przerwany upgrade')):
+            with self.assertRaisesRegex(RuntimeError, 'Przerwany upgrade'):
+                upgrade_database()
+        with get_conn() as conn:
+            for table in ('firmy', 'app_settings', 'alembic_version'):
+                self.assertIsNone(conn.execute('SELECT to_regclass(%s)', (f'{schema}.{table}',)).fetchone()[0])
+
+        upgrade_database()
+        upgrade_database()
+        self.assertTrue(schema_is_current())
+        with get_conn() as conn:
+            self.assertEqual(conn.execute('SELECT version_num FROM alembic_version').fetchone()[0], SCHEMA_VERSION)
+
     def test_invoice_description_upgrade_repairs_existing_draft_saves(self):
         from alembic import command
         from alembic.config import Config

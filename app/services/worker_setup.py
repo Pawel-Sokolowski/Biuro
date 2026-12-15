@@ -32,7 +32,8 @@ def probe_database(dsn, key):
     from cryptography.fernet import Fernet
     import psycopg
     Fernet(key.strip().encode())
-    with psycopg.connect(dsn, connect_timeout=10, options='-c statement_timeout=10000') as conn:
+    with psycopg.connect(dsn, connect_timeout=10) as conn:
+        conn.execute("SET LOCAL statement_timeout = '10s'")
         if not conn.execute("SELECT to_regclass('app_settings') IS NOT NULL").fetchone()[0]:
             raise ValueError('To nie jest przygotowana baza Biuro. Wybierz właściwą bazę.')
         from app.db.schema import SCHEMA_VERSION

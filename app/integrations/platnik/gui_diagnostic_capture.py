@@ -26,7 +26,9 @@ def default_output_path():
 def classify_window(title):
     normalized = ' '.join(title.casefold().split())
     kind = 'other'
-    if 'kreator' in normalized and any(word in normalized for word in ('potwierdz', 'pobier')):
+    if 'kreator' in normalized and 'import' in normalized:
+        kind = 'import_wizard'
+    elif 'kreator' in normalized and any(word in normalized for word in ('potwierdz', 'pobier')):
         kind = 'confirmation_wizard'
     elif 'kreator grupowego wysyłania zestawów' in normalized:
         kind = 'group_send_wizard'

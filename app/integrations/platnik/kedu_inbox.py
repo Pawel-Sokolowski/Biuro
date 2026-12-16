@@ -1,0 +1,206 @@
+"""Standalone receiving task for KEDU files staged for import in Płatnik."""
+import argparse
+from collections import defaultdict
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import sqlite3
+import sys
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+from xml.etree import ElementTree as ET
+
+
+SCHEMAS = {'5.6': 'http://www.zus.pl/2024/KEDU_5_6', '5.7': 'http://www.zus.pl/2026/KEDU_5_7'}
+REPORTS = ('ZUSDRA', 'ZUSRCA', 'ZUSRSA', 'ZUSRPA')
+MAX_BYTES = 16 * 1024 * 1024
+NIP_PATTERN = re.compile(r'[0-9]{10}')
+
+
+@dataclass(frozen=True)
+class Batch:
+    payer: str
+    period: str
+    declaration: str
+    digest: str
+
+    @property
+    def filename(self):
+        return f'{self.payer}-{self.period}-{self.declaration}.xml'
+
+
+def load_xml(path):
+    with path.open('rb') as stream:
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError('Plik KEDU przekracza 16 MB.')
+    return data
+
+
+def inspect_batch(data, version):
+    try:
+        text = data.decode('utf-8-sig')
+    except UnicodeError:
+        raise ValueError('Plik KEDU nie ma kodowania UTF-8.') from None
+    if re.search(r'<!DOCTYPE|<!ENTITY', text, flags=re.IGNORECASE):
+        raise ValueError('Plik KEDU zawiera deklaracje DTD lub encji.')
+    ns = SCHEMAS[version]
+    root = ET.fromstring(text)
+    if root.tag != f'{{{ns}}}KEDU' or root.get('wersja_schematu') != '1':
+        raise ValueError(f'Plik nie jest plikiem KEDU w wybranej wersji {version}.')
+
+    def single_field(element, path):
+        values = element.findall(path, {'': ns})
+        if len(values) != 1 or len(values[0]) or not values[0].text:
+            raise ValueError('Brak jednoznacznego pola płatnika lub okresu w dokumencie KEDU.')
+        return values[0].text.strip()
+
+    dra = 0
+    documents = []
+    identities = set()
+    document_ids = set()
+    for element in root:
+        if element.tag == f'{{{ns}}}naglowek.KEDU':
+            continue
+        form = next((name for name in REPORTS if element.tag == f'{{{ns}}}{name}'), None)
+        if not form:
+            raise ValueError('Wykryto dokument inny niż DRA, RCA, RSA lub RPA w zestawie.')
+        document_id = element.get('id_dokumentu')
+        if not document_id or document_id in document_ids:
+            raise ValueError('Brak unikatowych identyfikatorów dokumentów KEDU.')
+        document_ids.add(document_id)
+        dra += int(form == 'ZUSDRA')
+        payer = single_field(element, 'II/p1')
+        identity_path = 'I/p2' if form == 'ZUSDRA' else 'I/p1'
+        serial = single_field(element, f'{identity_path}/p1')
+        month_year = single_field(element, f'{identity_path}/p2')
+        if not (NIP_PATTERN.fullmatch(payer) and re.fullmatch(r'[0-9]{2}', serial)
+                and re.fullmatch(r'[0-9]{6}', month_year)):
+            raise ValueError('Nieprawidłowy NIP, numer deklaracji lub miesiąc w pliku KEDU.')
+        period = date(int(month_year[2:]), int(month_year[:2]), 1).isoformat()[:7]
+        identities.add((payer, period, serial))
+        documents.append(ET.canonicalize(ET.tostring(element, encoding='unicode')))
+    if dra != 1 or len(identities) != 1:
+        raise ValueError('Zestaw musi zawierać jedną DRA i zgodny NIP, miesiąc oraz numer wszystkich raportów.')
+    payer, period, serial = identities.pop()
+    digest = sha256('\n'.join(documents).encode('utf-8')).hexdigest()
+    return Batch(payer, period, serial, digest)
+
+
+def atomic_write(destination, content):
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=destination.parent, prefix='.incoming-', delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(content)
+        except Exception:
+            handle.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def scan(share, local, version):
+    routes = json.loads((share / 'routes.json').read_text(encoding='utf-8-sig'))
+    if routes.get('version') != 1 or not isinstance(routes.get('companies'), dict):
+        raise ValueError('Nieznana wersja mapowania KEDU.')
+    manifest = []
+    documents = defaultdict(list)
+    for owner, route in routes['companies'].items():
+        if not NIP_PATTERN.fullmatch(owner):
+            raise ValueError('Nieprawidłowy NIP bazy enova w mapowaniu.')
+        symbols = route['symbols']
+        if set(route['payers']) != set(symbols):
+            raise ValueError('Mapowanie KEDU nie zawiera symboli wszystkich płatników.')
+        for path in sorted((share / 'outbox' / owner).glob('*.xml')):
+            try:
+                batch = inspect_batch(load_xml(path), version)
+                if batch.payer not in symbols:
+                    raise ValueError('Brak przypisania NIP-u płatnika do tej bazy enova.')
+            except (ValueError, ET.ParseError, OSError) as exc:
+                manifest.append({'source': path.name, 'state': 'do_sprawdzenia',
+                                 'reason': str(exc) if isinstance(exc, ValueError) else type(exc).__name__})
+                continue
+            documents[batch.filename].append((owner, path, batch, symbols[batch.payer]))
+
+    ready = local / 'do_importu'
+    for filename, candidates in sorted(documents.items()):
+        company, source, batch, symbol = candidates[0]
+        variants = {(owner, entry.digest) for owner, _, entry, _ in candidates}
+        row = {'file': filename, 'owner': company, 'payer': batch.payer, 'symbol': symbol,
+               'period': batch.period, 'declaration': batch.declaration}
+        if len(variants) > 1:
+            row.update(state='do_sprawdzenia', reason='Kilka różnych wersji dokumentu o tym samym identyfikatorze.')
+        elif (local / 'potwierdzone' / filename).is_file():
+            archived = inspect_batch(load_xml(local / 'potwierdzone' / filename), version)
+            row['state'] = 'potwierdzony' if archived == batch else 'do_sprawdzenia'
+            if row['state'] == 'do_sprawdzenia':
+                row['reason'] = 'Potwierdzono wcześniej dokument o tym samym identyfikatorze i innej zawartości.'
+        else:
+            content = load_xml(source)
+            if inspect_batch(content, version) != batch:
+                raise ValueError('Plik KEDU zmienił się w czasie odczytu. Ponów sprawdzenie.')
+            if (ready / filename).is_file() and inspect_batch(load_xml(ready / filename), version) != batch:
+                row.update(state='do_sprawdzenia', reason='Lokalny plik oczekujący ma inną zawartość.')
+            else:
+                if not (ready / filename).is_file():
+                    atomic_write(ready / filename, content)
+                row['state'] = 'gotowy'
+        manifest.append(row)
+    valid_files = {row['file'] for row in manifest if row['state'] == 'gotowy'}
+    for path in ready.glob('*.xml'):
+        if path.name not in valid_files:
+            review = local / 'do_sprawdzenia'
+            review.mkdir(parents=True, exist_ok=True)
+            path.rename(review / f'{path.stem}-{uuid4().hex}.xml')
+    atomic_write(local / 'stan.json', json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8'))
+    return manifest
+
+
+def confirm_import(share, local, version, filename):
+    if not any(row['state'] == 'gotowy' and row['file'] == filename for row in scan(share, local, version)):
+        raise ValueError('Plik nie jest gotowy do potwierdzenia.')
+    confirmed = local / 'potwierdzone'
+    confirmed.mkdir(parents=True, exist_ok=True)
+    source = local / 'do_importu' / filename
+    target = confirmed / filename
+    if target.exists():
+        raise ValueError('Import tego zestawu został już potwierdzony.')
+    source.rename(target)
+    scan(share, local, version)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Weryfikacja skrzynki KEDU dla Płatnika.')
+    parser.add_argument('--share', type=Path, required=True)
+    parser.add_argument('--local', type=Path, required=True)
+    parser.add_argument('--schema', choices=SCHEMAS, required=True)
+    parser.add_argument('--confirm-import', metavar='PLIK', help='Potwierdź udany import wykonany w Płatniku')
+    args = parser.parse_args(argv)
+    if not args.share.is_dir() or args.share.resolve() == args.local.resolve():
+        parser.error('Wskaż dostępny udział oraz osobny katalog lokalny.')
+    args.local.mkdir(parents=True, exist_ok=True)
+    # Share a cross-process lock with the confirmation command. A terminated task
+    # releases it automatically, even on an unattended Windows account.
+    with closing(sqlite3.connect(args.local / 'kedu-lock.sqlite', timeout=30)) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        if args.confirm_import:
+            confirm_import(args.share, args.local, args.schema, args.confirm_import)
+            return
+        rows = scan(args.share, args.local, args.schema)
+    print(f"Gotowe do importu: {sum(row['state'] == 'gotowy' for row in rows)}. "
+          f"Do sprawdzenia: {sum(row['state'] == 'do_sprawdzenia' for row in rows)}.")
+
+
+if __name__ == '__main__':
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
+    main()

@@ -192,7 +192,10 @@ def enrich_all_companies(
                     row = conn.execute(
                         "SELECT * FROM firmy WHERE id = %s FOR UPDATE", (company_id,)
                     ).fetchone()
-                    updates = build_missing_registry_updates(dict(row), registry) if row else {}
+                    current_nip = "".join(ch for ch in str(row["nip"] or "") if ch.isdigit()) if row else ""
+                    if not row or current_nip != nip or row["forma_dzialalnosci"] != company.get("forma_dzialalnosci"):
+                        raise ValueError("NIP lub forma działalności zmieniły się podczas odczytu. Ponów pobieranie.")
+                    updates = build_missing_registry_updates(dict(row), registry)
                     if updates:
                         fields = list(updates)
                         conn.execute(

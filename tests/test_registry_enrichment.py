@@ -159,6 +159,23 @@ class RegistryBatchTests(DbTestCase):
         self.assertEqual(company["miasto"], "Wpis pracownika")
         self.assertEqual(company["regon"], "123456789")
 
+    def test_registry_data_is_discarded_if_the_company_nip_changes_during_lookup(self):
+        from app.db.dao_conn import get_conn
+
+        company = self.make_company('Spółka', nip='1234563218', forma_dzialalnosci='Spółka cywilna')
+
+        def lookup(nip, forma_dzialalnosci):
+            with get_conn() as conn:
+                conn.execute("UPDATE firmy SET nip = '9240000010' WHERE id = %s", (company,))
+            return {'nip': nip, 'regon': '123456789', 'wspolnicy_ceidg': [
+                {'nip': '5556667778', 'imie': 'Anna', 'nazwisko': 'Test'},
+            ]}
+
+        result = enrich_all_companies(lookup=lookup)
+        self.assertEqual(result['updated'], 0)
+        self.assertIn('zmieniły się podczas odczytu', result['errors'][0])
+        self.assertFalse(get_company(company)['regon'])
+
     def test_one_registry_failure_does_not_stop_other_companies(self):
         first = self.make_company("Awaria", nip="1234563218", forma_dzialalnosci="JDG")
         second = self.make_company("Działa", nip="9240000010", forma_dzialalnosci="Spółka cywilna")

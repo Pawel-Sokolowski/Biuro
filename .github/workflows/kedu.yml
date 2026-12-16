@@ -2,10 +2,19 @@ name: KEDU packages
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['addons/enova/Biuro.Kedu/**', 'installer/kedu/**', 'app/integrations/platnik/kedu_*.py', 'docs/kedu-transfer.md', '.github/workflows/kedu.yml']
+    paths: &kedu_paths
+      - 'addons/enova/Biuro.Kedu/**'
+      - 'installer/kedu/**'
+      - 'app/integrations/platnik/kedu_*.py'
+      - 'app/integrations/platnik/gui_diagnostic_capture.py'
+      - 'packaging/platnik_wizard_capture.spec'
+      - 'scripts/platnik_wizard_capture.py'
+      - 'tests/test_kedu_transfer.py'
+      - 'docs/kedu-transfer.md'
+      - '.github/workflows/kedu.yml'
   push:
     branches: [main]
-    paths: ['addons/enova/Biuro.Kedu/**', 'installer/kedu/**', 'app/integrations/platnik/kedu_*.py', 'docs/kedu-transfer.md', '.github/workflows/kedu.yml']
+    paths: *kedu_paths
 permissions:
   contents: read
 jobs:
@@ -39,19 +48,25 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-build.lock
       - run: python -m pip install --require-hashes -r requirements-build.lock
+      - run: python -m pip install -r requirements-platnik-agent.txt
       - run: python -m PyInstaller --clean --noconfirm --onefile --name Biuro-KeduInbox app/integrations/platnik/kedu_inbox.py
-      - name: Verify the packaged receiver opens
+      - run: python -m PyInstaller --clean --noconfirm packaging/platnik_wizard_capture.spec
+      - name: Verify the receiver stages and confirms a synthetic import
         shell: pwsh
         run: |
+          $env:BIO_KEDU_RECEIVER_TEST_EXE = (Resolve-Path .\dist\Biuro-KeduInbox.exe).Path
+          python -m unittest -v tests.test_kedu_transfer
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged receiver or routing test failed.' }
           $env:PYTHONIOENCODING = 'cp1252'
-          $lines = (& .\dist\Biuro-KeduInbox.exe --help 2>&1 | Out-String)
-          if ($LASTEXITCODE -ne 0) { throw "KEDU receiver startup failed. $lines" }
-          if ($lines -notmatch '--schema') { throw 'Packaged receiver did not print its command options.' }
+          $lines = (& .\dist\PlatnikWizardCapture.exe --help 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "Capture tool startup failed. $lines" }
+          if ($lines -notmatch '--output') { throw 'Capture tool did not print its command options.' }
       - uses: actions/upload-artifact@v4
         with:
           name: Biuro-KEDU-Platnik-Inbox
           if-no-files-found: error
           path: |
             dist/Biuro-KeduInbox.exe
+            dist/PlatnikWizardCapture.exe
             installer/kedu/Install-PlatnikKedu.ps1
             docs/kedu-transfer.md

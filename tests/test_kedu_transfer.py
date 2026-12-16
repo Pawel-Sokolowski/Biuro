@@ -26,6 +26,12 @@ def xml(payer=OWNER, *, rca_payer=None, revision='01', version='5.7', amount=0, 
     </KEDU>'''.encode()
 
 
+def receiver_command():
+    if executable := os.getenv('BIO_KEDU_RECEIVER_TEST_EXE'):
+        return [executable]
+    return [sys.executable, '-m', 'app.integrations.platnik.kedu_inbox']
+
+
 class KeduReceiverTests(TestCase):
     def setUp(self):
         temp = self.enterContext(TemporaryDirectory())
@@ -90,9 +96,22 @@ class KeduReceiverTests(TestCase):
             inspect_batch(b'<!DOCTYPE KEDU [<!ENTITY x "example">]><KEDU/>', '5.7')
 
     def test_command_help_works_with_a_windows_1252_output_stream(self):
-        run = subprocess.run([sys.executable, '-m', 'app.integrations.platnik.kedu_inbox', '--help'],
+        run = subprocess.run([*receiver_command(), '--help'],
                              env={**os.environ, 'PYTHONIOENCODING': 'cp1252'}, capture_output=True, check=True)
         self.assertIn('Płatnika', run.stdout.decode('utf-8'))
+
+    def test_command_stages_a_partner_month_then_records_the_confirmed_import(self):
+        (self.outbox / 'partner.xml').write_bytes(xml())
+        command = [*receiver_command(), '--share', str(self.share), '--local', str(self.local), '--schema', '5.7']
+        subprocess.run(command, capture_output=True, check=True, timeout=30)
+        manifest = self.local / 'stan.json'
+        staged = json.loads(manifest.read_text(encoding='utf-8'))[0]
+        self.assertEqual((staged['payer'], staged['period'], staged['state']), (OWNER, '2026-11', 'gotowy'))
+
+        subprocess.run([*command, '--confirm-import', staged['file']], capture_output=True, check=True, timeout=30)
+        confirmed = json.loads(manifest.read_text(encoding='utf-8'))[0]
+        self.assertEqual(confirmed['state'], 'potwierdzony')
+        self.assertTrue((self.local / 'potwierdzone' / staged['file']).is_file())
 
 
 class KeduRouteTests(TestCase):

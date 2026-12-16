@@ -13,8 +13,12 @@ from app.integrations.platnik.gui_filing import (
     desktop_windows, filing_config, find_wizard, menu_popups, open_accessible_menu, press_button,
 )
 from app.integrations.platnik.gui_menu_text import (
-    click_caption, click_on_control, foreground_is, foreground_owns_control, menu_ocr, read_control,
+    caption_points, click_caption, click_on_control, foreground_is, foreground_owns_control, menu_ocr, read_control,
 )
+
+
+PAYER_PICKER_CLASS = 'TfWybierzPlatnika'
+CHOOSE_PAYER = 'Wybierz do kontekstu'
 
 
 class RowNotFound(Exception):
@@ -101,7 +105,7 @@ def _matching_point(rows, value):
     return points[0] if points else None
 
 
-def _selected_nip(picker, expected, engine):
+def _selected_nip(picker, expected, engine=None):
     def is_expected(raw):
         return re.fullmatch(r'[\d -]+', raw) and re.sub(r'\D', '', raw) == expected
 
@@ -110,9 +114,9 @@ def _selected_nip(picker, expected, engine):
     for edit in fields:
         if is_expected(edit.window_text()) or is_expected(read_native_text(edit)):
             return True
-        if is_expected(''.join(word for line in read_control(edit, engine) for word, _ in line)):
-            return True
-    return False
+    return engine is not None and any(
+        is_expected(''.join(word for line in read_control(edit, engine) for word, _ in line)) for edit in fields
+    )
 
 
 def _context_loaded(main, symbol, engine, *, notice_attempts=None):
@@ -175,36 +179,63 @@ def acknowledge_correction_deadline_notice(notice, engine):
     return False
 
 
-def select_company(main, payer, engine, *, open_sent_sets=True):
-    from pywinauto.win32defines import WM_CLOSE
-
-    _key(main, '{F8}')
-    pid = main.process_id()
-    picker = _wait(lambda: _window(pid, 'TfWybierzPlatnika'), 'Płatnik nie otworzył rejestru płatników.')
-    grid = _grid(picker)
-    try:
-        point = _find_row(grid, {'symbol'}, payer['symbol'], engine)
-    except RowNotFound:
-        picker.post_message(WM_CLOSE)
-        _wait(lambda: not _window(pid, 'TfWybierzPlatnika'), 'Płatnik nie zamknął rejestru płatników.')
-        raise
-    click_on_control(grid, point)
+def _activate_payer(picker, grid, payer, engine):
+    # The toolbar command activates the current selection even if a redraw
+    # makes the highlighted symbol unreadable to OCR.
+    buttons = [(bar, point) for bar in picker.descendants(class_name='TdxBarControl')
+               for point in caption_points(read_control(bar, engine), (CHOOSE_PAYER,), entire_line=False)]
+    if len(buttons) > 1:
+        raise ReadError('ProfileMismatch', detail='W rejestrze płatników przycisk wyboru jest niejednoznaczny.')
+    if buttons:
+        target, point = buttons[0]
+    else:
+        target = grid
+        rows = column_rows(read_control(grid, engine), {'symbol'}, grid.rectangle().top)
+        if not rows or not (point := _matching_point(rows, payer['symbol'])):
+            raise ReadError('ScreenUnavailable', detail='Kliknij „Wybierz do kontekstu” dla zaznaczonego płatnika w rejestrze.')
     if not _selected_nip(picker, payer['nip'], engine):
         raise ReadError('ProfileMismatch', detail='Nie udało się potwierdzić NIP-u wybranego płatnika.')
-    # Clicking a row can scroll or redraw the grid. Resolve the visible symbol
-    # again before using any coordinate to open the payer's record.
-    current_picker = _window(pid, 'TfWybierzPlatnika')
+    click_on_control(target, point, double=not buttons)
+
+
+def select_company(main, payer, engine, *, open_sent_sets=True, picker=None):
+    from pywinauto.win32defines import WM_CLOSE
+
+    pid = main.process_id()
+    if picker is None:
+        _key(main, '{F8}')
+        picker = _wait(lambda: _window(pid, PAYER_PICKER_CLASS), 'Płatnik nie otworzył rejestru płatników.')
+    elif not foreground_owns_control(picker.handle):
+        picker.set_focus()
+    grid = _grid(picker)
+    if not _selected_nip(picker, payer['nip']):
+        try:
+            point = _find_row(grid, {'symbol'}, payer['symbol'], engine)
+        except RowNotFound:
+            picker.post_message(WM_CLOSE)
+            _wait(lambda: not _window(pid, PAYER_PICKER_CLASS), 'Płatnik nie zamknął rejestru płatników.')
+            raise
+        click_on_control(grid, point)
+        _wait(lambda: _selected_nip(picker, payer['nip'], engine),
+              'Rejestr nie potwierdził NIP-u po zaznaczeniu płatnika.', timeout=3)
+    current_picker = _window(pid, PAYER_PICKER_CLASS)
     if (current_picker is None or current_picker.handle != picker.handle or not current_picker.is_enabled()
             or _grid(current_picker).handle != grid.handle):
         raise ReadError('ScreenUnavailable', detail='Okno wyboru płatnika zmieniło się przed zatwierdzeniem.')
-    rows = column_rows(read_control(grid, engine), {'symbol'}, grid.rectangle().top)
-    if not rows or not (point := _matching_point(rows, payer['symbol'])):
-        raise ReadError('ScreenUnavailable', detail='Płatnik przestał wyświetlać wybrany symbol przed zatwierdzeniem.')
-    click_on_control(grid, point, double=True)
+    _activate_payer(picker, grid, payer, engine)
+
+    def selection_submitted():
+        live = _window(pid, PAYER_PICKER_CLASS)
+        return live is None or (live.handle == picker.handle and not live.is_enabled())
+
+    _wait(selection_submitted, 'Rejestr płatników pozostał otwarty. Sprawdź „Wybierz do kontekstu”.', timeout=5)
     notice_attempts = {}
-    _wait(lambda: _context_loaded(main, payer['symbol'], engine, notice_attempts=notice_attempts)
-          and not _window(pid, 'TfWybierzPlatnika'),
-          'Płatnik nie potwierdził zmiany płatnika. Zamknij komunikat i sprawdź nazwę płatnika w głównym oknie.',
+
+    def context_ready():
+        return (selection_submitted() and _context_loaded(main, payer['symbol'], engine, notice_attempts=notice_attempts)
+                and _window(pid, PAYER_PICKER_CLASS) is None)
+
+    _wait(context_ready, 'Płatnik nie potwierdził nazwy płatnika w głównym oknie.',
           timeout=45)
     if open_sent_sets:
         _key(main, '{F7}')

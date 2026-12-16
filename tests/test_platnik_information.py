@@ -79,7 +79,7 @@ class PlatnikInformationTests(TestCase):
 
         self.assertIsNone(result['error'])
         self.assertEqual((result['finished'], result['remaining']), (2, []))
-        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False)
+        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False, picker=None)
                                                  for payer in payers])
         self.press.assert_called_once_with(ready, download)
         report.post_message.assert_called_once_with(0x0010)
@@ -561,7 +561,7 @@ class PlatnikInformationTests(TestCase):
                                   'unavailable': ['Drugi'], 'remaining': ordered[2:],
                                   'error': None, 'message': information.MANUAL, 'interrupted': True})
         self.assertEqual(progress.call_args_list, [call(1, 3, 'Drugi'), call(2, 3, 'Pierwszy'), call(3, 3, 'Trzeci')])
-        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False)
+        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False, picker=None)
                                                  for payer in ordered])
         self.assertEqual(read.call_args_list, [
             call(self.main, EXE, close_result=True, wait_for_operator=True, notice=None, stop=None, engine=engine),
@@ -579,6 +579,21 @@ class PlatnikInformationTests(TestCase):
         self.assertEqual((result['finished'], result['remaining'], result['message']),
                          (1, [payers[0]], 'Zamknij raport.'))
         select.assert_called_once()
+
+    def test_batch_accepts_the_open_payer_registry_when_the_main_window_is_disabled(self):
+        payer = {'symbol': 'Test payer', 'nip': '1234567890'}
+        picker = control('Rejestr płatników', classname=information.PAYER_PICKER_CLASS, handle=19)
+        self.main.is_enabled.return_value = False
+        self.windows.return_value = [self.main, picker]
+        engine = Mock()
+        with (patch.object(information, 'menu_ocr', return_value=nullcontext(engine)),
+              patch.object(information, 'select_company') as select,
+              patch.object(information, '_download_for_current',
+                           return_value=information._UpdateOutcome('raport', True, True))):
+            result = information.download_all_information([payer])
+
+        self.assertIsNone(result['error'])
+        select.assert_called_once_with(self.main, payer, engine, open_sent_sets=False, picker=picker)
 
     def test_stop_waits_until_current_payer_report_is_closed(self):
         payers = [{'symbol': name, 'nip': '1234567890'} for name in ('Pierwszy', 'Drugi')]

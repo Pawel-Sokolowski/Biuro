@@ -298,19 +298,70 @@ class FilingTests(TestCase):
 class SingleReceiptTests(TestCase):
     def test_switch_payer_reads_moved_grid_row_before_double_click(self):
         picker = window(classname='TfWybierzPlatnika', handle=2)
+        picker.descendants.return_value = []
         grid = window(classname='TdxDBGrid', handle=3)
         payer = {'symbol': 'Klient', 'nip': '1234567890'}
         receipts = gui_company_receipts
         with (patch.dict('sys.modules', {'pywinauto.win32defines': SimpleNamespace(WM_CLOSE=0x10)}),
-              patch.object(receipts, '_key'), patch.object(receipts, '_wait', side_effect=[picker, True]),
+              patch.object(receipts, '_key'), patch.object(receipts, '_wait', side_effect=[picker, True, True, True]),
               patch.object(receipts, '_window', return_value=picker),
               patch.object(receipts, '_grid', return_value=grid),
               patch.object(receipts, '_find_row', return_value=(25, 50)),
               patch.object(receipts, 'column_rows', return_value=[('klient', (25, 75))]),
-              patch.object(receipts, 'read_control'), patch.object(receipts, '_selected_nip', return_value=True),
+              patch.object(receipts, 'read_control'), patch.object(receipts, '_selected_nip', side_effect=[False, True]),
               patch.object(receipts, 'click_on_control') as click):
             receipts.select_company(window(classname=filing.MAIN_WINDOW_CLASS), payer, Mock(), open_sent_sets=False)
         self.assertEqual(click.call_args_list, [call(grid, (25, 50)), call(grid, (25, 75), double=True)])
+
+    def test_selected_payer_uses_the_toolbar_before_checking_for_correction_notice(self):
+        receipts = gui_company_receipts
+        main = window('Płatnik - Klient', classname=filing.MAIN_WINDOW_CLASS)
+        picker = window(classname=receipts.PAYER_PICKER_CLASS, handle=2)
+        toolbar = window(classname='TdxBarControl', handle=3)
+        grid = window(classname='TdxDBGrid', handle=4)
+        payer = {'symbol': 'Klient', 'nip': '1234567890'}
+        picker.descendants.return_value = [toolbar]
+        lines = [[('Wybierz', (20, 10, 30, 12)), ('do', (54, 10, 9, 12)), ('kontekstu', (67, 10, 40, 12))]]
+
+        for switches in (True, False):
+            with self.subTest(switches=switches):
+                submitted = False
+
+                def active_window(_pid, classname):
+                    if classname == receipts.PAYER_PICKER_CLASS:
+                        return None if submitted else picker
+                    self.assertTrue(submitted, 'The agent checked for corrections with the registry still open')
+                    return None
+
+                def click_toolbar(control, point, *, double):
+                    nonlocal submitted
+                    self.assertEqual((control, point, double), (toolbar, (35, 16), False))
+                    submitted = switches
+
+                def wait_once(check, detail, **_):
+                    if value := check():
+                        return value
+                    raise ReadError('ScreenUnavailable', detail=detail)
+
+                with (patch.dict('sys.modules', {'pywinauto.win32defines': SimpleNamespace(WM_CLOSE=0x10)}),
+                      patch.object(receipts, 'foreground_owns_control', return_value=True),
+                      patch.object(receipts, '_key') as shortcut,
+                      patch.object(receipts, '_window', side_effect=active_window),
+                      patch.object(receipts, '_wait', side_effect=wait_once),
+                      patch.object(receipts, '_grid', return_value=grid),
+                      patch.object(receipts, '_find_row') as find,
+                      patch.object(receipts, '_selected_nip', return_value=True),
+                      patch.object(receipts, 'read_control', return_value=lines),
+                      patch.object(receipts, 'click_on_control', side_effect=click_toolbar) as click):
+                    if switches:
+                        receipts.select_company(main, payer, Mock(), open_sent_sets=False, picker=picker)
+                    else:
+                        with self.assertRaises(ReadError) as error:
+                            receipts.select_company(main, payer, Mock(), open_sent_sets=False, picker=picker)
+                        self.assertIn('Rejestr płatników pozostał otwarty', error.exception.detail)
+                shortcut.assert_not_called()
+                find.assert_not_called()
+                click.assert_called_once()
 
     def test_company_context_acknowledges_expected_notice_before_accepting_main_window(self):
         main = window('Płatnik - Test payer', classname=filing.MAIN_WINDOW_CLASS)

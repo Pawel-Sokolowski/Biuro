@@ -23,8 +23,10 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
 - **Pobierz informacje dla wszystkich płatników** pobiera przez konfigurację
   SQL Płatnika listę płatników powiązanych z firmami dostępnymi dla użytkownika
   Biura. Agent wybiera płatników alfabetycznie według symbolu Płatnika, sprawdza
-  ich NIP, uruchamia aktualizację i po wyświetleniu raportu przechodzi do następnej
-  kartoteki. Gdy **Podpisz** jest nieaktywne, agent zaznacza pole o zapoznaniu się
+  ich NIP i potwierdza w rejestrze akcją **Wybierz do kontekstu** albo dwuklikiem
+  zweryfikowanego wiersza. Jeśli rejestr pozostał otwarty, można wznowić z tego
+  okna. Po wyświetleniu raportu agent przechodzi do następnej kartoteki. Gdy
+  **Podpisz** jest nieaktywne, agent zaznacza pole o zapoznaniu się
   z regulaminem dostępu. Jeśli po odświeżeniu stanu nadal nie ma aktywnej opcji
   podpisania ani wysłania, agent wybiera **Anuluj**, zamyka rozpoznane okno wyniku
   i kontynuuje kolejkę. Status w Biurze podaje postęp, pominięte pozycje oraz listę

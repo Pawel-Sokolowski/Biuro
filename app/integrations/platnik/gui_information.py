@@ -6,7 +6,7 @@ import unicodedata
 from time import monotonic, sleep
 
 from app.integrations.platnik.gui_company_receipts import (
-    RowNotFound, acknowledge_correction_deadline_notice, select_company,
+    PAYER_PICKER_CLASS, RowNotFound, acknowledge_correction_deadline_notice, select_company,
 )
 from app.integrations.platnik.gui_agent import load_certificate_driver_pin
 from app.integrations.platnik.gui_desktop import accessible_window, main_window, menu_label, post_menu, process_image
@@ -572,7 +572,7 @@ def download_all_information(payers, *, progress=None, stop=None, notice=None, r
     try:
         config = filing_config(open_only=True)
         executable = config['executable']
-        main = main_window(config).wrapper_object()
+        main = main_window(config, allow_disabled=True).wrapper_object()
         pid = main.process_id()
         with menu_ocr() as engine:
             for index, payer in enumerate(payers):
@@ -580,11 +580,17 @@ def download_all_information(payers, *, progress=None, stop=None, notice=None, r
                 if stop is not None and stop.is_set():
                     result['message'] = 'Przerwano przed rozpoczęciem aktualizacji kolejnego płatnika.'
                     return result
-                _require_free_main(main, lambda: _process_dialogs(main.handle, pid, executable))
+                windows = _process_dialogs(main.handle, pid, executable)
+                picker = None
+                if (len(windows) == 1 and windows[0].is_enabled()
+                        and windows[0].element_info.class_name.casefold() == PAYER_PICKER_CLASS.casefold()):
+                    picker = windows[0]
+                if picker is None:
+                    _require_free_main(main, lambda: windows)
                 if progress is not None:
                     progress(index + 1, total, payer['symbol'])
                 try:
-                    select_company(main, payer, engine, open_sent_sets=False)
+                    select_company(main, payer, engine, open_sent_sets=False, picker=picker)
                 except RowNotFound:
                     # The verified selector has already closed. No update was launched.
                     result['not_found'] += 1

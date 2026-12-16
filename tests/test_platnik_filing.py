@@ -25,6 +25,24 @@ def window(title='', *, classname='TfKreatorWysylki', handle=1, enabled=True):
 
 
 class FilingTests(TestCase):
+    def test_disabled_popup_text_visible_through_parent_can_be_read_but_not_clicked(self):
+        text = window(classname='TRichEdit', handle=11, enabled=False)
+        api = SimpleNamespace(WindowFromPoint=Mock(return_value=10), IsWindowEnabled=Mock(return_value=False),
+                              IsChild=lambda parent, child: (parent, child) == (10, 11))
+        with patch.dict('sys.modules', {'win32gui': api}):
+            self.assertTrue(gui_menu_text.control_has_point(text, (15, 20), for_read=True))
+            self.assertFalse(gui_menu_text.control_has_point(text, (15, 20)))
+            api.WindowFromPoint.return_value = 22
+            self.assertFalse(gui_menu_text.control_has_point(text, (15, 20), for_read=True))
+
+    def test_main_window_controls_lose_input_when_a_modal_takes_foreground(self):
+        roots = {11: 10, 22: 20}
+        api = SimpleNamespace(GetForegroundWindow=lambda: 20, GetAncestor=lambda handle, _: roots[handle],
+                              IsWindowEnabled=lambda _: True)
+        with patch.dict('sys.modules', {'win32gui': api}):
+            self.assertFalse(gui_menu_text.foreground_owns_control(11))
+            self.assertTrue(gui_menu_text.foreground_owns_control(22))
+
     def test_read_actions_use_the_open_window_without_a_profile(self):
         executable = Path('/custom-location/p2.exe')
         main = window(classname=filing.MAIN_WINDOW_CLASS)
@@ -278,6 +296,22 @@ class FilingTests(TestCase):
 
 
 class SingleReceiptTests(TestCase):
+    def test_switch_payer_reads_moved_grid_row_before_double_click(self):
+        picker = window(classname='TfWybierzPlatnika', handle=2)
+        grid = window(classname='TdxDBGrid', handle=3)
+        payer = {'symbol': 'Klient', 'nip': '1234567890'}
+        receipts = gui_company_receipts
+        with (patch.dict('sys.modules', {'pywinauto.win32defines': SimpleNamespace(WM_CLOSE=0x10)}),
+              patch.object(receipts, '_key'), patch.object(receipts, '_wait', side_effect=[picker, True]),
+              patch.object(receipts, '_window', return_value=picker),
+              patch.object(receipts, '_grid', return_value=grid),
+              patch.object(receipts, '_find_row', return_value=(25, 50)),
+              patch.object(receipts, 'column_rows', return_value=[('klient', (25, 75))]),
+              patch.object(receipts, 'read_control'), patch.object(receipts, '_selected_nip', return_value=True),
+              patch.object(receipts, 'click_on_control') as click):
+            receipts.select_company(window(classname=filing.MAIN_WINDOW_CLASS), payer, Mock(), open_sent_sets=False)
+        self.assertEqual(click.call_args_list, [call(grid, (25, 50)), call(grid, (25, 75), double=True)])
+
     def test_company_context_acknowledges_expected_notice_before_accepting_main_window(self):
         main = window('Płatnik - Test payer', classname=filing.MAIN_WINDOW_CLASS)
         notice = window('Informacja', classname='TfKomunikatBox')

@@ -253,6 +253,7 @@ def click_accessible(window, control, *, child=None, button='left'):
     import win32gui
     import win32process
     from pywinauto.mouse import click
+    from app.integrations.platnik.gui_menu_text import foreground_owns_control
 
     if not interactive_desktop():
         raise ReadError('DesktopUnavailable')
@@ -264,6 +265,9 @@ def click_accessible(window, control, *, child=None, button='left'):
     if (not target or win32process.GetWindowThreadProcessId(target)[1] != window.process_id()
             or (child is not None and target != child and not win32gui.IsChild(child, target))):
         raise ReadError('ScreenUnavailable', detail='Odsłoń okno Płatnika na pulpicie i spróbuj ponownie.')
+    root = win32gui.GetAncestor(target, 2)  # GA_ROOT
+    if not root or not foreground_owns_control(target, menu_popup=win32gui.GetClassName(root) in POPUP_CLASSES):
+        raise ReadError('ScreenUnavailable', detail='Inne okno Płatnika przejęło fokus przed kliknięciem.')
     if child is None:
         from pywinauto.uia_element_info import UIAElementInfo
 

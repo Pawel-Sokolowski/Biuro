@@ -182,7 +182,9 @@ def main(argv=None):
     parser.add_argument('--share', type=Path, required=True)
     parser.add_argument('--local', type=Path, required=True)
     parser.add_argument('--schema', choices=SCHEMAS, required=True)
-    parser.add_argument('--confirm-import', metavar='PLIK', help='Potwierdź udany import wykonany w Płatniku')
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument('--confirm-import', metavar='PLIK', help='Potwierdź udany import wykonany w Płatniku')
+    operation.add_argument('--select-file', metavar='PLIK', help='Wybierz gotowy plik w otwartym kroku 3 kreatora Płatnika')
     args = parser.parse_args(argv)
     if not args.share.is_dir() or args.share.resolve() == args.local.resolve():
         parser.error('Wskaż dostępny udział oraz osobny katalog lokalny.')
@@ -195,6 +197,19 @@ def main(argv=None):
             confirm_import(args.share, args.local, args.schema, args.confirm_import)
             return
         rows = scan(args.share, args.local, args.schema)
+        if args.select_file:
+            row = next((row for row in rows if row['state'] == 'gotowy' and row['file'] == args.select_file), None)
+            if row is None:
+                parser.error('Wskaż nazwę gotowego pliku ze stanu skrzynki KEDU.')
+            from app.integrations.platnik.gui_evidence import ERRORS, ReadError
+            from app.integrations.platnik.gui_kedu import select_in_open_wizard
+
+            try:
+                select_in_open_wizard(args.local / 'do_importu' / row['file'], row['symbol'])
+            except ReadError as error:
+                parser.exit(1, (error.detail or ERRORS[error.code]) + '\n')
+            print('Wybór pliku został przyjęty. W Płatniku sprawdź zestaw i wybierz Dalej.')
+            return
     print(f"Gotowe do importu: {sum(row['state'] == 'gotowy' for row in rows)}. "
           f"Do sprawdzenia: {sum(row['state'] == 'do_sprawdzenia' for row in rows)}.")
 

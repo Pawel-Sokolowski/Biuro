@@ -22,4 +22,12 @@ Na koncie Windows używanym do obsługi Płatnika rozpakuj drugą paczkę i uruc
 
 Do próbnego importu wybierz kartotekę wskazaną w `stan.json` i plik z katalogu `do_importu`. Po udanym imporcie uruchom `Biuro-KeduInbox.exe --share <ścieżka-UNC> --local <katalog-skrzynka> --schema 5.7 --confirm-import <nazwa-pliku>`. Skrzynka zachowuje potwierdzenie na tym komputerze. Sprzeczne wersje tego samego numeru trafiają do sprawdzenia. Korekta z własnym numerem jest odrębnym zestawem.
 
+W kroku 3 z 6 kreatora przycisk **Przeglądaj** otwiera okno wyboru pliku. W polu **Nazwa pliku** można wkleić pełną ścieżkę do XML i nacisnąć **Otwórz**. Aby użyć ścieżki z lokalnej skrzynki, otwórz krok 3 w odpowiedniej kartotece z pustą listą plików i uruchom polecenie z opcją `--select-file`:
+
+```powershell
+& .\dist\Biuro-KeduInbox.exe --share '\\serwer\KEDU' --local "$env:LOCALAPPDATA\BiuroKeduPlatnik\skrzynka" --schema 5.7 --select-file '<nazwa-pliku>'
+```
+
+Program sprawdza aktualny symbol płatnika i wprowadza ścieżkę do jednego pliku. Po wybraniu pliku dalszy import wykonuje operator w kreatorze.
+
 Do podłączenia automatycznego importu potrzebny jest zapis przejścia **Kreatora importu dokumentów** w Płatniku. Paczka Płatnika zawiera do tego osobny plik `dist\PlatnikWizardCapture.exe`. Z otwartym Płatnikiem uruchom go przed otwarciem kreatora. Na kartotece testowej przejdź przez wybór pliku demonstracyjnego do komunikatu o wyniku importu i zakończ przechwytywanie przez Ctrl+C. Narzędzie zapisuje metadane kontrolek w `%LOCALAPPDATA%\Biuro\diagnostics`. Do odbioru automatyzacji potrzebna jest próba na obu VM.

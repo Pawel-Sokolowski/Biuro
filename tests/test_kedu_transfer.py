@@ -1,13 +1,18 @@
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 from app.integrations.platnik.kedu_inbox import SCHEMAS, confirm_import, inspect_batch, scan
 from app.integrations.platnik.kedu_routes import build_routes
+from app.integrations.platnik import gui_kedu
+from app.integrations.platnik.gui_evidence import ReadError
 
 
 COMPANY = '1112223344'
@@ -108,6 +113,13 @@ class KeduReceiverTests(TestCase):
         staged = json.loads(manifest.read_text(encoding='utf-8'))[0]
         self.assertEqual((staged['payer'], staged['period'], staged['state']), (OWNER, '2026-11', 'gotowy'))
 
+        if os.environ.get('BIO_KEDU_RECEIVER_TEST_EXE') or sys.platform != 'win32':
+            run = subprocess.run([*command, '--select-file', staged['file']], capture_output=True, timeout=30)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn(run.stderr.decode('utf-8').strip(), [
+                'Pulpit konta agenta jest niedostępny.', 'Płatnik nie jest dostępny na pulpicie agenta.',
+            ])
+
         subprocess.run([*command, '--confirm-import', staged['file']], capture_output=True, check=True, timeout=30)
         confirmed = json.loads(manifest.read_text(encoding='utf-8'))[0]
         self.assertEqual(confirmed['state'], 'potwierdzony')
@@ -136,3 +148,53 @@ class KeduRouteTests(TestCase):
         self.assertEqual(result['companies'], {COMPANY: {
             'database': 'Baza_SC', 'payers': [OWNER], 'symbols': {OWNER: 'Anna'},
         }})
+
+
+class KeduFilePickerTests(TestCase):
+    def test_selects_an_exact_path_only_in_the_file_dialog_owned_by_step_three(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = root / 'one document.xml'
+        path.write_bytes(xml())
+        for is_owned in (True, False):
+            with self.subTest(is_owned=is_owned):
+                main = self.control(1, gui_kedu.MAIN_WINDOW_CLASS, 'Płatnik - Anna')
+                wizard = self.control(2, 'TfKreatorKeduA', 'Kreator importu — krok 3/6')
+                picker = self.control(3, '#32770', 'Otwórz')
+                edit = self.control(4, 'Edit', str(path.resolve()), native_id=1148)
+                accept = self.control(5, 'Button', 'Otwórz', native_id=1)
+                picker.descendants.side_effect = lambda class_name: [edit if class_name == 'Edit' else accept]
+                browse, next_button = Mock(), Mock()
+                executable = root / 'P2.exe'
+                with (patch.object(gui_kedu, 'interactive_desktop', return_value=True),
+                      patch.object(gui_kedu, 'automation', return_value=nullcontext()),
+                      patch.object(gui_kedu, 'discover_executable', return_value=executable),
+                      patch.object(gui_kedu, 'process_image', return_value=executable),
+                      patch.object(gui_kedu, 'desktop_windows', side_effect=[
+                          [main, wizard], [main, wizard], [main, wizard, picker], [main, wizard, picker], [main, wizard],
+                      ]), patch.object(gui_kedu, 'dialog_button', side_effect=[None, browse, next_button]),
+                      patch.object(gui_kedu, 'owned_by', return_value=is_owned) as owner,
+                      patch.object(gui_kedu, 'read_native_text', return_value=str(path.resolve())),
+                      patch.object(gui_kedu, 'press_button') as press):
+                    if is_owned:
+                        gui_kedu.select_in_open_wizard(path, 'Anna')
+                    else:
+                        with self.assertRaises(ReadError):
+                            gui_kedu.select_in_open_wizard(path, 'Anna')
+                press.assert_called_once_with(wizard, browse)
+                if is_owned:
+                    self.assertTrue(all(call.args == (3, 2, 91) for call in owner.call_args_list))
+                    edit.set_edit_text.assert_called_once_with(str(path.resolve()))
+                    accept.post_message.assert_called_once_with(gui_kedu.BM_CLICK)
+                else:
+                    edit.set_edit_text.assert_not_called()
+                    accept.post_message.assert_not_called()
+
+    @staticmethod
+    def control(handle, class_name, title, *, native_id=None):
+        item = Mock(handle=handle, element_info=SimpleNamespace(class_name=class_name))
+        item.window_text.return_value = title
+        item.process_id.return_value = 91
+        item.control_id.return_value = native_id
+        item.is_enabled.return_value = True
+        item.is_visible.return_value = True
+        return item

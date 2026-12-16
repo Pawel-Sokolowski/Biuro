@@ -291,6 +291,20 @@ def menu_label(text):
     return label(text.split('\t', 1)[0].replace('&', '').rstrip('.…'))
 
 
+def read_native_text(control, *, limit=128):
+    from ctypes import WinDLL, addressof, c_size_t
+
+    send = WinDLL('user32', use_last_error=True).SendMessageTimeoutW
+    send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                     wintypes.UINT, wintypes.UINT, wintypes.LPVOID]
+    send.restype = wintypes.LPARAM
+    buffer = create_unicode_buffer(limit)
+    length = c_size_t()
+    if send(control.handle, 0x000D, len(buffer), addressof(buffer), 0x0002, 750, byref(length)):  # WM_GETTEXT
+        return buffer.value
+    return ''
+
+
 def post_menu(window, heading, action):
     if not interactive_desktop():
         raise ReadError('DesktopUnavailable')

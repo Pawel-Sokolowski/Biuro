@@ -6,6 +6,7 @@ on:
       - 'addons/enova/Biuro.Kedu/**'
       - 'installer/kedu/**'
       - 'app/integrations/platnik/kedu_*.py'
+      - 'app/integrations/platnik/gui_kedu.py'
       - 'app/integrations/platnik/gui_diagnostic_capture.py'
       - 'packaging/platnik_wizard_capture.spec'
       - 'scripts/platnik_wizard_capture.py'

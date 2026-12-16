@@ -23,8 +23,10 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
 - **Pobierz informacje dla wszystkich płatników** pobiera przez konfigurację
   SQL Płatnika listę płatników powiązanych z firmami dostępnymi dla użytkownika
   Biura. Agent wybiera płatników alfabetycznie według symbolu Płatnika, sprawdza
-  ich NIP, uruchamia aktualizację i po wyświetleniu raportu przechodzi do następnej
-  kartoteki. Gdy **Podpisz** jest nieaktywne, agent zaznacza pole o zapoznaniu się
+  ich NIP i potwierdza w rejestrze akcją **Wybierz do kontekstu** albo dwuklikiem
+  zweryfikowanego wiersza. Jeśli rejestr pozostał otwarty, można wznowić z tego
+  okna. Po wyświetleniu raportu agent przechodzi do następnej kartoteki. Gdy
+  **Podpisz** jest nieaktywne, agent zaznacza pole o zapoznaniu się
   z regulaminem dostępu. Jeśli po odświeżeniu stanu nadal nie ma aktywnej opcji
   podpisania ani wysłania, agent wybiera **Anuluj**, zamyka rozpoznane okno wyniku
   i kontynuuje kolejkę. Status w Biurze podaje postęp, pominięte pozycje oraz listę
@@ -40,8 +42,11 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
   Okno z samym **OK**, blokujące żądanie, także jest potwierdzane;
   komunikaty wymagające wyboru pozostają do obsłużenia przez operatora. Po zatrzymaniu
   kolejki lub przekroczeniu czasu oczekiwania dokończ otwartą aktualizację w
-  Płatniku, zamknij jej okno i wybierz **Wznów pobieranie informacji** w tym samym
-  oknie Biura.
+  Płatniku, zamknij jej okno i wybierz **Wznów pobieranie informacji**. Biuro
+  zapisuje potwierdzoną aktualizację każdego płatnika na tym komputerze i
+  odczytuje bieżącą listę przy wznowieniu, także po restarcie programu.
+  Płatnicy z pominiętą lub niepotwierdzoną aktualizacją trafiają do kolejnej próby.
+  Przycisk **Rozpocznij aktualizację od nowa** rozpoczyna pełny przebieg od razu.
 - **Pobierz informacje dla bieżącego płatnika** uruchamia ten sam przebieg dla
   wybranej kartoteki i zamyka rozpoznane okno wyniku po zakończeniu.
 - **Sprawdź otwarty zestaw w ZUS** uruchamia pobranie potwierdzenia tylko dla

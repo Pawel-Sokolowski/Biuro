@@ -1,7 +1,10 @@
 """Operator controls for local Płatnik actions and ZUS status import."""
+from hashlib import sha256
+import json
+from pathlib import Path
 from threading import Event
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QLockFile, QSettings, QStandardPaths, Qt, pyqtSignal
 from PyQt6.QtWidgets import (QDialog, QFormLayout, QLabel, QLineEdit, QMessageBox,
                              QPushButton, QVBoxLayout)
 
@@ -9,6 +12,20 @@ from app.integrations.platnik.gui_filing import automation, start
 from app.integrations.platnik.gui_evidence import ERRORS, ReadError
 from app.integrations.platnik.gui_pin import forget_pin, read_pin, save_pin
 from app.utils.background import CommandRunner
+
+
+def _information_payer_key(payer):
+    return sha256(f"{payer['nip']}:{payer['symbol']}".encode()).hexdigest()
+
+
+def _information_lock():
+    folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)) / 'Biuro'
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = QLockFile(str(folder / 'platnik-information.lock'))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(0):
+        raise ValueError('Aktualizacja Płatnika jest już uruchomiona albo zapis postępu jest niedostępny.')
+    return lock
 
 
 def open_pin_settings(parent):
@@ -65,7 +82,8 @@ class PlatnikFilingDialog(QDialog):
     information_progress = pyqtSignal(int, int, str)
     information_notice = pyqtSignal(str)
 
-    def __init__(self, sync_results, show_result, parent=None, *, receipt_plan=None, information_plan=None):
+    def __init__(self, sync_results, show_result, parent=None, *, receipt_plan=None, information_plan=None,
+                 information_scope=()):
         super().__init__(parent)
         self.setWindowTitle('Płatnik — informacje i status zestawów')
         self.resize(540, 400)
@@ -75,11 +93,9 @@ class PlatnikFilingDialog(QDialog):
         self.sync_results, self.show_result = sync_results, show_result
         self.receipt_plan = receipt_plan
         self.information_plan = information_plan
-        self._information_remaining = None
+        self._information_key = 'platnik/information/' + sha256(json.dumps(information_scope).encode()).hexdigest()
         self._information_stop = None
         self._information_current = ''
-        self._information_finished = self._information_not_found = self._information_skipped = 0
-        self._information_unavailable = []
         self.information_progress.connect(self._show_information_progress)
         self.information_notice.connect(self._show_information_notice)
         layout = QVBoxLayout(self)
@@ -98,6 +114,8 @@ class PlatnikFilingDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.all_information = self._button(layout, 'Pobierz informacje dla wszystkich płatników', self._download_all_information)
+        self.restart_information = self._button(layout, 'Rozpocznij aktualizację od nowa',
+                                                lambda: self._download_all_information(restart=True))
         self.stop_information = self._button(layout, 'Zatrzymaj kolejkę', self._stop_information)
         self.information = self._button(layout, 'Pobierz informacje dla bieżącego płatnika', self._download_information)
         self.set_status = self._button(layout, 'Sprawdź otwarty zestaw w ZUS', self._check_open_set)
@@ -119,20 +137,37 @@ class PlatnikFilingDialog(QDialog):
     def _set_running(self, running):
         self.running = running
         for button in (self.all_information, self.information, self.set_status, self.send,
-                       self.receipts, self.refresh, self.pin_settings):
+                       self.receipts, self.refresh, self.pin_settings, self.restart_information):
             button.setEnabled(not running)
         stopping_available = running and self._information_stop is not None
         self.stop_information.setVisible(stopping_available)
         self.stop_information.setEnabled(stopping_available and not self._information_stop.is_set())
         if not running:
             self._information_stop = None
+            settings = QSettings('Biuro', 'OfficeManager')
+            resumable = self.information_plan is not None and bool(self._completed_information(settings))
+            self.all_information.setText('Wznów pobieranie informacji' if resumable else
+                                         'Pobierz informacje dla wszystkich płatników')
+            self.restart_information.setVisible(resumable)
         self.resume.setEnabled(not running and self.session is not None)
 
     def reject(self):
         if not self.running:
             super().reject()
 
-    def _download_all_information(self):
+    def _completed_information(self, settings):
+        return set(settings.value(self._information_key, [], type=list))
+
+    def _save_information(self, settings, completed):
+        if completed:
+            settings.setValue(self._information_key, sorted(completed))
+        else:
+            settings.remove(self._information_key)
+        settings.sync()
+        if settings.status() != settings.Status.NoError:
+            raise ReadError('ReadFailed', detail='Nie udało się zapisać postępu aktualizacji Płatnika na tym komputerze.')
+
+    def _download_all_information(self, *, restart=False):
         if self.session is not None:
             self.status.setText('Najpierw zakończ otwarty kreator Płatnika.')
             return
@@ -140,44 +175,54 @@ class PlatnikFilingDialog(QDialog):
             self.status.setText('Zaktualizuj usługę Biuro na serwerze i zaloguj się ponownie, aby pobrać listę płatników.')
             return
 
-        remaining = self._information_remaining
-        if remaining is None:
-            self._information_finished = self._information_not_found = self._information_skipped = 0
-            self._information_unavailable = []
         self._information_current = ''
         self._information_stop = stop = Event()
 
         def work():
             from app.integrations.platnik.gui_information import download_all_information
 
-            plan = self.information_plan() if remaining is None else {'payers': remaining, 'skipped': {}}
-            with automation():
-                result = download_all_information(plan['payers'], progress=self.information_progress.emit,
-                                                  notice=self.information_notice.emit, stop=stop)
-            return result, sum(plan['skipped'].values())
+            lock = _information_lock()
+            try:
+                plan = self.information_plan()
+                payers = plan['payers']
+                active = {_information_payer_key(payer) for payer in payers}
+                settings = QSettings('Biuro', 'OfficeManager')
+                saved = self._completed_information(settings)
+                completed = set() if restart else saved & active
+                if completed != saved:
+                    self._save_information(settings, completed)
+                pending = [payer for payer in payers if _information_payer_key(payer) not in completed]
+
+                def record_confirmed(payer):
+                    key = _information_payer_key(payer)
+                    self._save_information(settings, completed | {key})
+                    completed.add(key)
+
+                result = {}
+                if pending:
+                    with automation():
+                        result = download_all_information(pending, progress=self.information_progress.emit,
+                                                          notice=self.information_notice.emit, stop=stop,
+                                                          record_confirmed=record_confirmed)
+                remaining = len(active - completed)
+                if not remaining and completed and not (result.get('interrupted') or result.get('error')):
+                    self._save_information(settings, set())
+                return result, sum(plan['skipped'].values()), len(completed), remaining
+            finally:
+                lock.unlock()
 
         def done(payload):
-            result, skipped = payload
-            self._information_finished += result['finished']
-            self._information_not_found += result['not_found']
-            self._information_skipped += skipped
-            for symbol in result.get('unavailable', []):
-                if symbol not in self._information_unavailable:
-                    self._information_unavailable.append(symbol)
-            self._information_remaining = result['remaining'] or None
-            details = [f'Raport aktualizacji wyświetlono dla płatników: {self._information_finished}.']
-            if self._information_not_found:
-                details.append(f'Nie znaleziono w rejestrze Płatnika: {self._information_not_found}.')
-            if self._information_skipped:
-                details.append(f'Pominięto z powodu danych płatnika: {self._information_skipped}.')
-            if self._information_unavailable:
+            result, skipped, completed, remaining = payload
+            details = [f'Potwierdzono aktualność danych płatników: {completed}.']
+            if skipped:
+                details.append(f'Pominięto z powodu danych płatnika: {skipped}.')
+            if result.get('unavailable'):
                 details.append('Najnowszych danych nie udało się pobrać dla: ' +
-                               ', '.join(self._information_unavailable) + '.')
-            if self._information_remaining:
-                details.append(f'Pozostało: {len(self._information_remaining)}.')
-            details.extend(message for message in (result['error'], result['message']) if message)
-            self.all_information.setText('Wznów pobieranie informacji' if self._information_remaining else
-                                         'Pobierz informacje dla wszystkich płatników')
+                               ', '.join(result['unavailable']) + '.')
+            if remaining:
+                details.append(f'Pozostało: {remaining}.')
+                self.all_information.setText('Wznów pobieranie informacji')
+            details.extend(message for message in (result.get('error'), result.get('message')) if message)
             self.status.setText(' '.join(details))
 
         self._run(work, done, 'Płatnik — przygotowuję listę płatników…')

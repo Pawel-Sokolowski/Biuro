@@ -79,7 +79,7 @@ class PlatnikInformationTests(TestCase):
 
         self.assertIsNone(result['error'])
         self.assertEqual((result['finished'], result['remaining']), (2, []))
-        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False)
+        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False, picker=None)
                                                  for payer in payers])
         self.press.assert_called_once_with(ready, download)
         report.post_message.assert_called_once_with(0x0010)
@@ -91,6 +91,36 @@ class PlatnikInformationTests(TestCase):
         ])
 
         self.assertFalse(information._is_update_result(running))
+
+    def test_report_confirms_current_data_only_when_all_three_statuses_match(self):
+        dialog = control(information.UPDATE_TITLE)
+        rows = ['Komponenty i słowniki programu', 'Dane w rejestrze płatnika',
+                'Statusy przetworzenia dokumentów']
+        lines = [[(row, (12, 30 * index, 250, 12))] for index, row in enumerate(rows)]
+        lines.extend([[(status, (300, 30 * index, 55, 12))]
+                      for index, status in enumerate(('aktualne', 'zaktualizowano', 'aktualne'))])
+        with patch.object(information, 'read_control', return_value=lines) as read:
+            self.assertTrue(information._report_confirms_update(dialog, Mock()))
+            read.return_value[-1] = [('błąd', (300, 60, 55, 12))]
+            self.assertFalse(information._report_confirms_update(dialog, Mock()))
+
+    def test_batch_records_confirmed_payer_before_switching_to_the_next(self):
+        payers = [{'symbol': name, 'nip': '1234567890'} for name in ('Alpha', 'Bravo', 'Charlie')]
+        self.windows.return_value = [self.main]
+        actions = Mock()
+        actions.update.side_effect = [
+            information._UpdateOutcome('raport', True, True, confirmed=True),
+            information._UpdateOutcome('pominięto', True, True, skipped=True),
+            information._UpdateOutcome('raport', True, True),
+        ]
+        with (patch.object(information, 'menu_ocr', return_value=nullcontext(Mock())),
+              patch.object(information, 'select_company', actions.select),
+              patch.object(information, '_download_for_current', actions.update)):
+            information.download_all_information(payers, record_confirmed=actions.remember)
+
+        actions.remember.assert_called_once_with(payers[0])
+        self.assertEqual([entry[0] for entry in actions.mock_calls],
+                         ['select', 'update', 'remember', 'select', 'update', 'select', 'update'])
 
     def test_already_current_notice_is_acknowledged_and_verified_result_closed(self):
         download = control('Pobierz aktualizację')
@@ -529,9 +559,9 @@ class PlatnikInformationTests(TestCase):
 
         self.assertEqual(result, {'total': 3, 'finished': 1, 'not_found': 1, 'skipped': 0,
                                   'unavailable': ['Drugi'], 'remaining': ordered[2:],
-                                  'error': None, 'message': information.MANUAL})
+                                  'error': None, 'message': information.MANUAL, 'interrupted': True})
         self.assertEqual(progress.call_args_list, [call(1, 3, 'Drugi'), call(2, 3, 'Pierwszy'), call(3, 3, 'Trzeci')])
-        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False)
+        self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False, picker=None)
                                                  for payer in ordered])
         self.assertEqual(read.call_args_list, [
             call(self.main, EXE, close_result=True, wait_for_operator=True, notice=None, stop=None, engine=engine),
@@ -549,6 +579,21 @@ class PlatnikInformationTests(TestCase):
         self.assertEqual((result['finished'], result['remaining'], result['message']),
                          (1, [payers[0]], 'Zamknij raport.'))
         select.assert_called_once()
+
+    def test_batch_accepts_the_open_payer_registry_when_the_main_window_is_disabled(self):
+        payer = {'symbol': 'Test payer', 'nip': '1234567890'}
+        picker = control('Rejestr płatników', classname=information.PAYER_PICKER_CLASS, handle=19)
+        self.main.is_enabled.return_value = False
+        self.windows.return_value = [self.main, picker]
+        engine = Mock()
+        with (patch.object(information, 'menu_ocr', return_value=nullcontext(engine)),
+              patch.object(information, 'select_company') as select,
+              patch.object(information, '_download_for_current',
+                           return_value=information._UpdateOutcome('raport', True, True))):
+            result = information.download_all_information([payer])
+
+        self.assertIsNone(result['error'])
+        select.assert_called_once_with(self.main, payer, engine, open_sent_sets=False, picker=picker)
 
     def test_stop_waits_until_current_payer_report_is_closed(self):
         payers = [{'symbol': name, 'nip': '1234567890'} for name in ('Pierwszy', 'Drugi')]

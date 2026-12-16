@@ -70,7 +70,7 @@ def process_image(pid):
         kernel.CloseHandle(handle)
 
 
-def main_window(config):
+def main_window(config, *, allow_disabled=False):
     if not interactive_desktop():
         raise ReadError('DesktopUnavailable')
     from pywinauto import Application, Desktop
@@ -106,7 +106,7 @@ def main_window(config):
             raise ReadError('AppUnavailable')
         window = app.window(**config['window'])
         try:
-            window.wait('exists visible enabled', timeout=12)
+            window.wait('exists visible' if allow_disabled else 'exists visible enabled', timeout=12)
         except Exception:
             group_wizard = app.window(title_re=GROUP_SEND_WIZARD, class_name='TfKreatorWysylki')
             if group_wizard.exists(timeout=0) and group_wizard.is_visible():

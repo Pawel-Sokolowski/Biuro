@@ -4,6 +4,7 @@ from __future__ import annotations
 from app.remote.boundary import endpoint as office_endpoint
 
 import logging
+import re
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -24,6 +25,7 @@ LOG_MAIL_KEY = "backup_mail_ref"
 LOG_MAIL_DATE_KEY = "backup_mail_date"
 CHECKED_AT_KEY = "backup_mail_checked_at"
 TEXT_ATTACHMENT_SUFFIXES = (".log", ".txt")
+COBIAN_DAILY_ATTACHMENT = re.compile(r"cobian reflector (\d{4}-\d{2}-\d{2})\.(?:log|txt)")
 BLOCK_TAGS = {"br", "p", "div", "tr", "li", "pre", "table", "h1", "h2", "h3"}
 
 
@@ -62,27 +64,45 @@ def _latest_message_log(msg):
     from app.email.email_helpers import extract_html, extract_text, iter_message_attachments
 
     def candidates():
-        yield extract_text(msg)
+        yield extract_text(msg), None
         if html := extract_html(msg):
-            yield html_to_text(html)
+            yield html_to_text(html), None
         for part in iter_message_attachments(msg):
             name = (part.get_filename() or "").lower()
             if not (name.endswith(TEXT_ATTACHMENT_SUFFIXES) or part.get_content_type() == "text/plain"):
                 continue
+            daily = COBIAN_DAILY_ATTACHMENT.fullmatch(name)
+            day = daily[1] if daily else None
             payload = part.get_payload(decode=True) or b""
             for encoding in dict.fromkeys((part.get_content_charset(), "utf-8-sig", "utf-16", "cp1250")):
                 if not encoding:
                     continue
                 try:
-                    yield payload.decode(encoding)
+                    yield payload.decode(encoding), day
                 except (UnicodeError, LookupError):
                     continue
+
+    def rank(log):
+        return (*backup_log_order(log), len(log['databases']))
+
     best_text, best_log = '', None
-    for text in filter(None, candidates()):
+    daily_sections = {}
+    for text, day in candidates():
+        if not text:
+            continue
         log = parse_backup_log(text)
+        if day and log['last_seen']:
+            previous = daily_sections.get(day)
+            if previous is None or rank(log) > previous[0]:
+                daily_sections[day] = (rank(log), text.strip())
         if (log['last_success'] or log['error'] or (log['last_seen'] and log['databases'])) and (
-                best_log is None or backup_log_order(log) > backup_log_order(best_log)):
+                best_log is None or rank(log) > rank(best_log)):
             best_text, best_log = text.strip(), log
+    if len(daily_sections) > 1 and best_log is not None:
+        combined = '\n'.join(daily_sections[day][1] for day in sorted(daily_sections))
+        log = parse_backup_log(combined)
+        if rank(log) > rank(best_log):
+            return combined, log
     return best_text, best_log
 
 

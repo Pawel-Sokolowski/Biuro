@@ -138,6 +138,109 @@ class ManualReminderTests(DbTestCase):
                 send(plan, self.admin, self.message(plan))
         self.sender.assert_not_called()
 
+    def test_manual_send_rechecks_both_kinds_of_recipients_after_the_lock(self):
+        from app.db.dao_app_settings import set_setting
+        from app.db.dao_payments import LAST_BANK_STATEMENT_IMPORT_DAY
+        from app.services.manual_reminders import lock_day
+
+        set_setting(LAST_BANK_STATEMENT_IMPORT_DAY, self.clock.date().isoformat())
+        cases = (('documents', self.company, '2026-10', 'adres_email'),
+                 ('payments', self.invoice(), None, 'email_faktury'))
+        for kind, target, month, field in cases:
+            with self.subTest(kind=kind):
+                plan = prepare(kind, target, self.admin, month)
+
+                def change_recipient(conn, kind, target, today):
+                    lock_day(conn, kind, target, today)
+                    with get_conn() as update:
+                        update.execute(f"UPDATE firmy SET {field} = 'nowy@example.com' WHERE id = %s",
+                                       (self.company,))
+
+                with patch('app.services.manual_reminders.lock_day', side_effect=change_recipient):
+                    with self.assertRaisesRegex(ValueError, 'zmieniły się'):
+                        send(plan, self.admin, self.message(plan))
+                self.sender.assert_not_called()
+
+    def test_request_cache_does_not_allow_send_after_access_is_revoked(self):
+        from app.services.manual_reminders import lock_day
+        from app.utils.request_cache import request_scope
+
+        plan = prepare('documents', self.company, self.admin, '2026-10')
+
+        def lock_and_disable(conn, kind, target, today):
+            lock_day(conn, kind, target, today)
+            with get_conn() as update:
+                update.execute('UPDATE pracownicy SET aktywny = 0 WHERE id = %s', (self.admin,))
+
+        with request_scope(), patch('app.services.manual_reminders.lock_day', side_effect=lock_and_disable):
+            result = send(plan, self.admin, self.message(plan))
+        self.assertFalse(result['ok'])
+        self.assertIn('Brak dostępu', result['info'])
+        self.sender.assert_not_called()
+
+    def test_request_cache_does_not_keep_using_the_previous_main_sender(self):
+        from app.email.signature import DEFAULT_SENDER_KEY
+        from app.services.manual_reminders import lock_day
+        from app.utils.request_cache import request_scope
+
+        plan = prepare('documents', self.company, self.admin, '2026-10')
+
+        def lock_and_change_sender(conn, kind, target, today):
+            lock_day(conn, kind, target, today)
+            with get_conn() as update:
+                update.execute('UPDATE app_settings SET wartosc = %s WHERE klucz = %s', ('100', DEFAULT_SENDER_KEY))
+
+        with request_scope(), patch('app.services.manual_reminders.lock_day', side_effect=lock_and_change_sender):
+            result = send(plan, self.admin, self.message(plan))
+        self.assertFalse(result['ok'])
+        self.assertIn('aktualnego głównego konta', result['info'])
+        self.sender.assert_not_called()
+
+    def test_payment_waiting_for_lock_across_midnight_requires_a_current_statement(self):
+        from datetime import timedelta
+        from app.db.dao_app_settings import set_setting
+        from app.db.dao_payments import LAST_BANK_STATEMENT_IMPORT_DAY
+        from app.services.manual_reminders import lock_day
+
+        plan = prepare('payments', self.invoice(), self.admin)
+        set_setting(LAST_BANK_STATEMENT_IMPORT_DAY, self.clock.date().isoformat())
+
+        def lock_after_midnight(conn, kind, target, today):
+            lock_day(conn, kind, target, today)
+            clock.now.return_value = self.clock + timedelta(days=1)
+
+        with (patch('app.services.manual_reminders.datetime') as clock,
+              patch('app.services.manual_reminders.lock_day', side_effect=lock_after_midnight)):
+            clock.now.return_value = self.clock
+            with self.assertRaisesRegex(ValueError, 'dzień wysyłki'):
+                send(plan, self.admin, self.message(plan))
+        self.sender.assert_not_called()
+
+    def test_payment_reserved_before_midnight_is_not_sent_the_next_day(self):
+        from datetime import timedelta
+        from app.db.dao_app_settings import set_setting
+        from app.db.dao_payments import LAST_BANK_STATEMENT_IMPORT_DAY
+        from app.services.manual_reminders import claim_manual_reminder
+
+        plan = prepare('payments', self.invoice(), self.admin)
+        set_setting(LAST_BANK_STATEMENT_IMPORT_DAY, self.clock.date().isoformat())
+
+        def reserve_before_midnight(*args):
+            claim = claim_manual_reminder(*args)
+            clock.now.return_value = self.clock + timedelta(days=1)
+            return claim
+
+        with (patch('app.services.manual_reminders.datetime') as clock,
+              patch('app.services.manual_reminders.claim_manual_reminder', side_effect=reserve_before_midnight)):
+            clock.now.return_value = self.clock
+            result = send(plan, self.admin, self.message(plan))
+        self.assertFalse(result['ok'])
+        self.assertIn('dzień wysyłki', result['info'])
+        self.sender.assert_not_called()
+        with get_conn() as conn:
+            row = conn.execute('SELECT status, retryable FROM email_reminder_log').fetchone()
+            self.assertEqual(tuple(row), ('failed', True))
+
     def test_payment_preview_uses_balance_and_rechecks_changes_before_send(self):
         invoice = self.invoice()
         with get_conn() as conn:

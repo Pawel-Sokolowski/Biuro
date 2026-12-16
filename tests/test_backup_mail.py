@@ -42,6 +42,18 @@ class MailBodyTests(unittest.TestCase):
         self.assertEqual(str(parsed['last_success']), '2026-12-11 00:30:48')
         self.assertEqual(str(parsed['databases']['Alfa_S_C']['file_date']), '2026-12-10')
 
+    def test_reads_both_daily_cobian_attachments_when_a_backup_spans_midnight(self):
+        msg = plain_message('Raport w załącznikach.')
+        for day, line in (
+            ('2026-12-11', r'2026-12-11 00:01:00 The file "E:\backup\Beta_20261210.BAK" has been added to the monolithic archive.'),
+            ('2026-12-10', r'2026-12-10 23:59:00 The file "E:\backup\Alfa_20261210.BAK" has been added to the monolithic archive.'),
+        ):
+            msg.add_attachment(line.encode('utf-8'), maintype='text', subtype='plain', filename=f'Cobian Reflector {day}.txt')
+
+        report = parse_backup_log(backup_mail.message_log_text(msg))
+        self.assertEqual(set(report['databases']), {'Alfa', 'Beta'})
+        self.assertEqual(str(report['last_success']), '2026-12-11 00:01:00')
+
     def test_prefers_new_backup_attachment_over_old_report_in_body(self):
         msg = plain_message(LOG)
         msg.add_attachment(COBIAN_LOG.encode('utf-8'), maintype='text', subtype='plain', filename='Cobian.log')

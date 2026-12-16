@@ -355,15 +355,22 @@ class MonthlyViewLogic:
             invoices = invoices_by_company.get(r["id"], [])
             r["invoice_payments"] = invoices
             r["numer_faktury"] = "\n".join(inv["numer"] for inv in invoices)
-            r["faktura_zaplacona"] = "\n".join(
-                inv["paid_on"].strftime("%d-%m-%Y") if inv["paid_on"] else "" for inv in invoices
-            )
+            paid_labels = []
             details = []
             for inv in invoices:
-                details.append(f"{inv['numer']}: wpłacono {inv['paid']:.2f} PLN; saldo {inv['balance']:.2f} PLN")
+                paid_label = ""
+                if inv.get("ksef_paid_in_full"):
+                    paid_label = "wg KSeF"
+                    details.append(f"{inv['numer']}: opłacona według KSeF, saldo {inv['balance']:.2f} PLN")
+                else:
+                    details.append(f"{inv['numer']}: wpłacono {inv['paid']:.2f} PLN; saldo {inv['balance']:.2f} PLN")
+                if inv["paid_on"]:
+                    paid_label = inv["paid_on"].strftime("%d-%m-%Y")
+                paid_labels.append(paid_label)
                 for p in inv["payments"]:
                     method = "gotówka" if p["sposob"] == "gotowka" else "przelew"
                     details.append(f"  {p['data_zaplaty']:%d-%m-%Y}: {p['kwota']:.2f} PLN ({method})")
+            r["faktura_zaplacona"] = "\n".join(paid_labels)
             r["faktura_platnosci_tooltip"] = "\n".join(details)
             for role, key in (("ksiegowosc", "zast_ks"), ("kadry", "zast_kadry")):
                 sub = substitutions.get((r["id"], role))

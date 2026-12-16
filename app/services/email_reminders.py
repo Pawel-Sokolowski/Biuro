@@ -368,20 +368,19 @@ def run_reminder_batch(now=None, *, stop=None):
                 conn.commit()
                 if claim is None:
                     continue
+                # The document set or payment may have changed while reserving the send.
+                current = next(_candidates(conn, kind, sending_at, target_id), None)
+                conn.commit()
                 sending_at = fixed_now or datetime.now(zone)
-                if (sending_at.date() != now.date() or not _send_window_is_open(rule, sending_at)
-                        or (stop is not None and stop.is_set())):
+                expired = (sending_at.date() != now.date() or not _send_window_is_open(rule, sending_at)
+                           or (stop is not None and stop.is_set()))
+                if expired or current != candidate:
                     # The committed reservation belongs to this worker and SMTP has not started.
                     conn.execute('DELETE FROM email_reminder_log WHERE id=%s', (claim[0],))
                     conn.commit()
-                    break
-                # The document set or payment may have changed while reserving the send.
-                current = next(_candidates(conn, kind, sending_at, target_id), None)
-                if current != candidate:
-                    conn.execute('DELETE FROM email_reminder_log WHERE id=%s', (claim[0],))
-                    conn.commit()
+                    if expired:
+                        break
                     continue
-                conn.commit()
                 try:
                     if kind == 'documents':
                         outcome, error = send_email_smtp_outcome(sender_id, [], subject, body, bcc=recipients, save_copy=True)

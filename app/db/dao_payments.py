@@ -1090,7 +1090,7 @@ def monthly_invoice_payments(month: str, firm_ids: list[int] | None = None) -> d
     conn = get_conn()
     try:
         rows = conn.execute(f"""
-            SELECT i.id, i.firma_id, i.numer, i.kwota_brutto, i.rodzaj,
+            SELECT i.id, i.firma_id, i.numer, i.kwota_brutto, i.rodzaj, i.ksef_paid_in_full,
                    p.id AS payment_id, p.kwota, p.data_zaplaty, p.sposob
             FROM faktury i LEFT JOIN faktury_platnosci p ON {INVOICE_PAYMENT_MATCH}
             WHERE i.miesiac = %s AND i.rodzaj IN ('faktura', 'zaliczkowa', 'proforma')
@@ -1104,6 +1104,7 @@ def monthly_invoice_payments(month: str, firm_ids: list[int] | None = None) -> d
         for row in rows:
             invoice = invoices.setdefault(row["id"], {
                 "id": row["id"], "firma_id": row["firma_id"], "numer": row["numer"] or "—",
+                "ksef_paid_in_full": bool(row["ksef_paid_in_full"] and row["rodzaj"] in ("faktura", "zaliczkowa")),
                 "total": _money(str(row["kwota_brutto"])), "payments": [],
             })
             if row["payment_id"] is not None:
@@ -1114,6 +1115,8 @@ def monthly_invoice_payments(month: str, firm_ids: list[int] | None = None) -> d
             last_date = max((p["data_zaplaty"] for p in invoice["payments"]), default=None)
             invoice["paid"] = paid
             invoice["balance"] = min(invoice["total"], final_balances.get(invoice["id"], invoice["total"])) - paid
+            if invoice["ksef_paid_in_full"]:
+                invoice["balance"] = Decimal("0.00")
             invoice["paid_on"] = last_date if last_date and invoice["total"] > 0 and paid >= invoice["total"] else None
             companies.setdefault(invoice["firma_id"], []).append(invoice)
         return companies

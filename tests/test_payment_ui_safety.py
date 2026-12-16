@@ -372,6 +372,20 @@ class InvoicePaymentActionSafetyTests(DbTestCase):
         self.assertEqual(count("partial"), 0)
         self.assertEqual(count("all"), 1)
 
+    def test_invoice_paid_filter_includes_invoices_paid_in_ksef(self):
+        with get_conn() as conn:
+            conn.execute("UPDATE faktury SET ksef_paid_in_full = true WHERE id = %s", (self.invoice_id,))
+        page = self.page()
+        page.payment_filter.setCurrentIndex(page.payment_filter.findData("unpaid"))
+        page.refresh()
+        self.assertEqual(page.issued_table.rowCount(), 0)
+        page.payment_filter.setCurrentIndex(page.payment_filter.findData("paid"))
+        page.refresh()
+        self.assertEqual(page.issued_table.rowCount(), 1)
+        self.assertEqual(page.issued_table.item(0, 8).text(), "0.00")
+        self.assertEqual(page.issued_table.item(0, 9).text(), "0.00")
+        self.assertEqual(page.issued_table.item(0, page.ISSUED_PAID_COLUMN).text(), "wg KSeF")
+
     def test_payment_read_failure_does_not_classify_all_invoices_as_unpaid(self):
         page = self.page()
         with patch("app.invoices.faktury_ui.payments_for_invoices", side_effect=RuntimeError("read failed")):

@@ -16,6 +16,13 @@ SAMPLE = """Connection timed out.
 
 
 class ParseTests(unittest.TestCase):
+    def test_connection_error_keeps_a_quoted_database_name_with_spaces_and_periods(self):
+        copied = '2026-10-15 01:10 The file "Firma Testowa.KH_20261014.BAK" has been compressed\n'
+        failed = '2026-10-15 01:11 Cannot connect to "Firma Testowa.KH"\n'
+        parsed = parse_backup_log(copied + failed)
+        self.assertEqual(list(parsed['databases']), ['Firma Testowa.KH'])
+        self.assertEqual(parsed['databases']['Firma Testowa.KH']['error'], failed.split(' ', 2)[2].strip())
+
     def test_backup_done_line_is_not_an_error(self):
         text = (
             '2026-10-22 01:12 Compressing the file "E:\\b\\Alfa_20261021.BAK" into "\\\\nas\\Alfa.zip"\n'

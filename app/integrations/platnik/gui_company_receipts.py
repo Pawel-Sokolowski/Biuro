@@ -5,14 +5,15 @@ import unicodedata
 from time import monotonic, sleep
 
 from app.integrations.platnik.gui_desktop import (
-    SET_WINDOW, advance_wizard, dialog_button, main_window, post_menu, process_image, wait_for_confirmation_step,
+    SET_WINDOW, advance_wizard, dialog_button, main_window, post_menu, process_image, read_native_text,
+    wait_for_confirmation_step,
 )
 from app.integrations.platnik.gui_evidence import ERRORS, ReadError, label
 from app.integrations.platnik.gui_filing import (
     desktop_windows, filing_config, find_wizard, menu_popups, open_accessible_menu, press_button,
 )
 from app.integrations.platnik.gui_menu_text import (
-    click_caption, click_on_control, foreground_is, menu_ocr, read_control,
+    click_caption, click_on_control, foreground_is, foreground_owns_control, menu_ocr, read_control,
 )
 
 
@@ -43,7 +44,7 @@ def _key(control, keys):
     if not control.is_enabled():
         raise ReadError('ScreenUnavailable')
     control.set_focus()
-    if not foreground_is(control.process_id()):
+    if not foreground_is(control.process_id()) or not foreground_owns_control(control.handle):
         raise ReadError('ScreenUnavailable', detail='Płatnik stracił fokus.')
     send_keys(keys)
 
@@ -84,11 +85,8 @@ def _find_row(grid, headings, value, engine):
         rows = column_rows(read_control(grid, engine), headings, grid.rectangle().top)
         if rows is None:
             raise ReadError('ScreenUnavailable', detail='Nie rozpoznano nagłówka kolumny w tabeli Płatnika.')
-        points = [point for cell, point in rows if cell == label(value)]
-        if len(points) == 1:
-            return points[0]
-        if len(points) > 1:
-            raise ReadError('ProfileMismatch', detail='W rejestrze Płatnika nie można jednoznacznie wskazać wiersza.')
+        if point := _matching_point(rows, value):
+            return point
         if rows == previous:
             break
         previous = rows
@@ -96,18 +94,11 @@ def _find_row(grid, headings, value, engine):
     raise RowNotFound
 
 
-def _edit_text(edit, *, limit=128):
-    from ctypes import WinDLL, addressof, byref, c_size_t, create_unicode_buffer, wintypes
-
-    send = WinDLL('user32', use_last_error=True).SendMessageTimeoutW
-    send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
-                     wintypes.UINT, wintypes.UINT, wintypes.LPVOID]
-    send.restype = wintypes.LPARAM
-    buffer = create_unicode_buffer(limit)
-    length = c_size_t()
-    if send(edit.handle, 0x000D, len(buffer), addressof(buffer), 0x0002, 750, byref(length)):  # WM_GETTEXT
-        return buffer.value
-    return ''
+def _matching_point(rows, value):
+    points = [point for cell, point in rows if cell == label(value)]
+    if len(points) > 1:
+        raise ReadError('ProfileMismatch', detail='W rejestrze Płatnika nie można jednoznacznie wskazać wiersza.')
+    return points[0] if points else None
 
 
 def _selected_nip(picker, expected, engine):
@@ -117,7 +108,7 @@ def _selected_nip(picker, expected, engine):
     fields = [edit for kind in ('TdxDBEdit', 'TdxDBMaskEdit')
               for edit in picker.descendants(class_name=kind) if edit.is_visible()]
     for edit in fields:
-        if is_expected(edit.window_text()) or is_expected(_edit_text(edit)):
+        if is_expected(edit.window_text()) or is_expected(read_native_text(edit)):
             return True
         if is_expected(''.join(word for line in read_control(edit, engine) for word, _ in line)):
             return True
@@ -145,10 +136,12 @@ def _context_loaded(main, symbol, engine, *, notice_attempts=None):
         if notice_attempts is not None:
             notice_attempts[notice.handle] = float('inf') if acknowledged else now + 1
         return False
-    if main.is_enabled():
-        title = re.fullmatch(r'płatnik\s+[-–—]\s+(.+)', label(main.window_text()))
-        return bool(title and title[1] == label(symbol))
-    return False
+    return main.is_enabled() and payer_title_matches(main, symbol)
+
+
+def payer_title_matches(main, symbol):
+    title = re.fullmatch(r'płatnik\s+[-–—]\s+(.+)', label(main.window_text()))
+    return bool(title and title[1] == label(symbol))
 
 
 def _is_correction_deadline_text(text):
@@ -170,7 +163,7 @@ def acknowledge_correction_deadline_notice(notice, engine):
         if isinstance(text, str) and _is_correction_deadline_text(text):
             break
         with suppress(Exception):
-            if _is_correction_deadline_text(_edit_text(box, limit=4096)):
+            if _is_correction_deadline_text(read_native_text(box, limit=4096)):
                 break
     else:
         text = ' '.join(word for box in boxes for line in read_control(box, engine) for word, _ in line)
@@ -198,6 +191,15 @@ def select_company(main, payer, engine, *, open_sent_sets=True):
     click_on_control(grid, point)
     if not _selected_nip(picker, payer['nip'], engine):
         raise ReadError('ProfileMismatch', detail='Nie udało się potwierdzić NIP-u wybranego płatnika.')
+    # Clicking a row can scroll or redraw the grid. Resolve the visible symbol
+    # again before using any coordinate to open the payer's record.
+    current_picker = _window(pid, 'TfWybierzPlatnika')
+    if (current_picker is None or current_picker.handle != picker.handle or not current_picker.is_enabled()
+            or _grid(current_picker).handle != grid.handle):
+        raise ReadError('ScreenUnavailable', detail='Okno wyboru płatnika zmieniło się przed zatwierdzeniem.')
+    rows = column_rows(read_control(grid, engine), {'symbol'}, grid.rectangle().top)
+    if not rows or not (point := _matching_point(rows, payer['symbol'])):
+        raise ReadError('ScreenUnavailable', detail='Płatnik przestał wyświetlać wybrany symbol przed zatwierdzeniem.')
     click_on_control(grid, point, double=True)
     notice_attempts = {}
     _wait(lambda: _context_loaded(main, payer['symbol'], engine, notice_attempts=notice_attempts)

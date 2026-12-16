@@ -42,6 +42,7 @@ def _capture_lines(bounds, engine):
     scale = 2
     with ImageGrab.grab(bbox=bounds, all_screens=True) as image, image.convert('L') as grayscale:
         with grayscale.resize((image.width * scale, image.height * scale), Image.Resampling.BICUBIC) as enlarged:
+            max_x, max_y = enlarged.size
             engine.SetImage(enlarged)
             engine.SetSourceResolution(192)
             engine.Recognize(timeout=4000)
@@ -50,17 +51,31 @@ def _capture_lines(bounds, engine):
     while iterator is not None and not iterator.Empty(RIL.WORD):
         if not lines or iterator.IsAtBeginningOf(RIL.TEXTLINE):
             lines.append([])
-        x, y, right, bottom = iterator.BoundingBox(RIL.WORD)
-        lines[-1].append((iterator.GetUTF8Text(RIL.WORD), (x, y, right - x, bottom - y)))
+        try:
+            box = iterator.BoundingBox(RIL.WORD)
+            if box:
+                x, y, right, bottom = box
+                if 0 <= x < right <= max_x and 0 <= y < bottom <= max_y:
+                    if word := iterator.GetUTF8Text(RIL.WORD):
+                        lines[-1].append((word, (x, y, right - x, bottom - y)))
+        except (RuntimeError, ValueError):
+            pass  # The OCR provider can report an invalid word rectangle during a redraw.
         if not iterator.Next(RIL.WORD):
             break
     return lines, scale
 
 
-def control_has_point(control, point):
+def control_has_point(control, point, *, for_read=False):
     import win32gui
     live = win32gui.WindowFromPoint(point)
-    return live == control.handle or bool(live and win32gui.IsChild(control.handle, live))
+    if not live:
+        return False
+    if live == control.handle or win32gui.IsChild(control.handle, live):
+        return True
+    # WindowFromPoint skips disabled controls, including the read-only text in
+    # TfKomunikatBox. Its visible ancestor may own those pixels during OCR.
+    return (for_read and not win32gui.IsWindowEnabled(control.handle)
+            and win32gui.IsChild(live, control.handle))
 
 
 def foreground_is(pid):
@@ -69,6 +84,22 @@ def foreground_is(pid):
 
     foreground = win32gui.GetForegroundWindow()
     return bool(foreground and win32process.GetWindowThreadProcessId(foreground)[1] == pid)
+
+
+def foreground_owns_control(handle, *, menu_popup=False):
+    import win32gui
+
+    foreground = win32gui.GetForegroundWindow()
+    root = win32gui.GetAncestor(handle, 2)  # GA_ROOT
+    if not foreground or not root or not win32gui.IsWindowEnabled(root):
+        return False
+    if foreground == root:
+        return True
+    if menu_popup:
+        owner = win32gui.GetAncestor(root, 3)  # GA_ROOTOWNER
+        return bool(owner and owner == win32gui.GetAncestor(foreground, 3)
+                    and win32gui.IsWindowEnabled(foreground))
+    return False
 
 
 def read_control(control, engine):
@@ -81,9 +112,12 @@ def read_control(control, engine):
         return []
     probes = ((x, y) for x in (left + 4, (left + right) // 2, right - 5)
               for y in (top + 4, (top + bottom) // 2, bottom - 5))
-    if not all(control_has_point(control, point) for point in probes):
+    if not all(control_has_point(control, point, for_read=True) for point in probes):
         return []
-    lines, scale = _capture_lines(bounds, engine)
+    try:
+        lines, scale = _capture_lines(bounds, engine)
+    except (RuntimeError, ValueError):
+        return []
     return [[(word, (left + x // scale, top + y // scale, max(1, w // scale), max(1, h // scale)))
              for word, (x, y, w, h) in line] for line in lines]
 
@@ -91,7 +125,9 @@ def read_control(control, engine):
 def click_on_control(control, point, *, double=False):
     from pywinauto import mouse
 
-    if not foreground_is(control.process_id()) or not control_has_point(control, point):
+    menu_popup = control.element_info.class_name in ('TdxBarSubMenuControl', '#32768')
+    if (not foreground_is(control.process_id()) or not foreground_owns_control(control.handle, menu_popup=menu_popup)
+            or not control_has_point(control, point)):
         raise ReadError('ScreenUnavailable', detail='Płatnik stracił fokus przed kliknięciem.')
     action = mouse.double_click if double else mouse.click
     action(coords=point)

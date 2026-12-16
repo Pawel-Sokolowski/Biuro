@@ -145,12 +145,13 @@ def list_accounting(actor_id, month):
             LEFT JOIN company_checking_snapshots z ON z.source='ezla_sync' AND z.company_id=f.id AND z.period=''
             LEFT JOIN company_checking_snapshots pd ON pd.source='platnik_declarations' AND pd.company_id=f.id AND pd.period=%s
             LEFT JOIN company_checking_snapshots co ON co.source='checking_obligations' AND co.company_id=f.id AND co.period=''
-            WHERE f.id=ANY(%s) ORDER BY lower({short_company_name_sql('f')}),f.id''',
+            WHERE f.id=ANY(%s) AND f.status IS DISTINCT FROM 'Archiwalne'
+            ORDER BY lower({short_company_name_sql('f')}),f.id''',
             (month, month, month, month, month, ids)).fetchall()
         history = conn.execute('''SELECT company_id,period,payload-'accounting_details' AS payload
             FROM company_checking_snapshots
             WHERE source='enova_checking' AND company_id=ANY(%s) AND period BETWEEN %s AND %s
-            ORDER BY period,company_id''', (ids, min(prior), max(prior))).fetchall()
+            ORDER BY period,company_id''', ([row['id'] for row in rows], min(prior), max(prior))).fetchall()
         partners = get_partners_for_companies([row['id'] for row in rows if is_civil(row)], connection=conn)
     by_company = {}
     for record in history:

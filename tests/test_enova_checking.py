@@ -1,4 +1,5 @@
 from datetime import date
+import json
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -315,6 +316,25 @@ class CheckingIntegrationTests(DbTestCase):
             self.assertIn('aktualizacji usługi Biuro', page.platnik_gui_note.text())
             page.platnik_filing_button.click()
             dialog.return_value.exec.assert_called_once()
+
+    def test_checking_excludes_archived_companies_even_with_a_saved_declaration(self):
+        from app.db.checking_storage import read_snapshot
+        from app.db.dao_companies import archive_company, set_company_status
+        from app.utils.crypto import encrypt_password
+
+        month = '2026-11'
+        payload = encrypt_password(json.dumps({'imported_at': '2026-12-01', 'declarations': []}))
+        with get_conn() as conn:
+            save_snapshot(conn, 'platnik_declarations', self.company, month, payload)
+        archive_company(self.company)
+        suspended = self.make_company('Zawieszony klient')
+        set_company_status(suspended, 'Zawieszone')
+
+        ids = {row['id'] for row in list_accounting(self.admin, month)}
+        self.assertNotIn(self.company, ids)
+        self.assertIn(suspended, ids)
+        with get_conn() as conn:
+            self.assertEqual(read_snapshot(conn, 'platnik_declarations', self.company, month), payload)
 
     def test_checking_disambiguates_only_civil_companies_with_duplicate_short_names(self):
         from PyQt6.QtCore import Qt

@@ -316,6 +316,8 @@ class CheckingIntegrationTests(DbTestCase):
             self.assertIn('aktualizacji usługi Biuro', page.platnik_gui_note.text())
             page.platnik_filing_button.click()
             dialog.return_value.exec.assert_called_once()
+            self.assertIsNone(dialog.call_args.kwargs['information_plan'])
+            self.assertEqual(dialog.call_args.kwargs['information_scope'], ())
 
     def test_checking_excludes_archived_companies_even_with_a_saved_declaration(self):
         from app.db.checking_storage import read_snapshot

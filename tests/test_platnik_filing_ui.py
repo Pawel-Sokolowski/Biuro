@@ -1,8 +1,11 @@
 from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, call, patch
 
+from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import QApplication
 
 from app.accounting.platnik_filing_ui import PlatnikFilingDialog
@@ -12,7 +15,14 @@ class PlatnikFilingUiTests(TestCase):
     def setUp(self):
         self.app = QApplication.instance() or QApplication(['biuro-tests'])
         self.sync = Mock()
-        self.dialog = PlatnikFilingDialog(self.sync, Mock())
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch('app.accounting.platnik_filing_ui.QSettings', side_effect=lambda *_: QSettings(
+            str(folder / 'office.ini'), QSettings.Format.IniFormat)))
+        self.enterContext(patch('app.accounting.platnik_filing_ui._information_lock'))
+        self.reopen()
+
+    def reopen(self, plan=None, scope=('test-office', 1)):
+        self.dialog = PlatnikFilingDialog(self.sync, Mock(), information_plan=plan, information_scope=scope)
         self.addCleanup(self.dialog.close)
 
     def activate(self, button):
@@ -31,32 +41,77 @@ class PlatnikFilingUiTests(TestCase):
         download.assert_called_once_with()
         self.assertEqual(self.dialog.status.text(), 'Sprawdź raport aktualizacji w Płatniku.')
 
-    def test_information_batch_keeps_only_remaining_payers_when_resumed(self):
+    def test_information_batch_reloads_authorized_payers_and_progress_after_reopening(self):
         first = {'nip': '1111111111', 'symbol': 'Fixture A'}
         second = {'nip': '2222222222', 'symbol': 'Fixture B'}
-        self.dialog.information_plan = Mock(return_value={'payers': [first, second], 'skipped': {'missing_payer': 1}})
-        paused = {'finished': 1, 'not_found': 0, 'unavailable': ['Fixture A'], 'remaining': [second], 'error': None,
-                  'message': 'Sprawdź komunikat Płatnika.'}
-        finished = {'finished': 1, 'not_found': 0, 'unavailable': ['Fixture B'],
-                    'remaining': [], 'error': None, 'message': None}
+        third = {'nip': '3333333333', 'symbol': 'Fixture C'}
+        plan = Mock(side_effect=[{'payers': [first, second], 'skipped': {}},
+                                 {'payers': [first, third], 'skipped': {'missing_payer': 1}}])
+        self.dialog.information_plan = plan
+
+        def finish_one(payers, *, record_confirmed, **_):
+            record_confirmed(payers[0])
+            return {'unavailable': [payer['symbol'] for payer in payers[1:]]}
+
         with patch('app.integrations.platnik.gui_information.download_all_information',
-                   side_effect=[paused, finished]) as download:
+                   side_effect=finish_one) as download:
             self.activate(self.dialog.all_information)
-            self.assertEqual(self.dialog.all_information.text(), 'Wznów pobieranie informacji')
             self.assertIn('Pozostało: 1.', self.dialog.status.text())
+            self.dialog.close()
+            self.reopen(plan, scope=('test-office', 2))
+            self.assertEqual(self.dialog.all_information.text(), 'Pobierz informacje dla wszystkich płatników')
+            self.reopen(plan)
+            self.assertEqual(self.dialog.all_information.text(), 'Wznów pobieranie informacji')
             self.activate(self.dialog.all_information)
-        self.dialog.information_plan.assert_called_once_with()
-        self.assertEqual([call.args[0] for call in download.call_args_list], [[first, second], [second]])
+        self.assertEqual(plan.call_count, 2)
+        self.assertEqual([entry.args[0] for entry in download.call_args_list], [[first, second], [third]])
         self.assertIn('płatników: 2.', self.dialog.status.text())
         self.assertIn('Pominięto z powodu danych płatnika: 1.', self.dialog.status.text())
-        self.assertIn('Najnowszych danych nie udało się pobrać dla: Fixture A, Fixture B.',
-                      self.dialog.status.text())
+        self.reopen(plan)
+        self.assertEqual(self.dialog.all_information.text(), 'Pobierz informacje dla wszystkich płatników')
+
+    def test_information_batch_retries_failed_payers_before_resuming_and_can_start_over(self):
+        first = {'nip': '1111111111', 'symbol': 'Fixture A'}
+        second = {'nip': '2222222222', 'symbol': 'Fixture B'}
+        plan = Mock(return_value={'payers': [first, second], 'skipped': {}})
+        self.dialog.information_plan = plan
+
+        def update(payers, *, record_confirmed, **_):
+            if first in payers:
+                record_confirmed(first)
+            return {'unavailable': [second['symbol']]}
+
+        with patch('app.integrations.platnik.gui_information.download_all_information', side_effect=update) as download:
+            self.activate(self.dialog.all_information)
+            self.activate(self.dialog.all_information)
+            self.activate(self.dialog.restart_information)
+
+        self.assertEqual([entry.args[0] for entry in download.call_args_list], [[first, second], [second], [first, second]])
+
+    def test_information_resume_does_not_repeat_the_final_confirmed_payer_after_a_blocked_report(self):
+        payer = {'nip': '1111111111', 'symbol': 'Fixture A'}
+        plan = Mock(return_value={'payers': [payer], 'skipped': {}})
+        self.dialog.information_plan = plan
+
+        def finish_with_open_report(payers, *, record_confirmed, **_):
+            record_confirmed(payer)
+            return {'interrupted': True, 'message': 'Zamknij raport.'}
+
+        with patch('app.integrations.platnik.gui_information.download_all_information',
+                   side_effect=finish_with_open_report) as download:
+            self.activate(self.dialog.all_information)
+            self.dialog.close()
+            self.reopen(plan)
+            self.assertEqual(self.dialog.all_information.text(), 'Wznów pobieranie informacji')
+            self.activate(self.dialog.all_information)
+        download.assert_called_once()
+        self.assertEqual(self.dialog.all_information.text(), 'Pobierz informacje dla wszystkich płatników')
 
     def test_information_batch_shows_payer_when_operator_input_is_needed(self):
         payer = {'nip': '1111111111', 'symbol': 'Fixture A'}
         self.dialog.information_plan = Mock(return_value={'payers': [payer], 'skipped': {}})
 
-        def wait_for_operator(payers, *, progress, notice, stop):
+        def wait_for_operator(payers, *, progress, notice, stop, record_confirmed):
             progress(1, len(payers), payer['symbol'])
             notice('Sprawdź otwarty komunikat Płatnika.')
             self.assertIn('Płatnik 1 z 1 · Fixture A.', self.dialog.status.text())

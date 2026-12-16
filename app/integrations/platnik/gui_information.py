@@ -15,7 +15,7 @@ from app.integrations.platnik.gui_filing import (
     POPUP_CLASSES, CertificateDriverPin, click_accessible, desktop_windows, filing_config, menu_popups, open_accessible_menu,
     press_button, submit_pin,
 )
-from app.integrations.platnik.gui_menu_text import click_caption, menu_ocr
+from app.integrations.platnik.gui_menu_text import caption_points, click_caption, menu_ocr, read_control
 from app.integrations.platnik.gui_pin import read_pin
 from app.utils.polish_sort import polish_sort_key
 
@@ -39,6 +39,9 @@ AGREEMENT_SETTLE_SECONDS = 5
 NO_AGREEMENT_CONFIRMATION_SECONDS = 1
 CORRECTION_NOTICE_GRACE_SECONDS = 5
 INFRASTRUCTURE_WINDOWS = ('TApplication', 'SysShadow', 'Internet Explorer_Hidden', *POPUP_CLASSES)
+CURRENT_REPORT_ROWS = ('komponenty i slowniki programu', 'dane w rejestrze platnika',
+                       'statusy przetworzenia dokumentow')
+CURRENT_REPORT_STATUSES = ('aktualne', 'zaktualizowane', 'zaktualizowano')
 logger = logging.getLogger(__name__)
 
 
@@ -48,6 +51,7 @@ class _UpdateOutcome:
     report_reached: bool = False
     ready_for_next: bool = False
     skipped: bool = False
+    confirmed: bool = False
 
 
 def _update_button(dialog, *captions, enabled=True):
@@ -118,15 +122,17 @@ def _confirm_update(dialog):
     return None
 
 
+def _update_text(value):
+    return ''.join(char for char in unicodedata.normalize('NFKD', menu_label(value))
+                   if not unicodedata.combining(char)).replace('ł', 'l')
+
+
 def _is_current_data_notice(dialog):
     if dialog.element_info.class_name != '#32770' or menu_label(dialog.window_text()) != menu_label('Płatnik'):
         return False
     labels = [child.window_text() for child in dialog.descendants(class_name='Static')
               if child.element_info.class_name == 'Static' and child.is_visible()]
-    text = menu_label(' '.join(labels))
-    normalized = ''.join(char for char in unicodedata.normalize('NFKD', text)
-                         if not unicodedata.combining(char)).replace('ł', 'l')
-    return bool(re.search(r'\bdane(?:\s+platnika)?\s+sa\s+(?:juz\s+)?aktualne\b', normalized))
+    return bool(re.search(r'\bdane(?:\s+platnika)?\s+sa\s+(?:juz\s+)?aktualne\b', _update_text(' '.join(labels))))
 
 
 def _dismiss_request_acknowledgement(dialog):
@@ -167,6 +173,31 @@ def _is_update_result(dialog):
     if any(_update_button(dialog, *captions) for captions in (DOWNLOAD, ('Anuluj',), ('Przerwij',))):
         return False
     return bool((_is_update_dialog(dialog) and _update_button(dialog, REPORT)) or _known_updater(dialog))
+
+
+def _report_confirms_update(dialog, engine):
+    def all_current(words):
+        text = _update_text(' '.join(words))
+        statuses = '|'.join(CURRENT_REPORT_STATUSES)
+        return all(re.search(rf'\b{row}[\s:–-]+(?:{statuses})\b', text)
+                   for row in CURRENT_REPORT_ROWS)
+
+    try:
+        controls = accessible_window(dialog).descendants()
+        if all_current(control.window_text() for control in controls if control.is_visible()):
+            return True
+        if engine is not None:
+            lines = read_control(dialog, engine)
+            if all_current(word for line in lines for word, _ in line):
+                return True
+            # Sparse OCR can put the label and its status in separate lines.
+            statuses = list(caption_points(lines, CURRENT_REPORT_STATUSES, entire_line=True))
+            return all(any(status_x > x and abs(status_y - y) <= 5 for status_x, status_y in statuses
+                           for x, y in caption_points(lines, (row,), entire_line=False))
+                       for row in CURRENT_REPORT_ROWS)
+    except Exception as error:
+        logger.debug('platnik_update_report_read_failed error_type=%s', type(error).__name__)
+    return False
 
 
 class _DownloadAuthorization:
@@ -344,12 +375,13 @@ def _require_free_main(main, dialogs):
         raise ReadError('ScreenUnavailable', detail='Najpierw zakończ otwarte okno w Płatniku.')
 
 
-def _read_result(main, dialog, dialogs, message, *, close_result, skipped=False):
+def _read_result(main, dialog, dialogs, message, *, close_result, skipped=False, already_current=False, engine=None):
+    confirmed = not skipped and (already_current or _report_confirms_update(dialog, engine))
     if not close_result:
-        return _UpdateOutcome(message, report_reached=True, skipped=skipped)
+        return _UpdateOutcome(message, report_reached=True, skipped=skipped, confirmed=confirmed)
 
     interrupted = _UpdateOutcome('Płatnik wyświetlił raport. Zamknij okno wyniku w Płatniku, aby kontynuować.',
-                                 report_reached=True, skipped=skipped)
+                                 report_reached=True, skipped=skipped, confirmed=confirmed)
     try:
         windows = dialogs()
         live = next((window for window in windows if window.handle == dialog.handle), None)
@@ -377,7 +409,8 @@ def _read_result(main, dialog, dialogs, message, *, close_result, skipped=False)
                 if any(window.is_enabled() for window in windows):
                     return interrupted
                 if main.is_enabled():
-                    return _UpdateOutcome(message, report_reached=True, ready_for_next=True, skipped=skipped)
+                    return _UpdateOutcome(message, report_reached=True, ready_for_next=True, skipped=skipped,
+                                          confirmed=confirmed)
             sleep(POLL_INTERVAL)
     except Exception as error:
         logger.debug('platnik_update_report_close_failed error_type=%s', type(error).__name__)
@@ -408,7 +441,7 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
                 _press_download(update, button)
                 break
             if titled and _is_update_result(update):
-                return _read_result(main, update, dialogs, UPDATE_RESULT, close_result=close_result)
+                return _read_result(main, update, dialogs, UPDATE_RESULT, close_result=close_result, engine=engine)
             if _known_updater(update):
                 # This version starts the update immediately after the menu command.
                 handle = update.handle
@@ -501,7 +534,7 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
             if authorization.skipped and not current and main.is_enabled():
                 return _UpdateOutcome(authorization.message, ready_for_next=True, skipped=True)
             if authorization.already_current and not current and main.is_enabled():
-                return _UpdateOutcome(authorization.message, report_reached=True, ready_for_next=True)
+                return _UpdateOutcome(authorization.message, report_reached=True, ready_for_next=True, confirmed=True)
             return _UpdateOutcome('Okno aktualizacji w Płatniku zostało zamknięte lub zmienione. '
                                   'Sprawdź wynik w Dzienniku operacji.')
         if update.is_enabled():
@@ -515,7 +548,8 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
             message = (authorization.message if authorization.skipped or authorization.already_current
                        else f'{UPDATE_RESULT} {details}')
             return _read_result(main, update, dialogs,
-                                message, close_result=close_result, skipped=authorization.skipped)
+                                message, close_result=close_result, skipped=authorization.skipped,
+                                already_current=authorization.already_current, engine=engine)
         if not (titled or _known_updater(update)):
             return _UpdateOutcome(MANUAL)
         sleep(POLL_INTERVAL)
@@ -524,7 +558,7 @@ def _download_for_current(main, executable, *, timeout=DOWNLOAD_TIMEOUT_SECONDS,
     return _UpdateOutcome('Pobieranie uruchomiono w Płatniku. Aktualizacja nie pokazała wyniku w wyznaczonym czasie.')
 
 
-def download_all_information(payers, *, progress=None, stop=None, notice=None):
+def download_all_information(payers, *, progress=None, stop=None, notice=None, record_confirmed=None):
     """Switch payer context, update and close one verified report at a time."""
     payers = sorted(payers, key=lambda payer: (polish_sort_key(payer['symbol']), payer['nip']))
     total = len(payers)
@@ -558,6 +592,8 @@ def download_all_information(payers, *, progress=None, stop=None, notice=None):
                     continue
                 outcome = _download_for_current(main, executable, close_result=True, wait_for_operator=True,
                                                 notice=notice, stop=stop, engine=engine)
+                if outcome.confirmed and record_confirmed is not None:
+                    record_confirmed(payer)
                 if outcome.skipped:
                     result['skipped'] += 1
                     result['unavailable'].append(payer['symbol'])
@@ -567,6 +603,7 @@ def download_all_information(payers, *, progress=None, stop=None, notice=None):
                 elif outcome.ready_for_next:
                     result['remaining'] = payers[index + 1:]
                 if not outcome.ready_for_next:
+                    result['interrupted'] = True
                     result['message'] = outcome.message
                     return result
     except ReadError as error:

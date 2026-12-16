@@ -92,6 +92,36 @@ class PlatnikInformationTests(TestCase):
 
         self.assertFalse(information._is_update_result(running))
 
+    def test_report_confirms_current_data_only_when_all_three_statuses_match(self):
+        dialog = control(information.UPDATE_TITLE)
+        rows = ['Komponenty i słowniki programu', 'Dane w rejestrze płatnika',
+                'Statusy przetworzenia dokumentów']
+        lines = [[(row, (12, 30 * index, 250, 12))] for index, row in enumerate(rows)]
+        lines.extend([[(status, (300, 30 * index, 55, 12))]
+                      for index, status in enumerate(('aktualne', 'zaktualizowano', 'aktualne'))])
+        with patch.object(information, 'read_control', return_value=lines) as read:
+            self.assertTrue(information._report_confirms_update(dialog, Mock()))
+            read.return_value[-1] = [('błąd', (300, 60, 55, 12))]
+            self.assertFalse(information._report_confirms_update(dialog, Mock()))
+
+    def test_batch_records_confirmed_payer_before_switching_to_the_next(self):
+        payers = [{'symbol': name, 'nip': '1234567890'} for name in ('Alpha', 'Bravo', 'Charlie')]
+        self.windows.return_value = [self.main]
+        actions = Mock()
+        actions.update.side_effect = [
+            information._UpdateOutcome('raport', True, True, confirmed=True),
+            information._UpdateOutcome('pominięto', True, True, skipped=True),
+            information._UpdateOutcome('raport', True, True),
+        ]
+        with (patch.object(information, 'menu_ocr', return_value=nullcontext(Mock())),
+              patch.object(information, 'select_company', actions.select),
+              patch.object(information, '_download_for_current', actions.update)):
+            information.download_all_information(payers, record_confirmed=actions.remember)
+
+        actions.remember.assert_called_once_with(payers[0])
+        self.assertEqual([entry[0] for entry in actions.mock_calls],
+                         ['select', 'update', 'remember', 'select', 'update', 'select', 'update'])
+
     def test_already_current_notice_is_acknowledged_and_verified_result_closed(self):
         download = control('Pobierz aktualizację')
         ready = control('', classname='TfAktualizacja', handle=2, children=[download])
@@ -529,7 +559,7 @@ class PlatnikInformationTests(TestCase):
 
         self.assertEqual(result, {'total': 3, 'finished': 1, 'not_found': 1, 'skipped': 0,
                                   'unavailable': ['Drugi'], 'remaining': ordered[2:],
-                                  'error': None, 'message': information.MANUAL})
+                                  'error': None, 'message': information.MANUAL, 'interrupted': True})
         self.assertEqual(progress.call_args_list, [call(1, 3, 'Drugi'), call(2, 3, 'Pierwszy'), call(3, 3, 'Trzeci')])
         self.assertEqual(select.call_args_list, [call(self.main, payer, engine, open_sent_sets=False)
                                                  for payer in ordered])

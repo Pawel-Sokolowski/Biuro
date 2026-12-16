@@ -730,6 +730,7 @@ class AccountingPage(QWidget):
 
     def _open_platnik_filing(self):
         from app.accounting.platnik_filing_ui import PlatnikFilingDialog
+        from app.config import get_database, get_schema
         from app.db.dao_companies import list_companies
         from app.remote.state import client
         from app.services.checking_refresh import run_now
@@ -754,7 +755,8 @@ class AccountingPage(QWidget):
         information_supported = connection is None or 'platnik_information_plan' in connection.server_features
         dialog = PlatnikFilingDialog(sync_results, self._platnik_day_sql_done, self,
                                      receipt_plan=(lambda: receipt_plan(self.actor_id)) if receipts_supported else None,
-                                     information_plan=(lambda: information_plan(self.actor_id)) if information_supported else None)
+                                     information_plan=(lambda: information_plan(self.actor_id)) if information_supported else None,
+                                     information_scope=(get_database(), get_schema(), self.actor_id))
         dialog.exec()
         dialog.deleteLater()
 

@@ -40,8 +40,11 @@ osobnemu przyciskowi **Odczytaj skonfigurowany rejestr Płatnika**.
   Okno z samym **OK**, blokujące żądanie, także jest potwierdzane;
   komunikaty wymagające wyboru pozostają do obsłużenia przez operatora. Po zatrzymaniu
   kolejki lub przekroczeniu czasu oczekiwania dokończ otwartą aktualizację w
-  Płatniku, zamknij jej okno i wybierz **Wznów pobieranie informacji** w tym samym
-  oknie Biura.
+  Płatniku, zamknij jej okno i wybierz **Wznów pobieranie informacji**. Biuro
+  zapisuje potwierdzoną aktualizację każdego płatnika na tym komputerze i
+  odczytuje bieżącą listę przy wznowieniu, także po restarcie programu.
+  Płatnicy z pominiętą lub niepotwierdzoną aktualizacją trafiają do kolejnej próby.
+  Przycisk **Rozpocznij aktualizację od nowa** rozpoczyna pełny przebieg od razu.
 - **Pobierz informacje dla bieżącego płatnika** uruchamia ten sam przebieg dla
   wybranej kartoteki i zamyka rozpoznane okno wyniku po zakończeniu.
 - **Sprawdź otwarty zestaw w ZUS** uruchamia pobranie potwierdzenia tylko dla

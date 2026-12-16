@@ -13,12 +13,14 @@ from app.integrations.platnik.gui_filing import (
     desktop_windows, filing_config, find_wizard, menu_popups, open_accessible_menu, press_button,
 )
 from app.integrations.platnik.gui_menu_text import (
-    caption_points, click_caption, click_on_control, foreground_is, foreground_owns_control, menu_ocr, read_control,
+    caption_points, click_caption, click_on_control, foreground_owns_control, keyboard_focus_within,
+    menu_ocr, read_control, selected_row_point,
 )
 
 
 PAYER_PICKER_CLASS = 'TfWybierzPlatnika'
 CHOOSE_PAYER = 'Wybierz do kontekstu'
+ROW_LOOKUP_TIMEOUT = 30
 
 
 class RowNotFound(Exception):
@@ -42,14 +44,41 @@ def _window(pid, classname):
     return matches[0] if matches else None
 
 
-def _key(control, keys):
+def _focus_window(window):
+    import pywintypes
+    import win32con
+    import win32gui
+
+    if not window.is_enabled():
+        raise ReadError('ScreenUnavailable', detail='Okno Płatnika jest zablokowane przez inny dialog.')
+    if foreground_owns_control(window.handle):
+        return
+    try:
+        if win32gui.IsIconic(window.handle):
+            win32gui.ShowWindow(window.handle, win32con.SW_RESTORE)
+        # SetForegroundWindow expects the top-level form. The pywinauto
+        # wrapper moves the mouse away and waits for the application to idle.
+        win32gui.SetForegroundWindow(window.handle)
+    except pywintypes.error:
+        pass  # Windows can refuse foreground activation while another app is active.
+    _wait(lambda: foreground_owns_control(window.handle), 'Uaktywnij okno Płatnika i wznów operację.', timeout=3)
+
+
+def _key(control, keys, *, focus_point=None):
     from pywinauto.keyboard import send_keys
 
-    if not control.is_enabled():
-        raise ReadError('ScreenUnavailable')
-    control.set_focus()
-    if not foreground_is(control.process_id()) or not foreground_owns_control(control.handle):
-        raise ReadError('ScreenUnavailable', detail='Płatnik stracił fokus.')
+    if focus_point is None:
+        _focus_window(control)
+    else:
+        if not foreground_owns_control(control.handle):
+            raise ReadError('ScreenUnavailable', detail='Płatnik stracił fokus przed przewinięciem rejestru.')
+        if not keyboard_focus_within(control.handle):
+            click_on_control(control, focus_point)
+            _wait(lambda: keyboard_focus_within(control.handle), 'Tabela Płatnika nie przyjęła fokusu klawiatury.',
+                  timeout=2)
+    if (not foreground_owns_control(control.handle)
+            or (focus_point is not None and not keyboard_focus_within(control.handle))):
+        raise ReadError('ScreenUnavailable', detail='Płatnik stracił fokus przed wysłaniem klawisza.')
     send_keys(keys)
 
 
@@ -82,19 +111,31 @@ def column_rows(lines, header, top):
 
 
 def _find_row(grid, headings, value, engine):
-    _key(grid, '^{HOME}')
-    previous = None
-    for _ in range(100):
-        sleep(0.2)
+    def visible_rows():
         rows = column_rows(read_control(grid, engine), headings, grid.rectangle().top)
         if rows is None:
             raise ReadError('ScreenUnavailable', detail='Nie rozpoznano nagłówka kolumny w tabeli Płatnika.')
+        return rows
+
+    deadline = monotonic() + ROW_LOOKUP_TIMEOUT
+    rows = visible_rows()
+    if point := _matching_point(rows, value):
+        return point
+    if not rows:
+        raise RowNotFound
+    _key(grid, '^{HOME}', focus_point=rows[0][1])
+    previous = None
+    for _ in range(100):
+        if monotonic() >= deadline:
+            raise ReadError('Timeout', detail='Płatnik nie odnalazł wiersza w wyznaczonym czasie.')
+        sleep(0.2)
+        rows = visible_rows()
         if point := _matching_point(rows, value):
             return point
-        if rows == previous:
+        if not rows or rows == previous:
             break
         previous = rows
-        _key(grid, '{PGDN}')
+        _key(grid, '{PGDN}', focus_point=rows[0][1])
     raise RowNotFound
 
 
@@ -105,18 +146,28 @@ def _matching_point(rows, value):
     return points[0] if points else None
 
 
-def _selected_nip(picker, expected, engine=None):
-    def is_expected(raw):
-        return re.fullmatch(r'[\d -]+', raw) and re.sub(r'\D', '', raw) == expected
-
-    fields = [edit for kind in ('TdxDBEdit', 'TdxDBMaskEdit')
+def _nip_field(picker, grid):
+    # The identity pane below the grid starts with NIP and REGON on the same
+    # line. Its next line contains PESEL and document identification.
+    grid_rect = grid.rectangle()
+    fields = [(edit.rectangle(), edit) for kind in ('TdxDBEdit', 'TdxDBMaskEdit')
               for edit in picker.descendants(class_name=kind) if edit.is_visible()]
-    for edit in fields:
-        if is_expected(edit.window_text()) or is_expected(read_native_text(edit)):
-            return True
-    return engine is not None and any(
-        is_expected(''.join(word for line in read_control(edit, engine) for word, _ in line)) for edit in fields
-    )
+    below_grid = [(rect, edit) for rect, edit in fields
+                  if rect.top >= grid_rect.bottom and grid_rect.left <= rect.left < rect.right <= grid_rect.right]
+    if below_grid:
+        first, _ = min(below_grid, key=lambda entry: entry[0].top)
+        row = sorted(((rect, edit) for rect, edit in below_grid if rect.top < first.bottom),
+                     key=lambda entry: entry[0].left)
+        if len(row) == 2 and row[0][0].right < row[1][0].left:
+            return row[0][1]
+    raise ReadError('ProfileMismatch', detail='Nie rozpoznano pola NIP pod tabelą rejestru płatników.')
+
+
+def _selected_nip(field, expected, engine):
+    raw = read_native_text(field).strip()
+    if not re.fullmatch(r'[0-9 -]+', raw) or len(re.sub(r'\D', '', raw)) != 10:
+        raw = ' '.join(word for line in read_control(field, engine, numeric=True) for word, _ in line)
+    return bool(re.fullmatch(r'[0-9 -]+', raw) and re.sub(r'\D', '', raw) == expected)
 
 
 def _context_loaded(main, symbol, engine, *, notice_attempts=None):
@@ -179,7 +230,7 @@ def acknowledge_correction_deadline_notice(notice, engine):
     return False
 
 
-def _activate_payer(picker, grid, payer, engine):
+def _activate_payer(picker, grid, field, payer, engine):
     # The toolbar command activates the current selection even if a redraw
     # makes the highlighted symbol unreadable to OCR.
     buttons = [(bar, point) for bar in picker.descendants(class_name='TdxBarControl')
@@ -190,10 +241,12 @@ def _activate_payer(picker, grid, payer, engine):
         target, point = buttons[0]
     else:
         target = grid
-        rows = column_rows(read_control(grid, engine), {'symbol'}, grid.rectangle().top)
-        if not rows or not (point := _matching_point(rows, payer['symbol'])):
-            raise ReadError('ScreenUnavailable', detail='Kliknij „Wybierz do kontekstu” dla zaznaczonego płatnika w rejestrze.')
-    if not _selected_nip(picker, payer['nip'], engine):
+        point = selected_row_point(grid)
+        if point is None:
+            rows = column_rows(read_control(grid, engine), {'symbol'}, grid.rectangle().top)
+            if not rows or not (point := _matching_point(rows, payer['symbol'])):
+                raise ReadError('ScreenUnavailable', detail='Kliknij „Wybierz do kontekstu” dla zaznaczonego płatnika w rejestrze.')
+    if not _selected_nip(field, payer['nip'], engine):
         raise ReadError('ProfileMismatch', detail='Nie udało się potwierdzić NIP-u wybranego płatnika.')
     click_on_control(target, point, double=not buttons)
 
@@ -205,10 +258,11 @@ def select_company(main, payer, engine, *, open_sent_sets=True, picker=None):
     if picker is None:
         _key(main, '{F8}')
         picker = _wait(lambda: _window(pid, PAYER_PICKER_CLASS), 'Płatnik nie otworzył rejestru płatników.')
-    elif not foreground_owns_control(picker.handle):
-        picker.set_focus()
+    _focus_window(picker)
     grid = _grid(picker)
-    if not _selected_nip(picker, payer['nip']):
+    field = _nip_field(picker, grid)
+    is_selected = _selected_nip(field, payer['nip'], engine)
+    if not is_selected:
         try:
             point = _find_row(grid, {'symbol'}, payer['symbol'], engine)
         except RowNotFound:
@@ -216,13 +270,17 @@ def select_company(main, payer, engine, *, open_sent_sets=True, picker=None):
             _wait(lambda: not _window(pid, PAYER_PICKER_CLASS), 'Płatnik nie zamknął rejestru płatników.')
             raise
         click_on_control(grid, point)
-        _wait(lambda: _selected_nip(picker, payer['nip'], engine),
+        _wait(lambda: _selected_nip(field, payer['nip'], engine),
               'Rejestr nie potwierdził NIP-u po zaznaczeniu płatnika.', timeout=3)
     current_picker = _window(pid, PAYER_PICKER_CLASS)
     if (current_picker is None or current_picker.handle != picker.handle or not current_picker.is_enabled()
             or _grid(current_picker).handle != grid.handle):
         raise ReadError('ScreenUnavailable', detail='Okno wyboru płatnika zmieniło się przed zatwierdzeniem.')
-    _activate_payer(picker, grid, payer, engine)
+    if is_selected and payer_title_matches(main, payer['symbol']) and _selected_nip(field, payer['nip'], engine):
+        # Opening the registry often keeps the payer who is already active.
+        picker.post_message(WM_CLOSE)
+    else:
+        _activate_payer(picker, grid, field, payer, engine)
 
     def selection_submitted():
         live = _window(pid, PAYER_PICKER_CLASS)

@@ -589,6 +589,8 @@ def download_all_information(payers, *, progress=None, stop=None, notice=None, r
                     _require_free_main(main, lambda: windows)
                 if progress is not None:
                     progress(index + 1, total, payer['symbol'])
+                if notice is not None:
+                    notice('Wybieram kartotekę w rejestrze płatników…')
                 try:
                     select_company(main, payer, engine, open_sent_sets=False, picker=picker)
                 except RowNotFound:
@@ -596,6 +598,8 @@ def download_all_information(payers, *, progress=None, stop=None, notice=None, r
                     result['not_found'] += 1
                     result['unavailable'].append(payer['symbol'])
                     continue
+                if notice is not None:
+                    notice('Potwierdzono kartotekę. Uruchamiam aktualizację…')
                 outcome = _download_for_current(main, executable, close_result=True, wait_for_operator=True,
                                                 notice=notice, stop=stop, engine=engine)
                 if outcome.confirmed and record_confirmed is not None:

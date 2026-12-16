@@ -296,6 +296,86 @@ class FilingTests(TestCase):
 
 
 class SingleReceiptTests(TestCase):
+    def test_registry_foreground_activation_uses_the_top_level_handle(self):
+        receipts = gui_company_receipts
+        picker = window(classname=receipts.PAYER_PICKER_CLASS, handle=2)
+        api = SimpleNamespace(IsIconic=lambda _: False, SetForegroundWindow=Mock())
+        with (patch.dict('sys.modules', {'win32gui': api, 'win32con': SimpleNamespace(SW_RESTORE=9),
+                                        'pywintypes': SimpleNamespace(error=OSError)}),
+              patch.object(receipts, 'foreground_owns_control', side_effect=[False, True])):
+            receipts._focus_window(picker)
+        api.SetForegroundWindow.assert_called_once_with(2)
+        picker.set_focus.assert_not_called()
+
+    def test_find_row_reads_visible_registry_page_before_trying_to_scroll(self):
+        receipts = gui_company_receipts
+        grid = window(classname='TdxDBGrid')
+        grid.rectangle.return_value.top = 200
+        lines = [[('Symbol', (105, 202, 40, 12)), ('Nazwisko', (265, 202, 50, 12))],
+                 [('Klient', (105, 220, 30, 12)), ('Testowy', (145, 220, 50, 12))]]
+        with patch.object(receipts, 'read_control', return_value=lines), patch.object(receipts, '_key') as keys:
+            self.assertEqual(receipts._find_row(grid, {'symbol'}, 'Klient Testowy', Mock()), (120, 226))
+        keys.assert_not_called()
+
+    def test_grid_shortcut_clicks_a_live_row_to_get_keyboard_focus_without_set_focus(self):
+        receipts = gui_company_receipts
+        grid = window(classname='TdxDBGrid')
+        send = Mock()
+        with (patch.dict('sys.modules', {'pywinauto.keyboard': SimpleNamespace(send_keys=send)}),
+              patch.object(receipts, 'foreground_owns_control', return_value=True),
+              patch.object(receipts, 'keyboard_focus_within', side_effect=[False, True, True]),
+              patch.object(receipts, 'click_on_control') as click):
+            receipts._key(grid, '{PGDN}', focus_point=(40, 60))
+        click.assert_called_once_with(grid, (40, 60))
+        send.assert_called_once_with('{PGDN}')
+        grid.set_focus.assert_not_called()
+
+    def test_registry_nip_uses_the_left_identity_field_on_the_first_row(self):
+        receipts = gui_company_receipts
+        grid = window(classname='TdxDBGrid')
+        grid.rectangle.return_value = SimpleNamespace(left=10, right=290, bottom=110)
+        picker = window(classname=receipts.PAYER_PICKER_CLASS)
+        nip, regon, document = [window(classname='TdxDBEdit') for _ in range(3)]
+        for field, rect in zip((nip, regon, document), [(30, 140, 90, 150), (150, 140, 210, 150), (150, 160, 210, 170)]):
+            field.rectangle.return_value = SimpleNamespace(**dict(zip(('left', 'top', 'right', 'bottom'), rect)))
+        picker.descendants.side_effect = lambda class_name: [document, regon, nip] if class_name == 'TdxDBEdit' else []
+        field = receipts._nip_field(picker, grid)
+        self.assertIs(field, nip)
+        with (patch.object(receipts, 'read_native_text', return_value='') as native,
+              patch.object(receipts, 'read_control', return_value=[[('1234567890', (0, 0, 10, 10))]]) as read):
+            engine = Mock()
+            self.assertTrue(receipts._selected_nip(field, '1234567890', engine))
+        native.assert_called_once_with(nip)
+        read.assert_called_once_with(nip, engine, numeric=True)
+
+    def test_highlighted_row_fallback_requires_a_unique_selection_band(self):
+        grid = window(classname='TdxDBGrid')
+        api = SimpleNamespace(IsWindowVisible=lambda _: True, GetWindowRect=lambda _: (10, 20, 210, 80))
+        selected = set(range(20, 32))
+
+        class Pixels:
+            def __getitem__(self, point):
+                return (0, 120, 215) if point[1] in selected else (244, 241, 220)
+
+        class Capture:
+            height = 60
+            load = staticmethod(Pixels)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        with (patch.dict('sys.modules', {'win32gui': api, 'win32con': SimpleNamespace(COLOR_HIGHLIGHT=13),
+                                        'win32api': SimpleNamespace(GetSysColor=lambda _: 0xD77800),
+                                        'PIL': SimpleNamespace(ImageGrab=SimpleNamespace(grab=lambda **_: Capture()))}),
+              patch.object(gui_menu_text, 'foreground_owns_control', return_value=True),
+              patch.object(gui_menu_text, 'control_has_point', return_value=True)):
+            self.assertEqual(gui_menu_text.selected_row_point(grid), (35, 46))
+            selected.update(range(40, 50))
+            self.assertIsNone(gui_menu_text.selected_row_point(grid))
+
     def test_switch_payer_reads_moved_grid_row_before_double_click(self):
         picker = window(classname='TfWybierzPlatnika', handle=2)
         picker.descendants.return_value = []
@@ -303,9 +383,11 @@ class SingleReceiptTests(TestCase):
         payer = {'symbol': 'Klient', 'nip': '1234567890'}
         receipts = gui_company_receipts
         with (patch.dict('sys.modules', {'pywinauto.win32defines': SimpleNamespace(WM_CLOSE=0x10)}),
-              patch.object(receipts, '_key'), patch.object(receipts, '_wait', side_effect=[picker, True, True, True]),
+              patch.object(receipts, '_key'), patch.object(receipts, '_focus_window'),
+              patch.object(receipts, '_wait', side_effect=[picker, True, True, True]),
               patch.object(receipts, '_window', return_value=picker),
               patch.object(receipts, '_grid', return_value=grid),
+              patch.object(receipts, '_nip_field'), patch.object(receipts, 'selected_row_point', return_value=None),
               patch.object(receipts, '_find_row', return_value=(25, 50)),
               patch.object(receipts, 'column_rows', return_value=[('klient', (25, 75))]),
               patch.object(receipts, 'read_control'), patch.object(receipts, '_selected_nip', side_effect=[False, True]),
@@ -315,7 +397,7 @@ class SingleReceiptTests(TestCase):
 
     def test_selected_payer_uses_the_toolbar_before_checking_for_correction_notice(self):
         receipts = gui_company_receipts
-        main = window('Płatnik - Klient', classname=filing.MAIN_WINDOW_CLASS)
+        main = window(classname=filing.MAIN_WINDOW_CLASS)
         picker = window(classname=receipts.PAYER_PICKER_CLASS, handle=2)
         toolbar = window(classname='TdxBarControl', handle=3)
         grid = window(classname='TdxDBGrid', handle=4)
@@ -326,6 +408,7 @@ class SingleReceiptTests(TestCase):
         for switches in (True, False):
             with self.subTest(switches=switches):
                 submitted = False
+                main.window_text.side_effect = lambda: 'Płatnik - Klient' if submitted else 'Płatnik - Inny'
 
                 def active_window(_pid, classname):
                     if classname == receipts.PAYER_PICKER_CLASS:
@@ -344,11 +427,12 @@ class SingleReceiptTests(TestCase):
                     raise ReadError('ScreenUnavailable', detail=detail)
 
                 with (patch.dict('sys.modules', {'pywinauto.win32defines': SimpleNamespace(WM_CLOSE=0x10)}),
-                      patch.object(receipts, 'foreground_owns_control', return_value=True),
+                      patch.object(receipts, '_focus_window'),
                       patch.object(receipts, '_key') as shortcut,
                       patch.object(receipts, '_window', side_effect=active_window),
                       patch.object(receipts, '_wait', side_effect=wait_once),
                       patch.object(receipts, '_grid', return_value=grid),
+                      patch.object(receipts, '_nip_field'),
                       patch.object(receipts, '_find_row') as find,
                       patch.object(receipts, '_selected_nip', return_value=True),
                       patch.object(receipts, 'read_control', return_value=lines),
@@ -362,6 +446,22 @@ class SingleReceiptTests(TestCase):
                 shortcut.assert_not_called()
                 find.assert_not_called()
                 click.assert_called_once()
+
+    def test_already_active_payer_closes_registry_after_matching_the_nip(self):
+        receipts = gui_company_receipts
+        main = window('Płatnik - Klient', classname=filing.MAIN_WINDOW_CLASS)
+        picker = window(classname=receipts.PAYER_PICKER_CLASS, handle=2)
+        payer = {'symbol': 'Klient', 'nip': '1234567890'}
+        with (patch.dict('sys.modules', {'pywinauto.win32defines': SimpleNamespace(WM_CLOSE=0x10)}),
+              patch.object(receipts, '_focus_window'), patch.object(receipts, '_wait', side_effect=[True, True]),
+              patch.object(receipts, '_window', return_value=picker),
+              patch.object(receipts, '_grid', return_value=window(classname='TdxDBGrid', handle=3)),
+              patch.object(receipts, '_nip_field', return_value=Mock()),
+              patch.object(receipts, '_selected_nip', return_value=True),
+              patch.object(receipts, '_activate_payer') as activate):
+            receipts.select_company(main, payer, Mock(), open_sent_sets=False, picker=picker)
+        picker.post_message.assert_called_once_with(0x10)
+        activate.assert_not_called()
 
     def test_company_context_acknowledges_expected_notice_before_accepting_main_window(self):
         main = window('Płatnik - Test payer', classname=filing.MAIN_WINDOW_CLASS)

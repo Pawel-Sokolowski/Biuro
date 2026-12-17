@@ -317,6 +317,24 @@ class SingleReceiptTests(TestCase):
             self.assertEqual(receipts._find_row(grid, {'symbol'}, 'Klient Testowy', Mock()), (120, 226))
         keys.assert_not_called()
 
+    def test_find_row_allows_page_down_to_move_selection_before_scrolling(self):
+        receipts = gui_company_receipts
+        grid = window(classname='TdxDBGrid')
+        first_page = [('inny płatnik', (25, 50))]
+        last_page = [('szukany płatnik', (25, 70))]
+        page_downs = 0
+
+        def navigate(_grid, keys, **_):
+            nonlocal page_downs
+            if keys == '{PGDN}':
+                page_downs += 1
+
+        with (patch.object(receipts, 'column_rows', side_effect=lambda *_: last_page if page_downs > 1 else first_page),
+              patch.object(receipts, 'read_control'), patch.object(receipts, 'sleep'),
+              patch.object(receipts, '_key', side_effect=navigate)):
+            self.assertEqual(receipts._find_row(grid, {'symbol'}, 'Szukany płatnik', Mock()), (25, 70))
+        self.assertEqual(page_downs, 2)
+
     def test_grid_shortcut_clicks_a_live_row_to_get_keyboard_focus_without_set_focus(self):
         receipts = gui_company_receipts
         grid = window(classname='TdxDBGrid')
@@ -460,6 +478,26 @@ class SingleReceiptTests(TestCase):
               patch.object(receipts, '_selected_nip', return_value=True),
               patch.object(receipts, '_activate_payer') as activate):
             receipts.select_company(main, payer, Mock(), open_sent_sets=False, picker=picker)
+        picker.post_message.assert_called_once_with(0x10)
+        activate.assert_not_called()
+
+    def test_already_active_payer_closes_registry_even_after_selecting_a_different_row(self):
+        receipts = gui_company_receipts
+        main = window('Płatnik - Klient', classname=filing.MAIN_WINDOW_CLASS)
+        picker = window(classname=receipts.PAYER_PICKER_CLASS, handle=2)
+        grid = window(classname='TdxDBGrid', handle=3)
+        field = Mock()
+        payer = {'symbol': 'Klient', 'nip': '1234567890'}
+        with (patch.dict('sys.modules', {'pywinauto.win32defines': SimpleNamespace(WM_CLOSE=0x10)}),
+              patch.object(receipts, '_focus_window'), patch.object(receipts, '_wait', return_value=True),
+              patch.object(receipts, '_window', return_value=picker),
+              patch.object(receipts, '_grid', return_value=grid), patch.object(receipts, '_nip_field', return_value=field),
+              patch.object(receipts, '_find_row', return_value=(25, 50)),
+              patch.object(receipts, 'click_on_control') as click,
+              patch.object(receipts, '_selected_nip', side_effect=[False, True]),
+              patch.object(receipts, '_activate_payer') as activate):
+            receipts.select_company(main, payer, Mock(), open_sent_sets=False, picker=picker)
+        click.assert_called_once_with(grid, (25, 50))
         picker.post_message.assert_called_once_with(0x10)
         activate.assert_not_called()
 

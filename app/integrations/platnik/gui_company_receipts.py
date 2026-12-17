@@ -125,15 +125,22 @@ def _find_row(grid, headings, value, engine):
         raise RowNotFound
     _key(grid, '^{HOME}', focus_point=rows[0][1])
     previous = None
+    stayed_on_page = False
     for _ in range(100):
         if monotonic() >= deadline:
             raise ReadError('Timeout', detail='Płatnik nie odnalazł wiersza w wyznaczonym czasie.')
         sleep(0.2)
         rows = visible_rows()
+        if rows and rows == previous:
+            sleep(0.2)
+            rows = visible_rows()
         if point := _matching_point(rows, value):
             return point
-        if not rows or rows == previous:
+        same_page = rows == previous
+        if not rows or (same_page and stayed_on_page):
             break
+        # A first Page Down may move the selection within the visible page.
+        stayed_on_page = same_page
         previous = rows
         _key(grid, '{PGDN}', focus_point=rows[0][1])
     raise RowNotFound
@@ -261,8 +268,7 @@ def select_company(main, payer, engine, *, open_sent_sets=True, picker=None):
     _focus_window(picker)
     grid = _grid(picker)
     field = _nip_field(picker, grid)
-    is_selected = _selected_nip(field, payer['nip'], engine)
-    if not is_selected:
+    if not _selected_nip(field, payer['nip'], engine):
         try:
             point = _find_row(grid, {'symbol'}, payer['symbol'], engine)
         except RowNotFound:
@@ -276,8 +282,8 @@ def select_company(main, payer, engine, *, open_sent_sets=True, picker=None):
     if (current_picker is None or current_picker.handle != picker.handle or not current_picker.is_enabled()
             or _grid(current_picker).handle != grid.handle):
         raise ReadError('ScreenUnavailable', detail='Okno wyboru płatnika zmieniło się przed zatwierdzeniem.')
-    if is_selected and payer_title_matches(main, payer['symbol']) and _selected_nip(field, payer['nip'], engine):
-        # Opening the registry often keeps the payer who is already active.
+    if payer_title_matches(main, payer['symbol']) and _selected_nip(field, payer['nip'], engine):
+        # Leave the verified payer context active when closing the registry.
         picker.post_message(WM_CLOSE)
     else:
         _activate_payer(picker, grid, field, payer, engine)

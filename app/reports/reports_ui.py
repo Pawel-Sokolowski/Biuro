@@ -23,7 +23,12 @@ from app.reports.reports_logic import (
     build_report,
     build_daily_report,
 )
+from app.reports.financial_reports import client_pricing_report, receivables_report, warsaw_today
+from app.reports.financial_reports_ui import (
+    FINANCIAL_MODES, PRICING_MODE, RECEIVABLES_MODE, FinancialReportView, financial_export,
+)
 from app.reports.import_parse import SEKCJE, SEKCJA_LABELS
+from app.utils.months import current_month
 
 PROFIT_MODE = "Rentowność"
 DAILY_MODE = "Raport dzienny"
@@ -102,10 +107,13 @@ class ReportsPage(QWidget):
         self._build_ui()
         for signal in (self.mode_combo.currentTextChanged, self.month_start.currentTextChanged,
                        self.month_end.currentTextChanged, self.year_combo.currentTextChanged,
+                       self.pricing_end.currentTextChanged,
                        self.firm_list.itemSelectionChanged, self.employee_list.itemSelectionChanged,
                        self.daily_from.selectionChanged, self.daily_to.selectionChanged,
                        self.chk_whole_month.toggled):
             signal.connect(lambda *_: self._report_jobs.invalidate())
+        self.pricing_end.currentTextChanged.connect(self._financial_filter_changed)
+        self.firm_list.itemSelectionChanged.connect(self._financial_filter_changed)
         if defer_load:
             for button in self._report_actions:
                 button.setEnabled(False)
@@ -113,10 +121,17 @@ class ReportsPage(QWidget):
             self._populate_report_filters(self._read_report_filters())
 
     def _read_report_filters(self):
-        return get_all_companies(self.pracownik_id), self._reportable_employees()
+        from app.remote.state import client
+
+        connection = client()
+        supports_financial_reports = connection is None or 'financial_reports' in getattr(connection, 'server_features', ())
+        return (get_all_companies(self.pracownik_id), self._reportable_employees(),
+                supports_financial_reports and self._can_import())
 
     def _populate_report_filters(self, result):
-        companies, employees = result
+        companies, employees, financial_reports = result
+        if financial_reports:
+            self.mode_combo.addItems(FINANCIAL_MODES)
         for company in companies:
             company_id, name = company["id"], company["nazwa"]
             self.company_names[company_id] = name
@@ -174,6 +189,8 @@ class ReportsPage(QWidget):
         self.firm_list = QListWidget()
         self.firm_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.company_names = {}
+        self.financial_scope = QLabel()
+        layout.addWidget(self.financial_scope)
         layout.addWidget(self.firm_list)
 
         self.month_start = QComboBox()
@@ -199,6 +216,15 @@ class ReportsPage(QWidget):
         self.month_box.addWidget(QLabel("Do:"))
         self.month_box.addWidget(self.month_end)
         layout.addWidget(self.month_box_container)
+
+        self.pricing_box = QWidget()
+        pricing_box = QHBoxLayout(self.pricing_box)
+        self.pricing_end = QComboBox()
+        self.pricing_end.addItems([month for month in months if month < current_month(warsaw_today())])
+        self.pricing_end.setCurrentIndex(self.pricing_end.count() - 1)
+        pricing_box.addWidget(QLabel('Ostatni miesiąc okresu do przeglądu (do 3 miesięcy)'))
+        pricing_box.addWidget(self.pricing_end)
+        layout.addWidget(self.pricing_box)
 
         self.year_box_container = QWidget()
         self.year_box = QHBoxLayout(self.year_box_container)
@@ -238,6 +264,9 @@ class ReportsPage(QWidget):
         btn_export.clicked.connect(lambda: self._export_to_excel(background=True))
         layout.addWidget(btn_export)
 
+        self.import_controls = QWidget()
+        import_layout = QVBoxLayout(self.import_controls)
+        import_layout.setContentsMargins(0, 0, 0, 0)
         import_box = FlowLayout()
         btn_import_work = QPushButton("Importuj czas pracy (Excel)")
         btn_import_work.clicked.connect(self._import_work)
@@ -252,10 +281,10 @@ class ReportsPage(QWidget):
         self._report_actions = (btn, btn_export, btn_delete)
         for b in (btn_import_work, btn_import_inv, btn_import_counts, btn_rates, btn_delete):
             import_box.addWidget(b)
-        layout.addLayout(import_box)
-
+        import_layout.addLayout(import_box)
         self.chk_overwrite = QCheckBox("Nadpisz istniejące dane (ilość dokumentów w widoku miesięcznym)")
-        layout.addWidget(self.chk_overwrite)
+        import_layout.addWidget(self.chk_overwrite)
+        layout.addWidget(self.import_controls)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -327,6 +356,9 @@ class ReportsPage(QWidget):
             'Brak niezerowych miesięcy oznaczono kreską. Nie jest to dzienna liczba obsłużonych dokumentów.')
         self.daily_table.horizontalHeaderItem(6).setToolTip('Suma UoP, UZ i UoD w miesiącu rozliczeniowym wpisu.')
         layout.addWidget(self.daily_table)
+        self.financial_report = FinancialReportView(
+            self._make_table, self.pracownik_id, self._refresh_receivables, format_hours)
+        layout.addWidget(self.financial_report)
         self._update_mode_ui(self.mode_combo.currentText())
         for table in (self.summary_table, self.report_table, self.import_table, self.import_table_kadry,
                       self.common_table, self.company_table):
@@ -369,7 +401,20 @@ class ReportsPage(QWidget):
     def _update_mode_ui(self, mode):
         profit = mode == PROFIT_MODE
         daily = mode == DAILY_MODE
+        financial = mode in FINANCIAL_MODES
+        if not financial and getattr(self, '_current_report_mode', None) in FINANCIAL_MODES:
+            self.report_status.setText('Wybierz firmy i zakres, aby wygenerować raport.')
+        self._current_report_mode = mode
         summary = False
+        self.pricing_box.setVisible(mode == PRICING_MODE)
+        self.financial_scope.setVisible(financial)
+        self.import_controls.setVisible(not financial)
+        self.financial_report.set_mode(mode)
+        if financial:
+            self.financial_scope.setText(
+                'Zaznacz firmy, aby zawęzić raport. Bez zaznaczenia raport obejmuje '
+                + ('wszystkich nabywców.' if mode == RECEIVABLES_MODE else 'aktywne firmy.'))
+            self._financial_filter_changed()
         self.month_box_container.setVisible(mode in ["Raport miesięczny", PROFIT_MODE])
         self.firm_list.setVisible(not daily)
         self.daily_box_container.setVisible(daily)
@@ -384,9 +429,29 @@ class ReportsPage(QWidget):
         self.common_table.setVisible(profit)
         self.company_label.setVisible(profit)
         self.company_table.setVisible(profit)
-        self.report_table.setVisible(not summary and not profit and not daily)
-        self.chart_top.setVisible(not summary and not daily)
-        self.chart_bottom.setVisible(not summary and not daily)
+        self.report_table.setVisible(not summary and not profit and not daily and not financial)
+        self.chart_top.setVisible(not summary and not daily and not financial)
+        self.chart_bottom.setVisible(not summary and not daily and not financial)
+
+    def _financial_filter_changed(self, *_):
+        if self.mode_combo.currentText() in FINANCIAL_MODES:
+            self.financial_report.hide()
+            self.report_status.setText('Wygeneruj raport dla wybranego zakresu.')
+
+    def _financial_request(self, mode):
+        selected = [item.data(Qt.ItemDataRole.UserRole) for item in self.firm_list.selectedItems()]
+        actor = self.pracownik_id
+        if mode == RECEIVABLES_MODE:
+            return lambda: receivables_report(selected, actor)
+        end_month = self.pricing_end.currentText()
+        return lambda: client_pricing_report(selected, end_month, actor)
+
+    def _refresh_receivables(self):
+        if self.mode_combo.currentText() == RECEIVABLES_MODE:
+            self._generate_report_async()
+
+    def _render_financial(self, mode, result):
+        self.report_status.setText(self.financial_report.render(mode, result))
 
     def _generate_report_async(self):
         self._generate_report(background=True)
@@ -394,7 +459,10 @@ class ReportsPage(QWidget):
     def _generate_report(self, background=False):
         mode = self.mode_combo.currentText()
         actor_id = self.pracownik_id
-        if mode == DAILY_MODE:
+        if mode in FINANCIAL_MODES:
+            work = self._financial_request(mode)
+            render = lambda result: self._render_financial(mode, result)
+        elif mode == DAILY_MODE:
             request = self._daily_request()
             if request is None:
                 return
@@ -421,9 +489,13 @@ class ReportsPage(QWidget):
                 render = lambda data: self._render_mixed(data, selected, months)
         if background:
             self.report_status.setText("Przygotowywanie raportu…")
-            self._report_jobs.submit(work, render, lambda exc: QMessageBox.warning(self, "Raport", str(exc)))
+            self._report_jobs.submit(work, render, self._report_failed)
         else:
             render(work())
+
+    def _report_failed(self, exc):
+        self.report_status.setText('Nie udało się wygenerować raportu.')
+        QMessageBox.warning(self, 'Raport', str(exc))
 
     def _reportable_employees(self):
         from app.remote.screen_data import reportable_employees
@@ -965,7 +1037,9 @@ class ReportsPage(QWidget):
         try:
             mode = self.mode_combo.currentText()
             actor = self.pracownik_id
-            if mode == DAILY_MODE:
+            if mode in FINANCIAL_MODES:
+                request = self._financial_request(mode)
+            elif mode == DAILY_MODE:
                 request = self._daily_request()
                 if request is None:
                     return
@@ -1011,7 +1085,11 @@ class ReportsPage(QWidget):
                 return
             def work():
                 from app.reports.excel_export import write_report
-                write_report(filepath, title, headers, rows())
+                if mode in FINANCIAL_MODES:
+                    columns, records, sheets = financial_export(request(), mode, format_hours)
+                    write_report(filepath, mode, columns, records, sheets=sheets)
+                else:
+                    write_report(filepath, title, headers, rows())
                 return filepath
             if background:
                 self._export_jobs.submit(work, self._export_finished, self._export_failed)

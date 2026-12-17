@@ -465,18 +465,21 @@ def _live_work(conn, firma_ids: List[int], months: List[str], skip: set) -> List
     return result
 
 
-def _live_invoices(conn, firma_ids: List[int], months: List[str], skip: set) -> List[Dict[str, Any]]:
+def _live_invoices(conn, firma_ids: List[int], months: List[str], skip: set, *,
+                   issued_only=False) -> List[Dict[str, Any]]:
     """Pozycje faktur (robocze i wystawione) utworzone w programie, bez anulowanych i proform."""
     import json
 
     ph_f = ",".join("%s" for _ in firma_ids)
     ph_m = ",".join("%s" for _ in months)
+    accepted = ("fa.status = 'wystawiona' AND fa.rodzaj IN ('faktura', 'korekta')"
+                if issued_only else "fa.rodzaj = 'faktura'")
     rows = conn.execute(
         f"""
         SELECT fa.firma_id, {company_label_sql('f')} AS kontrahent, fa.miesiac, fa.pozycje_json
         FROM faktury fa JOIN firmy f ON f.id = fa.firma_id
         WHERE fa.firma_id IN ({ph_f}) AND fa.miesiac IN ({ph_m})
-          AND fa.rodzaj = 'faktura' AND fa.cancelled_at IS NULL
+          AND {accepted} AND fa.cancelled_at IS NULL
         """,
         [*firma_ids, *months],
     ).fetchall()
@@ -514,6 +517,11 @@ def build_profitability_report(
     months = [m for m in months if int(m[:4]) >= MIN_YEAR]
     if not firma_ids or not months:
         return []
+    rows, _, _ = _profitability_data(firma_ids, months)
+    return rows
+
+
+def _profitability_data(firma_ids, months, *, issued_only=False):
     ph_f = ",".join("%s" for _ in firma_ids)
     ph_m = ",".join("%s" for _ in months)
     conn = get_conn()
@@ -530,14 +538,23 @@ def build_profitability_report(
         ph_y = ",".join("%s" for _ in years)
         invoices = [dict(r) for r in conn.execute(
             f"""
-            SELECT i.firma_id, {company_label_sql('f')} AS kontrahent, i.miesiac, i.rodzaj, i.wartosc_netto
+            SELECT i.firma_id, {company_label_sql('f')} AS kontrahent, i.miesiac, i.rodzaj, i.wartosc_netto, i.waluta
             FROM import_faktury_pozycje i JOIN firmy f ON f.id = i.firma_id
             WHERE i.firma_id IN ({ph_f}) AND substr(i.miesiac, 1, 4) IN ({ph_y})
             """,
             [*firma_ids, *years],
         ).fetchall()]
         work += _live_work(conn, firma_ids, months, {(w["firma_id"], w["miesiac"]) for w in work})
-        invoices += _live_invoices(conn, firma_ids, months, {(i["firma_id"], i["miesiac"]) for i in invoices})
+        all_months = sorted({m for y in years for m in (f"{y}-{n:02d}" for n in range(1, 13))} | set(months))
+        imported_months = {(i["firma_id"], i["miesiac"]) for i in invoices}
+        foreign_currency = set()
+        if issued_only:
+            # Bez kursu nie można porównywać przychodów w walucie obcej z kosztami w PLN.
+            foreign_currency = {i["firma_id"] for i in invoices
+                                if (i["waluta"] or "PLN").strip().upper() not in ("", "PLN")}
+            invoices = [i for i in invoices if i["firma_id"] not in foreign_currency]
+        invoices += _live_invoices(conn, firma_ids, all_months if issued_only else months,
+                                   imported_months, issued_only=issued_only)
         start, end = month_bounds(min(months))[0], month_bounds(max(months))[1]
         counts: Dict[tuple, int] = {
             ("ksiegowosc", r["firma_id"], r["miesiac"]): int(r["ile"])
@@ -569,7 +586,6 @@ def build_profitability_report(
         from app.reports.document_counts_xlsx import imported_document_counts
         for (fid, month), value in imported_document_counts(conn, firma_ids, months).items():
             counts[("ksiegowosc", fid, month)] = value
-        all_months = sorted({m for y in years for m in (f"{y}-{n:02d}" for n in range(1, 13))} | set(months))
         for (fid, month), total in contracts_by_month(conn, firma_ids, all_months).items():
             counts[("kadry", fid, month)] = total
         rates, name_rates = {}, {}
@@ -579,4 +595,4 @@ def build_profitability_report(
         rates.update({name: values[0] for name, values in name_rates.items() if len(values) == 1})
     finally:
         conn.close()
-    return compute_employee_report(work, invoices, rates, counts, months)
+    return compute_employee_report(work, invoices, rates, counts, months), counts, foreign_currency

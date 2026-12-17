@@ -23,7 +23,7 @@ UI_FEATURES = ('contract_register_authorizations', 'dashboard_date_counts', 'sal
                'platnik_information_plan',
                'saldeo_client_emails', 'annual_tax_checking', 'annual_document_limit_check',
                'annual_document_limit_activities', 'company_registers',
-               'bulk_mail_signature', 'chat_page_snapshot')
+               'bulk_mail_signature', 'chat_page_snapshot', 'financial_reports')
 logger = logging.getLogger(__name__)
 
 

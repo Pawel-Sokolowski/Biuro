@@ -26,13 +26,14 @@ class RuleEditor(QGroupBox):
             note.setWordWrap(True)
             form.addRow(note)
         else:
-            note = QLabel('Wysyłka po dzisiejszym imporcie wyciągu albo po wpisaniu dziś ręcznej wpłaty bankowej z wczoraj. '
-                          'Termin z pola „Termin płatności”. Tylko wystawione, nieanulowane faktury '
-                          'i zaliczkowe z dodatnim saldem. Zapłata zatrzymuje przypomnienia.')
+            note = QLabel('Wysyłka po dzisiejszym imporcie wyciągu obejmującego wczoraj lub po wpisaniu dziś '
+                          'ręcznej wpłaty bankowej z wczoraj. Przypomnienia dotyczą wystawionych, nieanulowanych '
+                          'faktur i zaliczek z dodatnim saldem, których termin płatności już minął.')
             note.setWordWrap(True)
             form.addRow(note)
         self.offsets = QLineEdit(', '.join(map(str, rule['offsets'])))
-        self.offsets.setToolTip('0 = w terminie, 2 = dwa dni po terminie. Liczby rozdziel przecinkami.')
+        first_offset = '0 = w terminie' if documents else '0 = najwcześniej dzień po terminie płatności'
+        self.offsets.setToolTip(f'{first_offset}. 2 = dwa dni po terminie. Liczby rozdziel przecinkami.')
         form.addRow('Dni po terminie (np. 0, 2, 3)', self.offsets)
         self.repeat = QSpinBox()
         self.repeat.setRange(0, 365)

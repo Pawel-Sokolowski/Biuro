@@ -15,9 +15,12 @@ przypomnień. Ręczna wysyłka wymaga dostępu pracownika do tego konta.
   Zaznaczenie „Dokumenty dostarczone” zatrzymuje wysyłkę. Dokumenty dotyczą
   poprzedniego miesiąca; po rozpoczęciu kolejnego miesiąca reguła przechodzi
   do kolejnego okresu, bez wysyłania przypomnień o starszych okresach.
-- Płatności: termin pochodzi z faktury. Domyślne dni to `0, 2, 3` (w terminie,
-  dwa i trzy dni po nim), potem co 3 dni. Saldo uwzględnia zarejestrowane
-  płatności i kompensaty. Sprawdzane są wystawione faktury zwykłe i zaliczkowe;
+- Przypomnienia o płatnościach dotyczą faktur z pozostałą kwotą do zapłaty,
+  już po terminie. W dniu wysyłki trzeba wpisać wpłatę bankową z wczoraj lub
+  zaimportować wyciąg MT940 obejmujący wczorajsze operacje. Domyślne odstępy
+  to `0, 2, 3`, potem co 3 dni. Ustawienie `0` pozwala wysłać przypomnienie
+  najwcześniej dzień po terminie. Saldo uwzględnia zarejestrowane płatności
+  i kompensaty. Sprawdzane są wystawione faktury zwykłe i zaliczkowe;
   robocze, proformy, korekty, anulowane i kosz są pomijane. Pełna zapłata zatrzymuje wysyłkę.
 - Każda reguła ma własne dni tygodnia, godzinę w strefie `Europe/Warsaw`, wybór
   wysyłania w polskie święta ustawowe i szablon. Niedozwolone dni przesuwają

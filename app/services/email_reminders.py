@@ -210,7 +210,7 @@ def _unclaimed_targets(conn, kind, now, rule):
         """)
         targets = ((row['id'], str(row['id']), _invoice_due(row['termin_platnosci'])) for row in rows)
     for target_id, key, due in targets:
-        if due is None:
+        if due is None or (kind == 'payments' and due >= now.date()):
             continue
         if due not in by_due:
             by_due[due] = scheduled_slot(due, rule, now)
@@ -269,7 +269,7 @@ def _candidates(conn, kind, now, target_id=None):
             {totals} {PAYMENT_SCOPE} {restriction}""", target)
         for row in rows:
             due = _invoice_due(row['termin_platnosci'])
-            if due is None:
+            if due is None or due >= now.date():
                 continue
             row = _civil_recipient(conn, row, row['firma_id'], 'company_email')
             yield {'target': str(row['id']), **select_payment_recipient(

@@ -70,7 +70,7 @@ class ReminderDeliveryTests(DbTestCase):
     def invoice(self, **overrides):
         values = {'firma_id': self.company, 'reczna': 1, 'miesiac': '2026-10', 'kwota_netto': 100,
                   'kwota_brutto': 123, 'pozycje_json': '[]', 'status': 'wystawiona', 'numer': 'FV/test',
-                  'termin_platnosci': '2026-11-09'}
+                  'termin_platnosci': '2026-11-08'}
         values.update(overrides)
         with get_conn() as conn:
             keys = ','.join(values)
@@ -146,14 +146,15 @@ class ReminderDeliveryTests(DbTestCase):
             conn.execute("INSERT INTO faktury_platnosci (faktura_id, kwota, data_zaplaty, sposob) VALUES (%s, 100, '2026-11-10', 'gotowka')", (invoice,))
         self.assertEqual(run_reminders(at('2026-11-12')), 0)
 
-    def test_same_day_statement_import_allows_payment_reminders(self):
+    def test_only_statement_covering_yesterday_allows_payment_reminders(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
         from app.db.dao_payments import PaymentError, payment_data_ready_on, import_mt940_file
 
         today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
-        self.invoice(termin_platnosci=today.isoformat())
+        yesterday = today - timedelta(days=1)
+        self.invoice(termin_platnosci=yesterday.isoformat())
         self.settings['payments'].update(time='00:00', weekdays=list(range(7)), holidays=True, offsets=[0, 1])
         self.enable('payments')
         now = at(today.isoformat(), 12)
@@ -167,24 +168,49 @@ class ReminderDeliveryTests(DbTestCase):
                     import_mt940_file(statement, 1)
                 self.assertEqual(run_reminders(now), 0)
 
-                statement.write_text(
-                    ':20:STATEMENT1\n:25:PL44105000997603123456789123\n:28C:1/1\n'
-                    ':60F:C261001PLN100,00\n:62F:C261001PLN100,00\n',
-                    encoding='ascii',
-                )
+                empty_statement = (':20:STATEMENT1\n:25:PL44105000997603123456789123\n:28C:1/1\n'
+                                   ':60F:C{day}PLN100,00\n:62F:C{day}PLN100,00\n')
+                older = (yesterday - timedelta(days=1)).strftime('%y%m%d')
+                statement.write_text(empty_statement.format(day=older), encoding='ascii')
+                self.assertEqual(import_mt940_file(statement, 1)['new'], 0)
+                self.assertEqual(run_reminders(now), 0)
+
+                statement.write_text(empty_statement.format(day=yesterday.strftime('%y%m%d')), encoding='ascii')
                 self.assertEqual(import_mt940_file(statement, 1)['new'], 0)
             self.assertEqual(run_reminders(now), 1)
             self.assertEqual(run_reminders(now + timedelta(days=1)), 0)
         self.sender.assert_called_once()
 
-    def test_manual_bank_receipt_for_yesterday_allows_only_unpaid_invoices_today(self):
+    def test_statement_with_yesterday_booking_and_today_closing_allows_reminders(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from app.db.dao_payments import import_mt940_file, payment_data_ready_on
+
+        today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
+        yesterday = today - timedelta(days=1)
+        with TemporaryDirectory() as folder:
+            statement = Path(folder) / 'wyciag.sta'
+            statement.write_text(
+                ':20:STATEMENT1\n:25:PL44105000997603123456789123\n:28C:1/1\n'
+                f':60F:C{yesterday:%y%m%d}PLN0,00\n'
+                f':61:{yesterday:%y%m%d%m%d}C100,00NTRFREF\n:86:Przelew\n'
+                f':62F:C{today:%y%m%d}PLN100,00\n',
+                encoding='ascii',
+            )
+            self.assertEqual(import_mt940_file(statement, 1)['new'], 1)
+        with get_conn() as conn:
+            self.assertTrue(payment_data_ready_on(conn, today))
+
+    def test_manual_bank_receipt_for_yesterday_allows_only_overdue_unpaid_invoices(self):
         from app.db.dao_payments import payment_data_ready_on, record_cash_payment, record_manual_payment
 
         today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
         yesterday = today - timedelta(days=1)
         now = at(today.isoformat(), 12)
-        paid = self.invoice(termin_platnosci=today.isoformat(), numer='FV/paid', eksportowana=1)
-        unpaid = self.invoice(termin_platnosci=today.isoformat(), numer='FV/open', eksportowana=1)
+        paid = self.invoice(termin_platnosci=yesterday.isoformat(), numer='FV/paid', eksportowana=1)
+        unpaid = self.invoice(termin_platnosci=yesterday.isoformat(), numer='FV/open', eksportowana=1)
+        self.invoice(termin_platnosci=today.isoformat(), numer='FV/today')
+        self.invoice(termin_platnosci=(today + timedelta(days=1)).isoformat(), numer='FV/tomorrow')
         self.settings['payments'].update(time='00:00', weekdays=list(range(7)), holidays=True, offsets=[0, 1])
         self.enable('payments')
         record_cash_payment(unpaid, yesterday.isoformat(), '23', 1)
@@ -210,6 +236,24 @@ class ReminderDeliveryTests(DbTestCase):
         self.sender.assert_called_once()
         self.assertIn('FV/open', self.sender.call_args.args[2])
         self.assertIn('100.00 PLN', self.sender.call_args.args[3])
+
+    def test_due_date_extended_during_reservation_prevents_payment_reminder(self):
+        from app.services.manual_reminders import lock_day
+
+        invoice_id = self.invoice()
+        self.enable('payments')
+
+        def lock_and_extend(conn, kind, target, today):
+            lock_day(conn, kind, target, today)
+            with get_conn() as update:
+                update.execute('UPDATE faktury SET termin_platnosci = %s WHERE id = %s',
+                               (today.isoformat(), invoice_id))
+
+        with patch('app.services.manual_reminders.lock_day', side_effect=lock_and_extend):
+            self.assertEqual(run_reminders(at('2026-11-09')), 0)
+        self.sender.assert_not_called()
+        with get_conn() as conn:
+            self.assertIsNone(conn.execute('SELECT id FROM email_reminder_log').fetchone())
 
     def test_removing_payment_readiness_before_smtp_releases_claim(self):
         self.invoice()
@@ -314,8 +358,8 @@ class ReminderDeliveryTests(DbTestCase):
         self.sender.assert_not_called()
 
     def test_batch_stops_at_midnight_and_catches_up_on_next_allowed_day(self):
-        self.invoice(termin_platnosci='2026-11-20', numer='FV/1')
-        self.invoice(termin_platnosci='2026-11-20', numer='FV/2')
+        self.invoice(termin_platnosci='2026-11-19', numer='FV/1')
+        self.invoice(termin_platnosci='2026-11-19', numer='FV/2')
         self.settings['payments'].update(time='23:59', offsets=[0], repeat=0)
         self.enable('payments')
         friday = at('2026-11-20', 23).replace(minute=59)
@@ -339,7 +383,7 @@ class ReminderDeliveryTests(DbTestCase):
     def test_batch_checks_the_day_after_the_final_eligibility_read(self):
         from app.services.email_reminders import _candidates
 
-        self.invoice(termin_platnosci='2026-11-20')
+        self.invoice(termin_platnosci='2026-11-19')
         self.settings['payments'].update(time='23:59', offsets=[0], repeat=0)
         self.enable('payments')
         friday = at('2026-11-20', 23).replace(minute=59)
@@ -356,6 +400,7 @@ class ReminderDeliveryTests(DbTestCase):
 
             with patch('app.services.email_reminders._candidates', side_effect=recheck) as candidates:
                 self.assertEqual(run_reminders(), 0)
+                self.assertEqual(candidates.call_count, 2)
 
         self.sender.assert_not_called()
         self.assertEqual(run_reminders(at('2026-11-23', 23).replace(minute=59)), 1)

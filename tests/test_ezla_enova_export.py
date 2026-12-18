@@ -7,7 +7,7 @@ from unittest.mock import patch
 from tests.base import DbTestCase
 from tests.test_ezla_report import report, certificate
 from app.db.dao_app_settings import set_setting
-from app.integrations.ezla.enova_export import export_reports
+from app.integrations.ezla.enova_export import export_reports, record_import_receipts
 from app.utils.crypto import encrypt_password
 
 
@@ -94,3 +94,47 @@ class EnovaEzlaExportTests(DbTestCase):
         self.save_report(company, report(certificate(status='Anulowane')), needs_review=True)
         result = export_reports(1, {'company_nip':'1112223344','month':'2026-10'})
         self.assertEqual(len(result['reports']), 1)
+
+    def test_checking_distinguishes_downloaded_imported_and_review_documents(self):
+        from app.accounting.ezla_ui import EzlaPreviewPanel
+        from app.integrations.ezla.sync import load_reports
+
+        company = self.make_company(nip='1112223344')
+        key = self.save_report(company, report(certificate(number='1'), certificate(number='2'), certificate(number='3')),
+                               document_count=3)
+        panel = EzlaPreviewPanel(1)
+        self.addCleanup(panel.close)
+        panel.set_remote(load_reports(1, '2018-04'))
+        panel.set_companies([{'id': company, 'nazwa': 'Test'}], '2018-04')
+        self.assertEqual({panel.table.item(row, 8).text() for row in range(3)}, {'Brak potwierdzenia'})
+
+        for index, state in ((0, 'imported'), (1, 'review')):
+            record_import_receipts(1, {'company_nip': '1112223344',
+                                       'documents': [{'report_id': key, 'index': index, 'state': state}]})
+        loaded = load_reports(1, '2018-04')
+        self.assertEqual(loaded['errors'], [])
+        self.assertEqual({key: value['state'] for key, value in loaded['reports'][0]['import_receipts'].items()},
+                         {'0': 'imported', '1': 'review'})
+        panel.set_remote(loaded)
+        panel.set_companies([{'id': company, 'nazwa': 'Test'}], '2018-04')
+        self.assertEqual([panel.table.item(row, 8).text() for row in range(3)],
+                         ['Zaimportowano', 'Do sprawdzenia', 'Brak potwierdzenia'])
+        panel.set_companies([{'id': company, 'nazwa': 'Test'}], '2018-04', only_attention=True)
+        self.assertEqual(panel.table.rowCount(), 2)
+
+    def test_import_confirmation_rejects_foreign_reports_and_invalid_document_positions(self):
+        company = self.make_company(nip='1112223344')
+        other = self.make_company('Other company', nip='9999999999')
+        report_key = self.save_report(company, report(certificate()), document_count=1)
+        foreign_key = self.save_report(other, report(certificate()).replace(b'1112223344', b'9999999999'))
+        data = {'company_nip': '1112223344'}
+        def receipt(key, index=0):
+            return {'report_id': key, 'index': index, 'state': 'imported'}
+        with self.assertRaises(PermissionError):
+            record_import_receipts(1, {**data, 'documents': [receipt(report_key), receipt(foreign_key)]})
+        with self.assertRaises(ValueError):
+            record_import_receipts(1, {**data, 'documents': [receipt(report_key, 1)]})
+        with patch('app.integrations.ezla.enova_export.can', return_value=False), self.assertRaises(PermissionError):
+            record_import_receipts(1, {**data, 'documents': [receipt(report_key)]})
+        from app.integrations.ezla.sync import load_reports
+        self.assertTrue(all(not row['import_receipts'] for row in load_reports(1, '2018-04')['reports']))

@@ -20,11 +20,24 @@ public sealed class TransportTests
             Assert.That(reports.Count, Is.EqualTo(2));
             Assert.That(reports[0].PayerNip, Is.EqualTo("9999999999"));
             Assert.That(reports[1].PayerNip, Is.EqualTo("8888888888"));
+            connection.ConfirmImport("1112223344", new[] { new ImportReceipt(reports[0].Id, 0, "imported") });
         }
         Assert.That(server.Routes, Is.EqualTo(new[] { "/api/v1/login", "/api/v1/enova/ezla", "/api/v1/enova/ezla", "/api/v1/logout" }));
     }
 
-    private sealed class OfficeProtocol : HttpMessageHandler
+    [Test]
+    public void ConfirmImportSendsOnlyReportPositionsAndStatus()
+    {
+        using var server = new OfficeProtocol(importReceipts: true);
+        using (var connection = new BiuroConnection("https://biuro.example.invalid", server))
+        {
+            connection.Login("worker@example.invalid", "synthetic-password");
+            connection.ConfirmImport("1112223344", new[] { new ImportReceipt("test-report", 0, "imported") });
+        }
+        Assert.That(server.Routes, Is.EqualTo(new[] { "/api/v1/login", "/api/v1/enova/ezla/confirm", "/api/v1/logout" }));
+    }
+
+    private sealed class OfficeProtocol(bool importReceipts = false) : HttpMessageHandler
     {
         private const string Token = "synthetic-revocable-session-for-ci-only";
         public List<string> Routes { get; } = new();
@@ -51,13 +64,25 @@ public sealed class TransportTests
                 Assert.That(root.GetProperty("email").GetString(), Is.EqualTo("worker@example.invalid"));
                 Assert.That(root.GetProperty("password").GetString(), Is.EqualTo("synthetic-password"));
                 Assert.That(root.GetProperty("remember").GetBoolean(), Is.False);
-                response = new { token = Token, employee_id = 7, expires_in = 43200 };
+                response = new { token = Token, employee_id = 7, expires_in = 43200,
+                    ui_features = importReceipts ? new[] { "ezla_import_receipts" } : Array.Empty<string>() };
             }
             else
             {
                 Assert.That(request.Headers.Authorization!.Scheme, Is.EqualTo("Bearer"));
                 Assert.That(request.Headers.Authorization.Parameter, Is.EqualTo(Token));
                 if (path == "/api/v1/logout") response = new { ok = true };
+                else if (path == "/api/v1/enova/ezla/confirm")
+                {
+                    Assert.That(root.GetProperty("company_nip").GetString(), Is.EqualTo("1112223344"));
+                    var document = root.GetProperty("documents").EnumerateArray().Single();
+                    Assert.That(document.EnumerateObject().Select(item => item.Name),
+                        Is.EquivalentTo(new[] { "report_id", "index", "state" }));
+                    Assert.That(document.GetProperty("report_id").GetString(), Is.EqualTo("test-report"));
+                    Assert.That(document.GetProperty("index").GetInt32(), Is.Zero);
+                    Assert.That(document.GetProperty("state").GetString(), Is.EqualTo("imported"));
+                    response = new { ok = true };
+                }
                 else
                 {
                     Assert.That(path, Is.EqualTo("/api/v1/enova/ezla"));

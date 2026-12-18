@@ -25,6 +25,8 @@ public sealed class EzlaDocument
     public required string Source { get; init; }
     public required string Fingerprint { get; init; }
     public required string Review { get; init; }
+    public string ReportId { get; init; } = "";
+    public int ReportIndex { get; init; }
     public override string ToString() => "e-ZLA";
 }
 
@@ -49,7 +51,8 @@ public static class ReportReader
         if (declaredCorrections.Length > 0 && (!int.TryParse(declaredCorrections, out int corrections) || corrections != correctionRows))
             throw new InvalidDataException("Raport wykazuje e-ZLA/K bez zgodnych szczegółów. Pobierz pełny raport z Biuro.".Translate());
         var result = new List<EzlaDocument>();
-        foreach (var row in root.Elements().Where(e => e.Name == "dokumentyEzla" || e.Name == "dokumentyEzlaK"))
+        // Match the position in Biuro's report reader, which lists corrections last.
+        foreach (var row in rows.Concat(root.Elements("dokumentyEzlaK")))
         {
             var person = Node(row, "daneUbezpieczonego");
             var identifier = Node(person, "identyfikator");
@@ -111,7 +114,8 @@ public static class ReportReader
             result.Add(new EzlaDocument { Identity = identity, Identifier = id, Number = series + number,
                 Status = status, Start = start, End = end, Issued = issued, Generated = generated, Codes = codes,
                 HospitalStart = hospitalStart, HospitalEnd = hospitalEnd, Source = source,
-                Fingerprint = fingerprint, Review = string.Join(" ", review.Distinct()) });
+                Fingerprint = fingerprint, Review = string.Join(" ", review.Distinct()),
+                ReportId = report.Id, ReportIndex = result.Count });
         }
         return result;
     }

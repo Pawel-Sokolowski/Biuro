@@ -1,4 +1,5 @@
 """Locate labels in owner-drawn Płatnik menus on the local Windows desktop."""
+from itertools import groupby
 from pathlib import Path
 import re
 import unicodedata
@@ -102,7 +103,21 @@ def foreground_owns_control(handle, *, menu_popup=False):
     return False
 
 
-def read_control(control, engine):
+def keyboard_focus_within(handle):
+    from ctypes import byref, sizeof
+
+    import win32gui
+    from pywinauto.win32functions import GetGUIThreadInfo
+    from pywinauto.win32structures import GUITHREADINFO
+
+    info = GUITHREADINFO()
+    info.cbSize = sizeof(info)
+    if not GetGUIThreadInfo(0, byref(info)) or not info.hwndFocus:
+        return False
+    return info.hwndFocus == handle or bool(win32gui.IsChild(handle, info.hwndFocus))
+
+
+def read_control(control, engine, *, numeric=False):
     import win32gui
 
     if not foreground_is(control.process_id()) or not win32gui.IsWindowVisible(control.handle):
@@ -114,12 +129,59 @@ def read_control(control, engine):
               for y in (top + 4, (top + bottom) // 2, bottom - 5))
     if not all(control_has_point(control, point, for_read=True) for point in probes):
         return []
+    if numeric:
+        from tesserocr import PSM
+
+        previous_mode = engine.GetPageSegMode()
+        previous_whitelist = engine.GetVariableAsString('tessedit_char_whitelist') or ''
+        engine.SetPageSegMode(PSM.SINGLE_LINE)
+        engine.SetVariable('tessedit_char_whitelist', '0123456789-')
     try:
         lines, scale = _capture_lines(bounds, engine)
     except (RuntimeError, ValueError):
         return []
+    finally:
+        if numeric:
+            engine.SetPageSegMode(previous_mode)
+            engine.SetVariable('tessedit_char_whitelist', previous_whitelist)
     return [[(word, (left + x // scale, top + y // scale, max(1, w // scale), max(1, h // scale)))
              for word, (x, y, w, h) in line] for line in lines]
+
+
+def selected_row_point(grid):
+    """Locate one highlighted row in an active, owner-drawn Win32 grid."""
+    import win32api
+    import win32con
+    import win32gui
+    from PIL import ImageGrab
+
+    if not foreground_owns_control(grid.handle) or not win32gui.IsWindowVisible(grid.handle):
+        return None
+    left, top, right, bottom = win32gui.GetWindowRect(grid.handle)
+    width = right - left
+    if not (64 <= width <= 4096 and 20 <= bottom - top <= 1200):
+        return None
+    # Sample across the first part of the row so foreground text cannot hide
+    # the system highlight color at any one sample position.
+    start = left + width // 8
+    samples = (0, width // 8, width // 4)
+    colorref = win32api.GetSysColor(win32con.COLOR_HIGHLIGHT)
+    highlight = tuple((colorref >> shift) & 255 for shift in (0, 8, 16))
+    try:
+        image = ImageGrab.grab(bbox=(start, top, start + samples[-1] + 1, bottom), all_screens=True)
+    except OSError:
+        return None
+    with image:
+        pixels = image.load()
+        highlighted = (sum(pixels[x, y][:3] == highlight for x in samples) >= 2 for y in range(image.height))
+        y = top
+        points = []
+        for selected, band in groupby(highlighted):
+            height = sum(1 for _ in band)
+            if selected and height >= 4:
+                points.append((start, y + height // 2))
+            y += height
+    return points[0] if len(points) == 1 and control_has_point(grid, points[0]) else None
 
 
 def click_on_control(control, point, *, double=False):

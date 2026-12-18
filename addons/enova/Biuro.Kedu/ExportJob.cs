@@ -64,6 +64,7 @@ public static class ExportJob
             & new FieldCondition.Less("Okres.To", new Soneta.Types.Date(end.Year, end.Month, end.Day));
 
         var directory = Path.Combine(share, "outbox", companyNip);
+        var archive = Path.Combine(share, "zaimportowane", companyNip);
         Directory.CreateDirectory(directory);
         int published = 0;
         int skipped = 0;
@@ -92,13 +93,23 @@ public static class ExportJob
                 string canonical = string.Join("\n", root.Elements().Where(e => e.Name != KeduNamespace + "naglowek.KEDU")
                     .Select(e => e.ToString(SaveOptions.DisableFormatting)));
                 var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
-                string destination = Path.Combine(directory, hash + ".xml");
-                if (File.Exists(destination))
+                string filename = hash + ".xml";
+                string destination = Path.Combine(directory, filename);
+                string imported = Path.Combine(archive, filename);
+                if (File.Exists(destination) || File.Exists(imported))
+                {
+                    unchanged++;
                     continue;
+                }
                 string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
                 try
                 {
                     File.WriteAllText(temporary, xml, new UTF8Encoding(false));
+                    if (File.Exists(imported))
+                    {
+                        unchanged++;
+                        continue;
+                    }
                     try
                     {
                         File.Move(temporary, destination);

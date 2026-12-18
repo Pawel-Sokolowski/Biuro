@@ -88,10 +88,17 @@ class KeduReceiverTests(TestCase):
     def test_revoked_mapping_and_unrecognised_payer_are_not_staged(self):
         (self.outbox / 'partner.xml').write_bytes(xml())
         scan(self.share, self.local, '5.7')
-        self.routes['companies'][COMPANY] = {'database': 'Baza_SC', 'payers': [OTHER], 'symbols': {OTHER: 'Jan'}}
+        # A registered partnership that files for employees is a separate payer.
+        # Its valid NIP must never stand in for the partner's missing mapping.
+        self.routes['companies'][COMPANY] = {
+            'database': 'Baza_SC', 'payers': [COMPANY, OTHER], 'symbols': {COMPANY: 'Spółka', OTHER: 'Jan'},
+        }
         self.write_routes()
-        self.assertEqual(scan(self.share, self.local, '5.7')[0]['state'], 'do_sprawdzenia')
-        self.assertEqual(list((self.local / 'do_importu').glob('*.xml')), [])
+        (self.outbox / 'employees.xml').write_bytes(xml(payer=COMPANY))
+        rejected, employees = scan(self.share, self.local, '5.7')
+        self.assertEqual(rejected['state'], 'do_sprawdzenia')
+        self.assertEqual((employees['payer'], employees['symbol'], employees['state']), (COMPANY, 'Spółka', 'gotowy'))
+        self.assertEqual([path.name for path in (self.local / 'do_importu').glob('*.xml')], [employees['file']])
 
     def test_correction_is_separate_and_dtd_is_rejected(self):
         (self.outbox / 'original.xml').write_bytes(xml())

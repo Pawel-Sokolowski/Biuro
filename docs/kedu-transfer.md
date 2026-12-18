@@ -34,6 +34,13 @@ i wyświetla lokalny log zadania.
 2. Na workerze Biuro ustaw `BIO_KEDU_ROUTE_SHARE` na ścieżkę tego udziału. Włączone zadanie Płatnika odświeża `routes.json` z zapisanych powiązań Enovy i aktualnego katalogu płatników Płatnika. Pierwszy zapis z repozytorium można też uruchomić przez `python -m app.integrations.platnik.kedu_routes '\\serwer\KEDU'` z bieżącą konfiguracją workera.
 3. **Uzupełnij brakujące dane wszystkich firm z rejestrów** pobiera dane spółki cywilnej z GUS i potwierdzone powiązania wspólników z CEIDG po NIP-ie spółki. Dla każdej kartoteki w Płatniku Biuro używa NIP-u płatnika. Jeden źródłowy NIP i jedna baza spółki w Enovie mogą więc odpowiadać kilku kartotekom Płatnika. Brak kartoteki lub niejednoznaczność wykluczają płatnika z mapowania.
 
+Własne składki wspólnika trafiają do jego kartoteki w Płatniku według NIP-u
+wspólnika zapisanego w DRA. Przy eksporcie jego deklaracji NIP spółki wskazuje
+bazę źródłową Enovy. Jeżeli spółka rozlicza pracowników lub zleceniobiorców,
+jej deklaracja za ubezpieczonych stanowi osobny zestaw z NIP-em spółki. Jeżeli
+brakuje jednoznacznego powiązania wspólnika z kartoteką Płatnika, jego zestaw
+pozostaje poza importem, nawet gdy kartoteka spółki istnieje.
+
 ## Enova VM
 
 Po rozpakowaniu pierwszej paczki uruchom `Install-EnovaKedu.ps1 -AddonsDirectory <katalog> -Share <ścieżka-UNC>` w PowerShell z uprawnieniami administratora. Dodatek wymaga enova365 2512.11.13. Wskaż katalog dodatków ładowany również przez usługę Harmonogramu. Uruchom ponownie procesy enova i Harmonogramu po instalacji, żeby wczytały dodatek i ścieżkę logu.
@@ -59,7 +66,9 @@ Program sprawdza aktualny symbol płatnika i wprowadza ścieżkę do jednego pli
 ### Próba importu według NIP-u w jednej sesji
 
 W testowej bazie Płatnika na MSSQL przygotuj dwie istniejące kartoteki i dwa
-osobne pliki KEDU. Sprawdź przed próbą, czy tych deklaracji jeszcze nie ma.
+osobne pliki KEDU. Przy próbie dla spółki cywilnej użyj deklaracji własnych
+składek dwóch wspólników z tej samej bazy Enovy. Sprawdź przed próbą, czy tych
+deklaracji jeszcze nie ma.
 
 1. Z otwartym i zalogowanym Płatnikiem uruchom `dist\PlatnikWizardCapture.exe`.
 2. W Płatniku otwórz **Import dokumentów** z menu. Wczytaj pliki kolejno w tej

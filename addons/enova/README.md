@@ -22,6 +22,12 @@ Licencja HZ i działająca usługa SonetaServer pozwalają uruchamiać import be
 3. Po udanym podglądzie włącz utworzony harmonogram w Opcjach enova. Usługa i jej operator muszą mieć uprawnienia do odczytu pracowników oraz dodawania nieobecności. Jedna wskazana instancja HZ zapobiega zbędnym równoległym pobraniom. Blokada systemowa obejmuje jeden host; stałe GUID-y nieobecności dają dodatkową ochronę przed równoczesnym dodaniem tego samego odcinka z dwóch hostów (konflikt zapisu wymaga ponowienia).
 4. Ustaw pobieranie raportów workera Biuro wcześniej niż import HZ. HZ przetwarza bieżący i dwa poprzednie miesiące oraz raporty wymagające wyjaśnienia. Dla starszych zaległości użyj importu ręcznego. Raporty są stronicowane, sumy SHA-256 weryfikowane, całość jest pobierana przed zmianami w enova.
 
+Po zapisaniu nieobecności dodatek przekazuje potwierdzenia do **Kadry → Sprawdzanie → e-ZLA**.
+Kolumna **Import w enova** pokazuje potwierdzenie istniejącej lub dodanej nieobecności,
+pozycje do sprawdzenia i dokumenty bez potwierdzenia. Jeżeli wysyłka potwierdzenia
+nie powiedzie się po zapisie w enova, następny przebieg ponownie porówna nieobecności
+i prześle wynik. Wymaga aktualnego serwera Biuro i obu bibliotek dodatku.
+
 Punkt wejścia dla własnej istniejącej definicji HZ: `Biuro.Ezla.EzlaJob.Run(Session)`. Definicja utworzona przez instalator zawiera wyłącznie wywołanie tej metody. Wymaga zweryfikowania uruchomienia w używanej instalacji SonetaServer; CI nie zastępuje próby na rzeczywistej bazie enova i posiadanych licencjach.
 
 ## Reguły importu i ograniczenia

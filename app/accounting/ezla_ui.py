@@ -1,4 +1,4 @@
-"""All-company e-ZLA report, backed by local XML previews, never an Enova import."""
+"""e-ZLA source reports and confirmations returned by the Enova importer."""
 from app.utils.frozen_table import FrozenFirstColumnTable
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
@@ -35,9 +35,9 @@ class EzlaPreviewPanel(QWidget):
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setWordWrap(True)
         layout.addWidget(self.summary)
-        self.table = FrozenFirstColumnTable(0, 9)
+        self.table = FrozenFirstColumnTable(0, 10)
         self.table.setHorizontalHeaderLabels(['Firma', 'Pracownik z XML', 'Identyfikator (ukryty)',
-            'Dokument', 'Status ZUS', 'Data wystawienia', 'Od', 'Do', 'Do sprawdzenia / import'])
+            'Dokument', 'Status ZUS', 'Data wystawienia', 'Od', 'Do', 'Import w enova', 'Uwagi'])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -46,7 +46,7 @@ class EzlaPreviewPanel(QWidget):
         note = QLabel('Zestawienie raportów pobranych przez worker ZUS oraz lokalnie wczytanych XML. '
                       'Raporty z ZUS są zapisane w bazie w postaci zaszyfrowanej; lokalne XML nie są zapisywane. '
                       'Import wykonuje dodatek Biuro e-ZLA w enova, ręcznie lub przez Harmonogram Zadań. '
-                      'Status ZUS w tym panelu nie potwierdza zapisu nieobecności w enova. '
+                      'Potwierdzenie pojawia się po zapisaniu lub sprawdzeniu nieobecności przez dodatek. '
                       'Anulowania i korekty wymagają odrębnej obsługi.')
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -111,60 +111,70 @@ class EzlaPreviewPanel(QWidget):
                 status = 'Błąd pobierania ZUS' if failed else ('Brak raportów dla miesiąca' if sync.get('last_success') else 'Nie wczytano raportu XML')
                 review = failure or ('Brak dokumentów w pobranych raportach; nie potwierdza kompletności ZUS' if sync.get('last_success') else 'Brak danych z ZUS')
                 info = 'Ostatnie poprawne sprawdzenie: ' + str(sync.get('last_success') or '—')
-                records.append((company, None, status, review, info))
+                records.append((company, None, status, '—', review, info))
                 continue
             loaded += 1
             report_notes = '; '.join(dict.fromkeys(note for result in reports for note in result['report'].issues))
-            seen, visible = {}, []
-            for result in reports:
-                for certificate in result['report'].certificates:
+            seen, visible = set(), []
+            for result in sorted(reports, key=lambda report: (report['report'].generated_at,
+                                                             report.get('fetched_at', '')), reverse=True):
+                receipts = result.get('import_receipts', {})
+                for index, certificate in enumerate(result['report'].certificates):
                     key = (certificate.employee_name, certificate.employee_id, certificate.identifier_type,
                            certificate.series, certificate.number, certificate.status, certificate.issued_at,
                            certificate.start, certificate.end, tuple(certificate.issues))
                     if key in seen:
                         continue
-                    seen[key] = True
+                    seen.add(key)
                     if self.period and not certificate.issues:
                         start, end = month_bounds(self.period)
                         if certificate.end < start or certificate.start >= end:
                             continue
-                    visible.append((certificate, result))
+                    visible.append((certificate, result, receipts.get(str(index), {})))
             if not visible:
                 if not self.only_attention or report_notes:
                     stamp = max(result['report'].generated_at for result in reports)
                     records.append((company, None, 'Raport wymaga sprawdzenia' if report_notes else 'Brak pozycji w raporcie dla miesiąca',
-                                    report_notes or 'Nie oznacza potwierdzenia kompletności danych ZUS', f'Ostatni wczytany raport: {stamp}'))
+                                    '—', report_notes or 'Nie oznacza potwierdzenia kompletności danych ZUS', f'Ostatni wczytany raport: {stamp}'))
                 continue
-            for certificate, result in visible:
-                if self.only_attention and not failed and not certificate.issues and certificate.status == 'Wystawione' and not report_notes:
+            for certificate, result, receipt in visible:
+                imported = receipt.get('state') == 'imported'
+                attention = not imported or failed or certificate.issues or certificate.status != 'Wystawione' or report_notes
+                if self.only_attention and not attention:
                     continue
+                import_status = {'imported': 'Zaimportowano', 'review': 'Do sprawdzenia'}.get(receipt.get('state'), 'Brak potwierdzenia')
                 database = result.get('database') or 'Dodatek wybiera bazę po NIP firmy'
-                info = f"NIP: {result['report'].nip}; baza Enovy: {database}; raport: {result['report'].generated_at}"
-                records.append((company, certificate, '', certificate.review + ('; ' + report_notes if report_notes else '') + ('; ' + failure if failed else ''), info))
+                info = f"NIP {result['report'].nip} · Baza Enovy {database} · Raport {result['report'].generated_at}"
+                if receipt.get('checked_at'):
+                    info += f" · Status importu zapisano {receipt['checked_at']}"
+                source_review = certificate.review if certificate.issues or certificate.status != 'Wystawione' else ''
+                review = ' · '.join(filter(None, (source_review, report_notes, failure)))
+                records.append((company, certificate, '', import_status, review or '—', info))
         self.table.setRowCount(len(records))
-        for row, (company, certificate, status, review, info) in enumerate(records):
+        for row, (company, certificate, status, import_status, review, info) in enumerate(records):
             company_name = short_company_display_name(company)
             if certificate:
                 values = [company_name, certificate.employee_name,
                           certificate.identifier_type + ': ' + certificate.masked_identifier,
                           certificate.series + ' ' + certificate.number, certificate.status,
-                          certificate.issued_at, certificate.start, certificate.end, review]
+                          certificate.issued_at, certificate.start, certificate.end, import_status, review]
             else:
-                values = [company_name, '—', '—', '—', status, '—', '—', '—', review]
+                values = [company_name, '—', '—', '—', status, '—', '—', '—', import_status, review]
             for column, value in enumerate(values):
                 item = SortableItem(str(value))
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 item.setToolTip(info)
                 if column==0:
                     item.setData(Qt.ItemDataRole.UserRole,company['id'])
-                if column in (4, 8) and (not certificate or certificate.issues or certificate.status != 'Wystawione'):
+                if ((column in (4, 9) and (not certificate or certificate.issues or certificate.status != 'Wystawione'))
+                        or (column == 8 and certificate and import_status != 'Zaimportowano')):
                     item.setBackground(QColor('#fef3c7'))
                     item.setForeground(QColor('#92400e'))
                 self.table.setItem(row, column, item)
         apply_header_sort(self.table)
         self.table.resizeColumnsToContents()
         message = (f'Firmy: {len(self.companies)}; z wczytanym raportem: {loaded}; bez raportu: {len(self.companies) - loaded}. '
-                   'Podgląd raportów ZUS; wynik importu sprawdź w enova lub logu Harmonogramu Zadań.')
+                   'Wynik importu pochodzi z potwierdzenia dodatku enova.')
         errors = self.remote_errors + self.errors
         if errors:
             message += '\n' + '\n'.join(errors)

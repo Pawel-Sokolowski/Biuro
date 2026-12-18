@@ -132,7 +132,7 @@ def _run_sync(*, today=None, stop=None, company_ids=None):
                                     continue
                                 months, review = _metadata(parsed)
                                 value = {'nip': nip, 'generated_at': report.generated_at, 'fetched_at': stamp,
-                                         'months': months, 'needs_review': review,
+                                         'months': months, 'needs_review': review, 'document_count': len(parsed.certificates),
                                          'xml_enc': encrypt_password(base64.b64encode(report.xml).decode('ascii'))}
                                 _write(conn, key, value)
                                 payer_added += 1
@@ -192,9 +192,11 @@ def load_reports(actor_id, month):
         # subset before JSON casts; a JOIN/WHERE alone does not fix evaluation order.
         rows = conn.execute(f'''WITH selected_reports AS MATERIALIZED (
             SELECT f.id,{company_label_sql('f')} AS nazwa,
-                   f.nip,f.forma_dzialalnosci,a.klucz AS report_key,a.wartosc
+                   f.nip,f.forma_dzialalnosci,a.klucz AS report_key,a.wartosc,receipt.wartosc AS import_receipts
             FROM firmy f JOIN app_settings a
               ON a.klucz='ezla_report_' || f.id::text || '_' || right(a.klucz,64)
+            LEFT JOIN app_settings receipt
+              ON receipt.klucz='ezla_import_' || f.id::text || '_' || right(a.klucz,64)
             WHERE f.id=ANY(%s)
         ) SELECT * FROM selected_reports
           WHERE (wartosc::jsonb->'months') ? %s
@@ -213,7 +215,9 @@ def load_reports(actor_id, month):
                 raise ServiceError('payer')
             databases = [source['database'] for source in sources if normalize_nip(source['nip']) == normalize_nip(row['nip'])]
             reports.append({'report': parsed, 'company': {'id': row['id'], 'nazwa': row['nazwa'], 'nip': row['nip']},
-                            'database': databases[0] if len(databases) == 1 else ''})
+                            'database': databases[0] if len(databases) == 1 else '',
+                            'fetched_at': metadata.get('fetched_at', ''),
+                            'import_receipts': json.loads(row['import_receipts'] or '{}')})
         except Exception:
             errors.append(f"Firma {row['id']}: nie udało się odczytać zapisanego raportu. Sprawdź wspólny klucz i NIP firmy.")
     return {'reports': reports, 'errors': list(dict.fromkeys(errors))}

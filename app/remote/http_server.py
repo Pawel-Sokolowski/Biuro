@@ -13,7 +13,7 @@ from app.remote.service import OfficeService, _limit
 from app.remote.state import service_scope
 
 MAX_BODY = 48*1024*1024
-UI_FEATURES = ('contract_register_authorizations', 'dashboard_date_counts', 'saldeo_run_now',
+UI_FEATURES = ('contract_register_authorizations', 'dashboard_date_counts', 'saldeo_run_now', 'ezla_import_receipts',
                'mail_sidebar_snapshot', 'calendar_view_snapshot', 'checking_run_now', 'checking_request_status',
                'invoice_selection', 'bulk_mail_history', 'file_release', 'company_form_snapshot',
                'bulk_mail_document_deadline', 'bulk_mail_individual_delivery', 'document_reminders_bcc',
@@ -69,7 +69,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.connection.settimeout(20)
             public_routes = {'/api/v1/login','/api/v1/reset','/api/v1/redeem'}
-            private_routes = {'/api/v1/session','/api/v1/logout','/api/v1/operations','/api/v1/jobs','/api/v1/files','/api/v1/download','/api/v1/enova/ezla'}
+            private_routes = {'/api/v1/session','/api/v1/logout','/api/v1/operations','/api/v1/jobs','/api/v1/files','/api/v1/download','/api/v1/enova/ezla',
+                              '/api/v1/enova/ezla/confirm'}
             if self.path not in public_routes|private_routes:
                 self._answer(404,{'message':'Nieznana operacja.'})
                 return
@@ -155,6 +156,10 @@ class Handler(BaseHTTPRequestHandler):
                 from app.integrations.ezla.enova_export import export_reports
                 with service_scope():
                     result = export_reports(actor,value)
+            elif self.path=='/api/v1/enova/ezla/confirm':
+                from app.integrations.ezla.enova_export import record_import_receipts
+                with service_scope():
+                    result = record_import_receipts(actor,value)
             elif self.path=='/api/v1/operations':
                 result = service.submit(token,value,actor=actor)
             elif self.path=='/api/v1/jobs':

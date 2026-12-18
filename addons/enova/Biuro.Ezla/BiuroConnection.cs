@@ -15,6 +15,7 @@ public sealed class BiuroConnection : IDisposable
 {
     private readonly HttpClient http;
     private string? token;
+    private bool acceptsImportReceipts;
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
     public BiuroConnection(string address) : this(ValidateAddress(address),
         new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { }
@@ -42,6 +43,7 @@ public sealed class BiuroConnection : IDisposable
         var result = Post<LoginResponse>("api/v1/login", new { email, password, remember = false });
         if (string.IsNullOrEmpty(result.Token)) throw new InvalidDataException("Brak sesji Biuro.".Translate());
         token = result.Token;
+        acceptsImportReceipts = result.Features?.Contains("ezla_import_receipts", StringComparer.Ordinal) == true;
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
@@ -82,6 +84,16 @@ public sealed class BiuroConnection : IDisposable
         return reports.Values.ToArray();
     }
 
+    public void ConfirmImport(string companyNip, IEnumerable<ImportReceipt> documents)
+    {
+        if (!acceptsImportReceipts) return;
+        foreach (var batch in documents.Chunk(1000))
+        {
+            var result = Post<ConfirmationResponse>("api/v1/enova/ezla/confirm", new { company_nip = companyNip, documents = batch });
+            if (!result.Ok) throw new InvalidDataException("Serwer Biuro nie potwierdził przyjęcia statusu e-ZLA.".Translate());
+        }
+    }
+
     private T Post<T>(string path, object value)
     {
         // The office host requires a known Content-Length and rejects chunked
@@ -105,7 +117,9 @@ public sealed class BiuroConnection : IDisposable
         finally { token = null; http.Dispose(); }
     }
 
-    private sealed record LoginResponse(string Token);
+    private sealed record LoginResponse(string Token,
+        [property: JsonPropertyName("ui_features")] string[]? Features);
+    private sealed record ConfirmationResponse(bool Ok);
     private sealed record ReportPage(int Schema, [property: JsonPropertyName("company_nip")] string CompanyNip,
         string Month, SourceReport[] Reports, string? Next);
 }
@@ -115,3 +129,8 @@ public sealed record SourceReport(string Id, string Sha256,
 {
     public override string ToString() => "Raport e-ZLA";
 }
+
+public sealed record ImportReceipt(
+    [property: JsonPropertyName("report_id")] string ReportId,
+    [property: JsonPropertyName("index")] int Index,
+    [property: JsonPropertyName("state")] string State);

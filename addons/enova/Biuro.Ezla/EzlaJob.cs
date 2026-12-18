@@ -49,7 +49,8 @@ public static class EzlaJob
             var reports = connection.Download(nip, months);
             log.WriteLine("Pobrano raporty: {0}. Sprawdzanie dokumentów i pracowników.".TranslateFormat(reports.Count));
             // Read all pages/statuses before any database modification.
-            var documents = ReportReader.SelectMonths(reports.SelectMany(ReportReader.Read), from, to);
+            var sourceDocuments = reports.SelectMany(ReportReader.Read).ToArray();
+            var documents = ReportReader.SelectMonths(sourceDocuments, from, to);
             if (preview) return AbsenceImporter.Import(session, documents, definition, true);
             IReadOnlyList<ImportLine> lines;
             using (var transaction = session.Logout(true))
@@ -60,6 +61,19 @@ public static class EzlaJob
             session.Save(); // Save conflicts propagate: never report success after a failed write.
             log.WriteLine("Import e-ZLA: raporty {0}, dokumenty {1}, dodane odcinki nieobecności {2}, wymagają sprawdzenia {3}.".TranslateFormat(
                 reports.Count, lines.Count, lines.Sum(l => l.Added), lines.Count(l => l.NeedsReview)));
+            // Report only after Save succeeded. The next run can confirm rows already present after a transport failure.
+            var results = documents.Zip(lines).ToDictionary(pair => pair.First.Identity);
+            var receipts = sourceDocuments
+                .Where(doc => results.TryGetValue(doc.Identity, out var result) && result.First.Fingerprint == doc.Fingerprint)
+                .Select(doc => new ImportReceipt(doc.ReportId, doc.ReportIndex,
+                    results[doc.Identity].Second.NeedsReview ? "review" : "imported"));
+            try { connection.ConfirmImport(nip, receipts); }
+            catch (Exception error) when (error is HttpRequestException or UnauthorizedAccessException or InvalidDataException
+                or IOException or System.Text.Json.JsonException or OperationCanceledException)
+            {
+                log.WriteLine("Zakończono zapis w enova. Potwierdzenie w Biuro zostanie ponowione przy następnym imporcie.".Translate());
+                throw new InvalidOperationException("Nie zapisano potwierdzenia importu e-ZLA w Biuro.".Translate(), error);
+            }
             return lines;
         }
         finally { mutex.ReleaseMutex(); }

@@ -1,8 +1,10 @@
 """Versioned, company-bound e-ZLA export for the enova add-on (server only)."""
 import base64
+from datetime import datetime
 import hashlib
 import json
 import re
+from zoneinfo import ZoneInfo
 
 from app.companies.identities import payer_nips
 from app.db.dao_companies import get_partners
@@ -10,7 +12,7 @@ from app.db.dao_conn import get_conn
 from app.db.dao_app_settings import get_setting
 from app.integrations.enova.accounting import require_access
 from app.integrations.enova.document_counts import normalize_nip
-from app.integrations.ezla.report import parse_report
+from app.integrations.ezla.report import MAX_DOCUMENTS, parse_report
 from app.security.authorization import assigned_company_ids, can
 from app.utils.crypto import decrypt_password
 from app.utils.months import month_bounds
@@ -18,35 +20,88 @@ from app.utils.months import month_bounds
 PAGE_BYTES = 16 * 1024 * 1024
 
 
-def export_reports(actor_id, value):
+def _authorized_company(conn, actor_id, nip):
     require_access(actor_id)
     if not can(actor_id, 'can_export_data'):
         raise PermissionError('Brak uprawnienia do eksportu e-ZLA.')
-    nip, month, after = value.get('company_nip'), value.get('month'), value.get('after', '')
     if not isinstance(nip, str) or not re.fullmatch(r'[0-9]{10}', nip):
         raise ValueError('Podaj NIP firmy z bieżącej bazy enova.')
+    candidates = conn.execute('SELECT id,nip,forma_dzialalnosci FROM firmy WHERE id=ANY(%s)',
+                              (list(assigned_company_ids(actor_id)),)).fetchall()
+    companies = []
+    for row in candidates:
+        try:
+            candidate_nip = normalize_nip(row['nip'])
+        except ValueError:
+            # An unrelated, unconfigured company must not break this export.
+            continue
+        if candidate_nip == nip:
+            companies.append(row)
+    if len(companies) != 1:
+        raise PermissionError('NIP nie wskazuje jednej dostępnej firmy w Biuro.')
+    return companies[0]
+
+
+def report_prefix(company_id):
+    return f'ezla_report_{company_id}_'
+
+
+def import_receipt_key(report_key):
+    return 'ezla_import_' + report_key.removeprefix('ezla_report_')
+
+
+def record_import_receipts(actor_id, value):
+    """Persist only outcomes for rows in company-bound reports already stored by Biuro."""
+    documents = value.get('documents')
+    if not isinstance(documents, list) or not 1 <= len(documents) <= 1000:
+        raise ValueError('Nieprawidłowa partia potwierdzeń e-ZLA.')
+    checked_at = datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()
+    with get_conn() as conn:
+        company = _authorized_company(conn, actor_id, value.get('company_nip'))
+        prefix = report_prefix(company['id'])
+        grouped = {}
+        for document in documents:
+            if not isinstance(document, dict):
+                raise ValueError('Nieprawidłowe potwierdzenie e-ZLA.')
+            key, index, state = document.get('report_id'), document.get('index'), document.get('state')
+            if not isinstance(key, str) or not re.fullmatch(re.escape(prefix) + r'[a-f0-9]{64}', key):
+                raise PermissionError('Potwierdzenie nie dotyczy tej firmy w Biuro.')
+            if type(index) is not int or not 0 <= index < MAX_DOCUMENTS or state not in ('imported', 'review'):
+                raise ValueError('Nieprawidłowa pozycja lub status importu e-ZLA.')
+            statuses = grouped.setdefault(key, {})
+            if str(index) in statuses:
+                raise ValueError('Powtórzona pozycja w potwierdzeniu e-ZLA.')
+            statuses[str(index)] = {'state': state, 'checked_at': checked_at}
+
+        reports = conn.execute("""
+            SELECT klucz, wartosc::jsonb->>'document_count' AS document_count
+            FROM app_settings WHERE klucz = ANY(%s)
+        """, (sorted(grouped),)).fetchall()
+        if len(reports) != len(grouped):
+            raise ValueError('Potwierdzenie dotyczy raportu nieobecnego w Biuro.')
+        for row in reports:
+            if row['document_count'] is not None and max(map(int, grouped[row['klucz']])) >= int(row['document_count']):
+                raise ValueError('Potwierdzenie dotyczy pozycji spoza raportu e-ZLA.')
+        payload = {import_receipt_key(key): statuses for key, statuses in grouped.items()}
+        conn.execute("""
+            INSERT INTO app_settings(klucz, wartosc)
+            SELECT key, value::text FROM jsonb_each(%s::jsonb) ORDER BY key
+            ON CONFLICT(klucz) DO UPDATE
+            SET wartosc = (app_settings.wartosc::jsonb || EXCLUDED.wartosc::jsonb)::text
+        """, (json.dumps(payload),))
+    return {'ok': True}
+
+
+def export_reports(actor_id, value):
+    nip, month, after = value.get('company_nip'), value.get('month'), value.get('after', '')
     if not isinstance(month, str):
         raise ValueError('Podaj miesiąc YYYY-MM.')
     month_bounds(month)
     if not isinstance(after, str) or (after and not re.fullmatch(r'ezla_report_[0-9]+_[a-f0-9]{64}', after)):
         raise ValueError('Nieprawidłowy znacznik strony.')
     with get_conn() as conn:
-        candidates = conn.execute(
-            'SELECT id,nip,forma_dzialalnosci FROM firmy WHERE id=ANY(%s)',
-            (list(assigned_company_ids(actor_id)),)).fetchall()
-        companies = []
-        for row in candidates:
-            try:
-                candidate_nip = normalize_nip(row['nip'])
-            except ValueError:
-                # An unrelated, unconfigured company must not break this export.
-                continue
-            if candidate_nip == nip:
-                companies.append(row)
-        if len(companies) != 1:
-            raise PermissionError('NIP nie wskazuje jednej dostępnej firmy w Biuro.')
-        company = companies[0]
-        prefix = f"ezla_report_{company['id']}_"
+        company = _authorized_company(conn, actor_id, nip)
+        prefix = report_prefix(company['id'])
         # Materialize the exact company's subset before casting mixed settings to JSON.
         rows = conn.execute('''WITH reports AS MATERIALIZED (
             SELECT klucz,wartosc FROM app_settings WHERE starts_with(klucz,%s)

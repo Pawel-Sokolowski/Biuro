@@ -126,6 +126,15 @@ def scan(share, local, version):
         raise ValueError('Nieznana wersja mapowania KEDU.')
     manifest = []
     documents = defaultdict(list)
+    inspected = {}
+
+    def inspect(data):
+        # Share validation only for identical bytes within this scan.
+        digest = sha256(data).digest()
+        if digest not in inspected:
+            inspected[digest] = inspect_batch(data, version)
+        return inspected[digest]
+
     for owner, route in routes['companies'].items():
         if not NIP_PATTERN.fullmatch(owner):
             raise ValueError('Nieprawidłowy NIP bazy enova w mapowaniu.')
@@ -134,7 +143,7 @@ def scan(share, local, version):
             raise ValueError('Mapowanie KEDU nie zawiera symboli wszystkich płatników.')
         for path in _published_files(share / 'outbox' / owner):
             try:
-                batch = inspect_batch(load_xml(path), version)
+                batch = inspect(load_xml(path))
                 if batch.payer not in symbols:
                     raise ValueError('Brak przypisania NIP-u płatnika do tej bazy enova.')
             except (ValueError, ET.ParseError) as exc:
@@ -149,25 +158,27 @@ def scan(share, local, version):
     for filename, candidates in sorted(documents.items()):
         company, source, batch, symbol = candidates[0]
         variants = {(owner, entry.digest) for owner, _, entry, _ in candidates}
+        staged = ready / filename
+        archived = local / 'potwierdzone' / filename
         row = {'file': filename, 'owner': company, 'payer': batch.payer, 'symbol': symbol,
                'period': batch.period, 'declaration': batch.declaration}
         if len(variants) > 1:
             row.update(state='do_sprawdzenia', reason='Kilka różnych wersji dokumentu o tym samym identyfikatorze.')
-        elif (local / 'potwierdzone' / filename).is_file():
-            archived = inspect_batch(load_xml(local / 'potwierdzone' / filename), version)
-            row['state'] = 'potwierdzony' if archived == batch else 'do_sprawdzenia'
+        elif archived.is_file():
+            row['state'] = 'potwierdzony' if inspect(load_xml(archived)) == batch else 'do_sprawdzenia'
             if row['state'] == 'do_sprawdzenia':
                 row['reason'] = 'Potwierdzono wcześniej dokument o tym samym identyfikatorze i innej zawartości.'
+        elif staged.is_file():
+            if inspect(load_xml(staged)) == batch:
+                row['state'] = 'gotowy'
+            else:
+                row.update(state='do_sprawdzenia', reason='Lokalny plik oczekujący ma inną zawartość.')
         else:
             content = load_xml(source)
-            if inspect_batch(content, version) != batch:
+            if inspect(content) != batch:
                 raise ValueError('Plik KEDU zmienił się w czasie odczytu. Ponów sprawdzenie.')
-            if (ready / filename).is_file() and inspect_batch(load_xml(ready / filename), version) != batch:
-                row.update(state='do_sprawdzenia', reason='Lokalny plik oczekujący ma inną zawartość.')
-            else:
-                if not (ready / filename).is_file():
-                    atomic_write(ready / filename, content)
-                row['state'] = 'gotowy'
+            atomic_write(staged, content)
+            row['state'] = 'gotowy'
         manifest.append(row)
     valid_files = {row['file'] for row in manifest if row['state'] == 'gotowy'}
     for path in ready.glob('*.xml'):

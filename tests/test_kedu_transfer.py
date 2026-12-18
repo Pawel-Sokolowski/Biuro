@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from app.integrations.platnik.kedu_inbox import SCHEMAS, confirm_import, inspect_batch, scan
 from app.integrations.platnik.kedu_routes import build_routes
-from app.integrations.platnik import gui_kedu
+from app.integrations.platnik import gui_kedu, kedu_inbox
 from app.integrations.platnik.gui_evidence import ReadError
 
 
@@ -84,6 +84,25 @@ class KeduReceiverTests(TestCase):
         self.assertEqual(result[0]['state'], 'do_sprawdzenia')
         self.assertEqual(list((self.local / 'do_importu').glob('*.xml')), [])
         self.assertEqual(len(list((self.local / 'do_sprawdzenia').glob('*.xml'))), 1)
+
+    def test_ready_file_uses_one_share_read_and_one_parse_per_scan(self):
+        source = self.outbox / 'partner.xml'
+        source.write_bytes(xml())
+        row, = scan(self.share, self.local, '5.7')
+        staged = self.local / 'do_importu' / row['file']
+        with (patch.object(kedu_inbox, 'load_xml', wraps=kedu_inbox.load_xml) as load,
+              patch.object(kedu_inbox, 'inspect_batch', wraps=inspect_batch) as inspect):
+            self.assertEqual(scan(self.share, self.local, '5.7'), [row])
+            self.assertEqual([call.args[0] for call in load.call_args_list], [source, staged])
+            self.assertEqual(inspect.call_count, 1)
+
+    def test_changed_source_is_revalidated_before_new_file_is_staged(self):
+        source = self.outbox / 'partner.xml'
+        source.write_bytes(xml())
+        with patch.object(kedu_inbox, 'load_xml', side_effect=[xml(), xml(amount=1)]):
+            with self.assertRaisesRegex(ValueError, 'zmienił się w czasie odczytu'):
+                scan(self.share, self.local, '5.7')
+        self.assertFalse((self.local / 'do_importu').exists())
 
     def test_revoked_mapping_and_unrecognised_payer_are_not_staged(self):
         (self.outbox / 'partner.xml').write_bytes(xml())

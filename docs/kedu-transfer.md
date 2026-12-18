@@ -2,15 +2,48 @@
 
 Paczki `Biuro-KEDU-Enova-2512.11.13` i `Biuro-KEDU-Platnik-Inbox` instaluje się osobno na odpowiednich maszynach. Pierwsza uruchamia eksport przez Harmonogram Zadań enova. Druga cyklicznie sprawdza udział SMB i przygotowuje pliki do kreatora importu w Płatniku. Automatyczne wykonanie i potwierdzenie tego kreatora wymaga jeszcze jego przejścia na testowej kartotece i zapisu kontrolek właściwej wersji Płatnika.
 
+## Panele na maszynach wirtualnych
+
+Instalatory dodają w menu Start osobne skróty **Biuro KEDU - Enova** i
+**Biuro KEDU - Platnik**. Panel otwiera okna, w których zapisuje się poświadczenia,
+i wyświetla lokalny log zadania.
+
+- **Konto zadania Windows** otwiera Usługi na VM Enovy oraz Harmonogram zadań na
+  VM Płatnika. Wybierz usługę Harmonogramu Zadań enova i kartę **Logowanie** albo
+  zadanie **Biuro - skrzynka KEDU Platnik** i kartę **Ogólne**. Instaluj skrzynkę
+  Płatnika na koncie Windows, które będzie jej używać.
+- **Poświadczenia SMB** otwiera Menedżer poświadczeń Windows. Dla konta domenowego
+  z nadanymi prawami do udziału wystarczy logowanie tym kontem. Osobny login do
+  udziału zapisz jako **Poświadczenie systemu Windows** dla nazwy serwera SMB.
+  Otwórz Menedżer na koncie Windows, pod którym działa zadanie lub usługa.
+- **Operator enova365 / Płatnik** otwiera aplikację do logowania. Operatora
+  używanego przez Harmonogram Zadań ustaw w konfiguracji HZ w enova. Na VM
+  Płatnika administrator lub operator loguje się w samym Płatniku przed użyciem
+  kreatora. Ścieżkę programu można wskazać przez `-OperatorProgram` przy instalacji.
+  Gdy skrót jest niejednoznaczny, panel umożliwia wybór pliku EXE.
+- **Odśwież log** pokazuje ostatnie wpisy eksportera lub skrzynki KEDU. Log
+  skrzynki jest w katalogu `skrzynka/logi`. Log eksportu jest w
+  `%ProgramData%/Biuro/Kedu/Enova/logi`. Jeśli SonetaServer działa jako usługa
+  na osobnym koncie, wskaż jej nazwę przez `-SchedulerService` przy instalacji.
+  Instalator nada zapis logu temu kontu. Po zmianie konta usługi uruchom instalator
+  z nazwą usługi ponownie, żeby zaktualizować prawo zapisu.
+
 ## Wspólny udział i rozpoznawanie płatników
 
 1. Utwórz prywatny udział SMB dla uprawnionych kont usługi Biuro, Harmonogramu Zadań enova i operatora Płatnika. Enova odczytuje `routes.json` i zapisuje `outbox`. Skrzynka Płatnika czyta udział i zapisuje dane robocze lokalnie. Certyfikaty, hasła i inne klucze przechowuj w ustawieniach usług na właściwych maszynach.
 2. Na workerze Biuro ustaw `BIO_KEDU_ROUTE_SHARE` na ścieżkę tego udziału. Włączone zadanie Płatnika odświeża `routes.json` z zapisanych powiązań Enovy i aktualnego katalogu płatników Płatnika. Pierwszy zapis z repozytorium można też uruchomić przez `python -m app.integrations.platnik.kedu_routes '\\serwer\KEDU'` z bieżącą konfiguracją workera.
 3. **Uzupełnij brakujące dane wszystkich firm z rejestrów** pobiera dane spółki cywilnej z GUS i potwierdzone powiązania wspólników z CEIDG po NIP-ie spółki. Dla każdej kartoteki w Płatniku Biuro używa NIP-u płatnika. Jeden źródłowy NIP i jedna baza spółki w Enovie mogą więc odpowiadać kilku kartotekom Płatnika. Brak kartoteki lub niejednoznaczność wykluczają płatnika z mapowania.
 
+Własne składki wspólnika trafiają do jego kartoteki w Płatniku według NIP-u
+wspólnika zapisanego w DRA. Przy eksporcie jego deklaracji NIP spółki wskazuje
+bazę źródłową Enovy. Jeżeli spółka rozlicza pracowników lub zleceniobiorców,
+jej deklaracja za ubezpieczonych stanowi osobny zestaw z NIP-em spółki. Jeżeli
+brakuje jednoznacznego powiązania wspólnika z kartoteką Płatnika, jego zestaw
+pozostaje poza importem, nawet gdy kartoteka spółki istnieje.
+
 ## Enova VM
 
-Po rozpakowaniu pierwszej paczki uruchom `Install-EnovaKedu.ps1 -AddonsDirectory <katalog> -Share <ścieżka-UNC>` w PowerShell z uprawnieniami administratora. Dodatek wymaga enova365 2512.11.13. Wskaż katalog dodatków ładowany również przez usługę Harmonogramu. Uruchom ponownie procesy enova i Harmonogramu po instalacji.
+Po rozpakowaniu pierwszej paczki uruchom `Install-EnovaKedu.ps1 -AddonsDirectory <katalog> -Share <ścieżka-UNC>` w PowerShell z uprawnieniami administratora. Dodatek wymaga enova365 2512.11.13. Wskaż katalog dodatków ładowany również przez usługę Harmonogramu. Uruchom ponownie procesy enova i Harmonogramu po instalacji, żeby wczytały dodatek i ścieżkę logu.
 
 W każdej rozpoznanej bazie firmy wybierz na liście Pracownicy **Czynności → Biuro → KEDU — zainstaluj harmonogram**, wskaż instancję HZ i godzinę, następnie włącz harmonogram w Opcjach po sprawdzeniu pierwszego uruchomienia. Instalacja dodatku jest wspólna dla VM, definicję zadania zapisuje się w każdej bazie objętej eksportem.
 
@@ -30,4 +63,24 @@ W kroku 3 z 6 kreatora przycisk **Przeglądaj** otwiera okno wyboru pliku. W pol
 
 Program sprawdza aktualny symbol płatnika i wprowadza ścieżkę do jednego pliku. Po wybraniu pliku dalszy import wykonuje operator w kreatorze.
 
-Do podłączenia automatycznego importu potrzebny jest zapis przejścia **Kreatora importu dokumentów** w Płatniku. Paczka Płatnika zawiera do tego osobny plik `dist\PlatnikWizardCapture.exe`. Z otwartym Płatnikiem uruchom go przed otwarciem kreatora. Na kartotece testowej przejdź przez wybór pliku demonstracyjnego do komunikatu o wyniku importu i zakończ przechwytywanie przez Ctrl+C. Narzędzie zapisuje metadane kontrolek w `%LOCALAPPDATA%\Biuro\diagnostics`. Do odbioru automatyzacji potrzebna jest próba na obu VM.
+### Próba importu według NIP-u w jednej sesji
+
+W testowej bazie Płatnika na MSSQL przygotuj dwie istniejące kartoteki i dwa
+osobne pliki KEDU. Przy próbie dla spółki cywilnej użyj deklaracji własnych
+składek dwóch wspólników z tej samej bazy Enovy. Sprawdź przed próbą, czy tych
+deklaracji jeszcze nie ma.
+
+1. Z otwartym i zalogowanym Płatnikiem uruchom `dist\PlatnikWizardCapture.exe`.
+2. W Płatniku otwórz **Import dokumentów** z menu. Wczytaj pliki kolejno w tej
+   samej sesji bez ręcznej zmiany kartoteki. Zostaw widoczne na kilka sekund
+   opcje kreatora oraz raport lub komunikat, który pojawi się po **Zakończ**.
+   Jeśli kreator prosi o utworzenie albo zmianę kartoteki, odnotuj to i przerwij próbę.
+3. Zakończ przechwytywanie przez Ctrl+C i sprawdź, czy obie deklaracje pojawiły
+   się w kartotekach przypisanych do NIP-ów z plików. Zachowaj osobny wynik dla
+   każdego pliku.
+
+JSON w `%LOCALAPPDATA%\Biuro\diagnostics` zawiera strukturę okien, rozpoznane
+zwroty z kreatora i raportu oraz dostępny stan pól wyboru. Same zwroty, otwarcie
+pliku i numer kroku nie są potwierdzeniem zapisu deklaracji. W bieżącej wersji
+kopię przenosi do `potwierdzone` polecenie `--confirm-import` po sprawdzeniu
+wyniku przez operatora.

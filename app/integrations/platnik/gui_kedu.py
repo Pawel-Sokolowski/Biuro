@@ -3,12 +3,11 @@ import re
 
 from app.integrations.platnik.gui_company_receipts import _wait, payer_title_matches
 from app.integrations.platnik.gui_desktop import dialog_button, interactive_desktop, menu_label, process_image, read_native_text
-from app.integrations.platnik.gui_diagnostic_capture import discover_executable
+from app.integrations.platnik.gui_diagnostic_capture import KEDU_WIZARD_CLASS, discover_executable
 from app.integrations.platnik.gui_evidence import ReadError
 from app.integrations.platnik.gui_filing import MAIN_WINDOW_CLASS, NEXT, automation, desktop_windows, owned_by, press_button
 
 
-IMPORT_WIZARD_CLASS = 'tfkreatorkedua'
 FILE_STEP = re.compile(r'\bkrok\s*3\s*/\s*6\s*$', re.IGNORECASE)
 FILE_EDIT_ID = 1148
 OPEN_ID = 1
@@ -16,7 +15,7 @@ BM_CLICK = 0x00F5
 
 
 def _is_file_step(window):
-    return (window.element_info.class_name.casefold() == IMPORT_WIZARD_CLASS
+    return (window.element_info.class_name.casefold() == KEDU_WIZARD_CLASS
             and FILE_STEP.search(window.window_text()) is not None)
 
 

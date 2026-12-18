@@ -1,9 +1,10 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Share,
     [string]$LocalDirectory = (Join-Path $env:LOCALAPPDATA 'BiuroKeduPlatnik'),
     [ValidateSet('5.6', '5.7')][string]$Schema = '5.7',
-    [ValidateRange(1, 120)][int]$IntervalMinutes = 5
+    [ValidateRange(1, 120)][int]$IntervalMinutes = 5,
+    [string]$OperatorProgram = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,8 +31,12 @@ $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
     -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
+$taskName = 'Biuro - skrzynka KEDU Platnik'
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
-Register-ScheduledTask -TaskName 'Biuro - skrzynka KEDU Platnik' -Action $action -Trigger $trigger `
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger `
     -Principal $principal -Settings $settings -Description 'Cykliczny odczyt i weryfikacja plików KEDU' -Force | Out-Null
+. (Join-Path $PSScriptRoot 'KeduPanel.Install.ps1')
+Install-KeduPanel -Mode Platnik -Directory $install -LogDirectory (Join-Path $inbox 'logi') `
+    -Share $Share -OperatorProgram $OperatorProgram -WindowsTarget $taskName
 Write-Host "Zainstalowano cykliczny odczyt KEDU. Stan i pliki będą w katalogu $inbox."

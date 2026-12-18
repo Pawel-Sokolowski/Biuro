@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 from unittest.mock import Mock, patch
 
 from app.integrations.platnik.kedu_inbox import SCHEMAS, confirm_import, inspect_batch, scan
@@ -87,10 +88,17 @@ class KeduReceiverTests(TestCase):
     def test_revoked_mapping_and_unrecognised_payer_are_not_staged(self):
         (self.outbox / 'partner.xml').write_bytes(xml())
         scan(self.share, self.local, '5.7')
-        self.routes['companies'][COMPANY] = {'database': 'Baza_SC', 'payers': [OTHER], 'symbols': {OTHER: 'Jan'}}
+        # A registered partnership that files for employees is a separate payer.
+        # Its valid NIP must never stand in for the partner's missing mapping.
+        self.routes['companies'][COMPANY] = {
+            'database': 'Baza_SC', 'payers': [COMPANY, OTHER], 'symbols': {COMPANY: 'Spółka', OTHER: 'Jan'},
+        }
         self.write_routes()
-        self.assertEqual(scan(self.share, self.local, '5.7')[0]['state'], 'do_sprawdzenia')
-        self.assertEqual(list((self.local / 'do_importu').glob('*.xml')), [])
+        (self.outbox / 'employees.xml').write_bytes(xml(payer=COMPANY))
+        rejected, employees = scan(self.share, self.local, '5.7')
+        self.assertEqual(rejected['state'], 'do_sprawdzenia')
+        self.assertEqual((employees['payer'], employees['symbol'], employees['state']), (COMPANY, 'Spółka', 'gotowy'))
+        self.assertEqual([path.name for path in (self.local / 'do_importu').glob('*.xml')], [employees['file']])
 
     def test_correction_is_separate_and_dtd_is_rejected(self):
         (self.outbox / 'original.xml').write_bytes(xml())
@@ -99,6 +107,26 @@ class KeduReceiverTests(TestCase):
         self.assertEqual([row['declaration'] for row in result], ['01', '02'])
         with self.assertRaisesRegex(ValueError, 'DTD'):
             inspect_batch(b'<!DOCTYPE KEDU [<!ENTITY x "example">]><KEDU/>', '5.7')
+
+    def test_share_read_error_preserves_staged_files_and_manifest(self):
+        (self.outbox / 'partner.xml').write_bytes(xml())
+        row, = scan(self.share, self.local, '5.7')
+        manifest = self.local / 'stan.json'
+        previous = manifest.read_bytes()
+        with patch.object(Path, 'iterdir', side_effect=PermissionError('offline')):
+            with self.assertRaises(PermissionError):
+                scan(self.share, self.local, '5.7')
+        self.assertEqual(manifest.read_bytes(), previous)
+        self.assertTrue((self.local / 'do_importu' / row['file']).is_file())
+
+    def test_command_logs_unavailable_share_locally(self):
+        missing = self.share / 'unavailable'
+        command = [*receiver_command(), '--share', str(missing), '--local', str(self.local), '--schema', '5.7']
+        result = subprocess.run(command, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        log = (self.local / 'logi' / 'skrzynka.log').read_text(encoding='utf-8')
+        self.assertIn('Udział KEDU jest niedostępny', log)
+        self.assertNotIn(str(missing), log)
 
     def test_command_help_works_with_a_windows_1252_output_stream(self):
         run = subprocess.run([*receiver_command(), '--help'],
@@ -121,6 +149,10 @@ class KeduReceiverTests(TestCase):
             ])
 
         subprocess.run([*command, '--confirm-import', staged['file']], capture_output=True, check=True, timeout=30)
+        log = (self.local / 'logi' / 'skrzynka.log').read_text(encoding='utf-8')
+        self.assertIn('Gotowe do importu: 1', log)
+        self.assertIn('Zapisano potwierdzenie importu', log)
+        self.assertNotIn(OWNER, log)
         confirmed = json.loads(manifest.read_text(encoding='utf-8'))[0]
         self.assertEqual(confirmed['state'], 'potwierdzony')
         self.assertTrue((self.local / 'potwierdzone' / staged['file']).is_file())
@@ -132,6 +164,18 @@ class KeduRouteTests(TestCase):
 
         self.assertEqual(classify_window('Kreator importu dokumentów – krok 2/5'),
                          {'kind': 'import_wizard', 'step': {'current': 2, 'total': 5}})
+        self.assertEqual(classify_window('Płatnik – krok 6/6', 'TfKreatorKeduA'),
+                         {'kind': 'import_wizard', 'step': {'current': 6, 'total': 6}})
+
+    def test_import_diagnostics_keep_fixed_indicators_instead_of_company_and_report_text(self):
+        from app.integrations.platnik.gui_diagnostic_capture import kedu_indicators
+
+        self.assertEqual(kedu_indicators('Import dla wielu\n płatników'), ['many_payers'])
+        self.assertEqual(kedu_indicators('Nie zaimportowano dokumentu firmy X. Błąd krytyczny.'),
+                         ['not_imported_mention', 'critical_error'])
+        self.assertEqual(kedu_indicators('Raport z importu: zaimportowano dokumenty firmy X.'),
+                         ['import_report', 'imported_mention'])
+        self.assertEqual(kedu_indicators('Firma X, NIP: 1234567890'), [])
 
     def test_only_active_firms_with_unique_enova_mapping_and_confirmed_payers_are_published(self):
         companies = [

@@ -607,6 +607,14 @@ class FakturyPage(QWidget):
         payment_filters.addWidget(self.payment_filter_status)
         payment_filters.addStretch()
         layout.addLayout(payment_filters)
+        self.issued_payment_totals = QLabel()
+        self.issued_payment_totals.setTextFormat(Qt.TextFormat.PlainText)
+        self.issued_payment_totals.setWordWrap(True)
+        self.issued_payment_totals.setToolTip(
+            "Sumy dla widocznych, nieanulowanych faktur. Wpłaty z dokumentu źródłowego liczą się raz, "
+            "a po wystawieniu faktury końcowej otwarte saldo jest ujmowane przy niej."
+        )
+        layout.addWidget(self.issued_payment_totals)
         self.issued_table = _make_table(self.ISSUED_HEADERS, multi=True, virtual=True)
         self.issued_table.setItemDelegateForColumn(self.ISSUED_PREVIEW_COLUMN, PreviewDelegate(self.issued_table))
         self.issued_table.setColumnHidden(0, True)
@@ -1508,6 +1516,7 @@ class FakturyPage(QWidget):
             self.payment_filter_status.setText("Nie udało się odczytać płatności. Odśwież listę.")
             with preserve_table_view(self.issued_table):
                 self.issued_table.setRowCount(0)
+            self.issued_payment_totals.clear()
             self._issued_rows = None
             return
         self.payment_filter_status.clear()
@@ -1519,6 +1528,8 @@ class FakturyPage(QWidget):
                    or self._issued_number_filter != number_filter
                    or self._issued_kind_filter != kind_filter)
         if changed:
+            settled_total = remaining_total = Decimal("0")
+            counted_payments = set()
             with preserve_table_view(self.issued_table):
                 records = []
                 for inv in invoices:
@@ -1536,16 +1547,30 @@ class FakturyPage(QWidget):
                     payment_limit = min(total, Decimal(str(final_balance))) if final_balance is not None else total
                     remaining = max(payment_limit - paid_sum, Decimal("0"))
                     paid_in_ksef = inv.get("ksef_paid_in_full") and inv.get("rodzaj") in ("faktura", "zaliczkowa")
+                    reported_paid = Decimal("0")
                     if paid_in_ksef and remaining > 0:
+                        reported_paid = remaining
                         remaining = Decimal("0")
                         paid_text = f"{paid_text} · wg KSeF" if paid_text else "wg KSeF"
                     state = "paid" if remaining == 0 else "partial" if paid_sum > 0 else "unpaid"
-                    selected_state = self.payment_filter.currentData()
                     matching_states = {"all", state}
                     if remaining > 0:
                         matching_states.add("unpaid")
-                    if selected_state not in matching_states:
+                    if payment_filter not in matching_states:
                         continue
+                    balance = -remaining if refund else remaining
+                    if not inv.get("cancelled_at"):
+                        if final_balance is None:
+                            settled_total += reported_paid
+                            remaining_total += balance
+                        # A source payment can appear on the final invoice too.
+                        # Compensation applies on both the receivable and the credit side.
+                        for payment in paid:
+                            payment_key = (payment.get("id"), refund)
+                            if payment_key[0] is None or payment_key not in counted_payments:
+                                amount = Decimal(str(payment["kwota"] or 0))
+                                settled_total += -amount if refund else amount
+                                counted_payments.add(payment_key)
                     email_status = inv.get("invoice_email_status")
                     if inv.get("ksef_status") == "odrzucona" and email_status in (
                         "queued", "preparing", "failed_before_send",
@@ -1563,7 +1588,7 @@ class FakturyPage(QWidget):
                     values = [inv["id"], "ANULOWANA" if inv.get("cancelled_at") else _kind_label(inv),
                               company_display_name(inv) or inv["firma_nazwa"], inv["miesiac"], inv["numer"], None,
                               f"{inv['kwota_netto'] or 0:.2f}", f"{inv['kwota_brutto'] or 0:.2f}",
-                              f"{paid_sum:.2f}", f"{-remaining if refund else remaining:.2f}", paid_text,
+                              f"{paid_sum:.2f}", f"{balance:.2f}", paid_text,
                               inv["data_eksportu"], inv["ksef_numer"], {"wysylanie":"Wysyłanie", "oczekuje":"Przetwarzanie", "do_sprawdzenia":"Sprawdzanie", "przyjeta":"Przyjęta", "odrzucona":"Odrzucona", "blad_przed_wysylka":"Błąd przed wysyłką"}.get(inv.get("ksef_status") or ("przyjeta" if inv.get("ksef_numer") else None), "—"), email_label]
                     roles = {c: {Qt.ItemDataRole.TextAlignmentRole: Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter} for c in (6,7,8,9)}
                     def tooltip(column, text):
@@ -1597,6 +1622,9 @@ class FakturyPage(QWidget):
                     records.append(TableRecord(str(inv['id']), tuple('' if v is None else str(v) for v in values), roles))
                 self.issued_table.set_records(records)
 
+            settled_text, remaining_text = (f"{amount:,.2f}".replace(",", " ").replace(".", ",")
+                                             for amount in (settled_total, remaining_total))
+            self.issued_payment_totals.setText(f"Rozliczono {settled_text} zł  ·  Pozostało {remaining_text} zł")
             self._issued_rows = deepcopy(invoices)
             self._issued_payments = deepcopy(payments)
             self._issued_payment_filter = payment_filter

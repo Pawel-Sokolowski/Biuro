@@ -112,6 +112,41 @@ class InvoiceRefreshStateTests(DbTestCase):
             invoices.assert_not_called()
             payments.assert_not_called()
 
+    def test_payment_totals_follow_the_issued_invoice_filters(self):
+        self.rows = self.rows[:8]
+        paid, unpaid, partial, ksef, cancelled, advance, final, refund = self.rows
+        ksef['ksef_paid_in_full'] = True
+        cancelled['cancelled_at'] = '2026-09-10'
+        advance.update(rodzaj='zaliczkowa', source_final_balance=123)
+        refund.update(rodzaj='korekta', kwota_brutto=-10)
+
+        def payment(payment_id, amount):
+            return {'id': payment_id, 'kwota': amount, 'data_zaplaty': '2026-09-07'}
+
+        advance_payment = payment(4, 50)
+        self.payments = {
+            paid['id']: [payment(1, 123)], partial['id']: [payment(2, 50)],
+            cancelled['id']: [payment(3, 10)], advance['id']: [advance_payment],
+            final['id']: [advance_payment], refund['id']: [payment(5, 4)],
+        }
+        self.page.payment_filter.setCurrentIndex(self.page.payment_filter.findData('all'))
+        self.page.refresh()
+        totals = self.page.issued_payment_totals
+        self.assertIn('Rozliczono 342,00 zł', totals.text())
+        self.assertIn('Pozostało 263,00 zł', totals.text())
+
+        self.page.payment_filter.setCurrentIndex(self.page.payment_filter.findData('unpaid'))
+        self.assertIn('Rozliczono 96,00 zł', totals.text())
+        self.assertIn('Pozostało 263,00 zł', totals.text())
+
+        self.page.invoice_number_filter.setText(unpaid['numer'])
+        self.assertIn('Rozliczono 0,00 zł', totals.text())
+        self.assertIn('Pozostało 123,00 zł', totals.text())
+
+        self.page.invoice_number_filter.setText('no match')
+        self.assertIn('Rozliczono 0,00 zł', totals.text())
+        self.assertIn('Pozostało 0,00 zł', totals.text())
+
     def test_refresh_fetches_both_invoice_lists_once_and_shows_short_buyer(self):
         with mock.patch('app.invoices.faktury_ui.list_invoices', return_value=deepcopy(self.rows)) as listing:
             self.page.refresh()

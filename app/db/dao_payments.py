@@ -7,11 +7,12 @@ import json
 import logging
 import re
 import unicodedata
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from time import perf_counter
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import mt940
 
@@ -35,6 +36,7 @@ PAYABLE_KINDS = ("faktura", "zaliczkowa", "proforma", "korekta")
 INVOICE_NUMBER_PREFIXES = ("FV", "FS", "FA", "FZAL", "PRO", "FKOR")
 INVOICE_CHOICE_PAGE_SIZE = 2000
 LAST_BANK_STATEMENT_IMPORT_DAY = 'last_bank_statement_import_day'
+PREVIOUS_DAY_STATEMENT_IMPORT_DAY = 'previous_day_statement_import_day'
 # Wpłata pozostaje na dokumencie źródłowym, ale zmniejsza też saldo faktury końcowej.
 INVOICE_PAYMENT_MATCH = "(p.faktura_id = i.id OR p.faktura_id = i.dokument_zrodlowy_id)"
 
@@ -207,7 +209,17 @@ def parse_ing_mt940(raw: bytes, encoding: str | None = None) -> list[dict[str, A
     return _parse_ing_mt940(raw, encoding)[0]
 
 
-def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, Any]], set[str]]:
+def _mt940_closing_date(statement_source: str) -> date | None:
+    closing = re.search(r"^:62F:[CD]([0-9]{6})[A-Z]{3}", statement_source, re.MULTILINE)
+    if closing:
+        try:
+            return datetime.strptime(closing[1], "%y%m%d").date()
+        except ValueError:
+            pass
+    return None
+
+
+def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, Any]], set[str], set[date]]:
     """Parser biblioteki mt-940 zachowuje walutę i rodzaj operacji.
 
     Każdy komunikat :20: parsujemy osobno, aby metadane kolejnego wyciągu
@@ -233,8 +245,10 @@ def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, A
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     result: list[dict[str, Any]] = []
     accounts = set()
+    statement_dates = set()
     balance_only = False
     for statement_source in re.split(r"(?=^:20:)", source, flags=re.MULTILINE):
+        closing_date = _mt940_closing_date(statement_source)
         if not re.search(r"^:61:", statement_source, flags=re.MULTILINE):
             header_account = re.search(r"^:25:(\S[^\n]*)", statement_source, re.MULTILINE)
             if header_account and all(re.search(tag, statement_source, re.MULTILINE) for tag in (
@@ -242,6 +256,8 @@ def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, A
             )):
                 balance_only = True
                 accounts.add(_normalize_account(header_account[1]))
+                if closing_date:
+                    statement_dates.add(closing_date)
             continue
         try:
             # Domyślny procesor biblioteki interpretuje '?' jako format niemiecki
@@ -256,6 +272,8 @@ def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, A
             if not account or not statement_id:
                 raise PaymentError("Wyciąg wymaga rachunku :25: i numeru :28C:.")
             accounts.add(_normalize_account(account))
+            if closing_date:
+                statement_dates.add(closing_date)
             for ordinal, transaction in enumerate(statement, 1):
                 data = transaction.data
                 currency = str(data.get("currency") or "").upper()
@@ -267,6 +285,7 @@ def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, A
                     amount = -amount
                 value_date = data["date"].isoformat()
                 booked_date = (data.get("entry_date") or data["date"]).isoformat()
+                statement_dates.add(date.fromisoformat(booked_date))
                 title = " ".join(str(data.get("transaction_details") or "").split())
                 invoice_number = _extract_invoice_number(title)
                 details = _description_details(str(data.get("transaction_details") or ""))
@@ -299,21 +318,34 @@ def _parse_ing_mt940(raw: bytes, encoding: str | None) -> tuple[list[dict[str, A
             raise PaymentError(f"Niepoprawny wyciąg MT940: {exc}") from exc
     if not result and not balance_only:
         raise PaymentError("Plik nie zawiera transakcji MT940 (:61:).")
-    return result, accounts - {""}
+    return result, accounts - {""}, statement_dates
 
 
-def _record_bank_statement_import(conn):
+def _record_bank_statement_import(conn, statement_dates):
     conn.execute("""
+        WITH import_day AS (SELECT (clock_timestamp() AT TIME ZONE 'Europe/Warsaw')::date AS today)
         INSERT INTO app_settings(klucz, wartosc)
-        VALUES (%s, to_char(clock_timestamp() AT TIME ZONE 'Europe/Warsaw', 'YYYY-MM-DD'))
+        SELECT %s, to_char(today, 'YYYY-MM-DD') FROM import_day
+        UNION ALL
+        SELECT %s, to_char(today, 'YYYY-MM-DD') FROM import_day WHERE today - 1 = ANY(%s::date[])
         ON CONFLICT(klucz) DO UPDATE SET wartosc = greatest(app_settings.wartosc, excluded.wartosc)
-    """, (LAST_BANK_STATEMENT_IMPORT_DAY,))
+    """, (LAST_BANK_STATEMENT_IMPORT_DAY, PREVIOUS_DAY_STATEMENT_IMPORT_DAY, sorted(statement_dates)))
 
 
-def bank_statement_imported_on(conn, day: date) -> bool:
+def payment_data_ready_on(conn, day: date) -> bool:
+    """Check whether yesterday's bank data was entered or imported on the sending day."""
+    midnight = datetime.combine(day, time.min, tzinfo=ZoneInfo('Europe/Warsaw'))
+    # created_at stores a timestamp in the database session's time zone.
     return conn.execute("""
         SELECT EXISTS(SELECT 1 FROM app_settings WHERE klucz = %s AND wartosc = %s)
-    """, (LAST_BANK_STATEMENT_IMPORT_DAY, day.isoformat())).fetchone()[0]
+            OR EXISTS (
+                SELECT 1 FROM faktury_platnosci p JOIN faktury i ON i.id = p.faktura_id
+                WHERE p.manual_origin AND p.sposob = 'bank' AND i.kwota_brutto > 0
+                  AND p.data_zaplaty = %s
+                  AND p.created_at >= %s::timestamp AND p.created_at < %s::timestamp
+            )
+    """, (PREVIOUS_DAY_STATEMENT_IMPORT_DAY, day.isoformat(), day - timedelta(days=1),
+          midnight, midnight + timedelta(days=1))).fetchone()[0]
 
 
 @office_endpoint('app.db.dao_payments.import_mt940_file')
@@ -326,7 +358,7 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
         raise PaymentError("Wyciąg przekracza 20 MB.")
 
     started = perf_counter()
-    parsed, own_accounts = _parse_ing_mt940(source.read_bytes(), encoding)
+    parsed, own_accounts, statement_dates = _parse_ing_mt940(source.read_bytes(), encoding)
     records_all = len(parsed)
     database_started = perf_counter()
     conn = get_conn()
@@ -366,7 +398,7 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
                 records.append(entry)
 
         if not records:
-            _record_bank_statement_import(conn)
+            _record_bank_statement_import(conn, statement_dates)
             conn.commit()
             return {"all": records_all, "new": 0, "duplicates": 0, "own": own_count}
 
@@ -443,7 +475,7 @@ def import_mt940_file(path: str, actor_id: int, encoding: str | None = None) -> 
             """,
             (payload,),
         ).fetchone()[0]
-        _record_bank_statement_import(conn)
+        _record_bank_statement_import(conn, statement_dates)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1177,9 +1209,12 @@ def confirm_bank_payment(transaction_id: int, invoice_id: int, amount: Any, acto
             else:
                 conn.execute('UPDATE faktury_platnosci SET kwota = kwota - %s, manual_origin = true WHERE id = %s',
                              (amount, manual_payment_id))
-                conn.execute("INSERT INTO faktury_platnosci(faktura_id, transakcja_id, data_zaplaty, kwota, sposob, pracownik_id, "
-                             "manual_origin, bank_linked_by, bank_linked_at) VALUES (%s,%s,%s,%s,'bank',%s,true,%s,clock_timestamp())",
-                             (invoice_id, transaction_id, manual['data_zaplaty'], amount, manual['pracownik_id'], actor_id))
+                conn.execute("""
+                    INSERT INTO faktury_platnosci(faktura_id, transakcja_id, data_zaplaty, kwota, sposob,
+                        pracownik_id, manual_origin, bank_linked_by, bank_linked_at, created_at)
+                    VALUES (%s,%s,%s,%s,'bank',%s,true,%s,clock_timestamp(),%s)
+                """, (invoice_id, transaction_id, manual['data_zaplaty'], amount, manual['pracownik_id'],
+                      actor_id, manual['created_at']))
             conn.commit()
             return
         if amount > _remaining_payment_balance(conn, invoice) + Decimal("0.009"):

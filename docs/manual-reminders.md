@@ -14,9 +14,12 @@ przypomnienie, również gdy status zmieni się podczas edycji wiadomości.
 
 W **Faktury → Wystawione** zaznacz jedną fakturę i kliknij **Przypomnij o płatności…**.
 Przypomnienie jest dostępne dla wystawionych faktur i zaliczek z dodatnim saldem
-i poprawnym terminem płatności. Uwzględnia częściową zapłatę. Anulowane,
+po upływie terminu płatności. Uwzględnia częściową zapłatę. Anulowane,
 usunięte do kosza i w pełni zapłacone faktury nie są wysyłane. Jeśli dane faktury,
 kwota lub adres klienta zmienią się po otwarciu wiadomości, otwórz ją ponownie.
+Wysyłka ręcznych i automatycznych przypomnień o płatności jest możliwa po
+dzisiejszym imporcie MT940 obejmującym wczorajsze operacje lub po ręcznym
+wpisaniu dziś wpłaty bankowej z wczoraj.
 
 Oba przyciski otwierają zwykłe okno tworzenia wiadomości z zapisanym szablonem.
 Przypomnienie o dokumentach otwiera jedną wiadomość z poprawnymi adresami

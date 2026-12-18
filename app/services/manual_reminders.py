@@ -5,7 +5,7 @@ from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from app.db.dao_conn import get_conn
-from app.db.dao_payments import bank_statement_imported_on
+from app.db.dao_payments import payment_data_ready_on
 from app.security.authorization import allowed_tabs, assigned_company_ids, can_manage_invoices
 from app.email.email_storage import get_email_accounts_for_employee
 from app.invoices.invoice_delivery import parse_recipients
@@ -66,7 +66,7 @@ def _review_data(conn, kind, target_id, actor_id, month, now):
     else:
         candidate = next(_candidates(conn, kind, now, target_id), None)
         if not candidate:
-            raise ValueError('Wybierz wystawioną, nieanulowaną fakturę lub fakturę zaliczkową z kwotą do zapłaty i terminem płatności.')
+            raise ValueError('Wybierz wystawioną, nieanulowaną fakturę lub fakturę zaliczkową po terminie płatności, z kwotą do zapłaty.')
         from app.db.dao_invoices import can_access_invoice
         invoice = conn.execute('SELECT firma_id FROM faktury WHERE id=%s', (target_id,)).fetchone()
         if not invoice or not can_access_invoice(actor_id, invoice['firma_id']):
@@ -142,13 +142,14 @@ def send(plan, actor_id, message):
     zone = ZoneInfo('Europe/Warsaw')
     today = datetime.now(zone).date()
     date_changed = 'Zmienił się dzień wysyłki. Otwórz ponownie przypomnienie.'
+    payments_missing = 'Zaimportuj dziś wyciąg obejmujący wczorajsze operacje lub wpisz ręcznie wpłaty bankowe z wczoraj.'
     with get_conn() as conn:
         lock_day(conn,plan['kind'],plan['target'],today)
         now = datetime.now(zone)
         if now.date() != today:
             raise ValueError(date_changed)
-        if plan['kind'] == 'payments' and not bank_statement_imported_on(conn, today):
-            raise ValueError('Zaimportuj dzisiejszy wyciąg bankowy przed wysłaniem przypomnienia o płatności.')
+        if plan['kind'] == 'payments' and not payment_data_ready_on(conn, today):
+            raise ValueError(payments_missing)
         current = _review_data(conn, plan['kind'], plan['target_id'], actor_id, plan['month'], now)
         _check_review(fresh, current)
         automatic = conn.execute('''SELECT 1 FROM email_reminder_log
@@ -168,6 +169,12 @@ def send(plan, actor_id, message):
         with request_scope():
             _check_access(plan['kind'], plan['target_id'], actor_id)
             _check_sender(account_id, actor_id)
+        if plan['kind'] == 'payments':
+            with get_conn() as conn:
+                if not payment_data_ready_on(conn, today):
+                    raise ValueError(payments_missing)
+                current = _review_data(conn, plan['kind'], plan['target_id'], actor_id, plan['month'], now)
+                _check_review(fresh, current)
         if datetime.now(zone).date() != today:
             raise ValueError(date_changed)
     except (PermissionError, ValueError) as exc:

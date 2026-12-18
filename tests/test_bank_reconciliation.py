@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from decimal import Decimal
 import uuid
 from unittest import mock
@@ -78,15 +79,19 @@ class BankReconciliationTests(DbTestCase):
         self.assertIn(transfer,{row['id'] for row in payments.list_unsettled_transfers(1,include_all=True)})
         self.assertEqual(payments.get_invoice_payment_summary(correction, 1)['balance'], 0)
 
-    def test_partial_manual_link_splits_without_changing_payment_total_or_date(self):
+    def test_partial_manual_link_splits_without_changing_payment_total_or_dates(self):
         invoice = self.invoice('200')
         manual = self.manual(invoice, '200')
+        entered = datetime(2026, 11, 1, 10)
+        with get_conn() as conn:
+            conn.execute('UPDATE faktury_platnosci SET created_at = %s WHERE id = %s', (entered, manual))
         transfer = self.transfer('110')
         payments.confirm_bank_payment(transfer, invoice, '110', 1, manual_payment_id=manual)
         summary = payments.get_invoice_payment_summary(invoice, 1)
         self.assertEqual(summary['paid'], Decimal('200'))
         self.assertEqual({row['kwota'] for row in summary['payments']}, {Decimal('110'), Decimal('90')})
         self.assertTrue(all(str(row['data_zaplaty']) == '2026-10-31' for row in summary['payments']))
+        self.assertEqual({row['created_at'] for row in summary['payments']}, {entered})
         linked = next(row for row in summary['payments'] if row['transakcja_id'] == transfer)
         payments.revert_settlement(linked['id'], 1)
         self.assertEqual(payments.get_invoice_payment_summary(invoice, 1)['paid'], Decimal('200'))

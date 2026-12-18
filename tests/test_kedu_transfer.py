@@ -7,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 from unittest.mock import Mock, patch
 
 from app.integrations.platnik.kedu_inbox import SCHEMAS, confirm_import, inspect_batch, scan
@@ -100,6 +101,26 @@ class KeduReceiverTests(TestCase):
         with self.assertRaisesRegex(ValueError, 'DTD'):
             inspect_batch(b'<!DOCTYPE KEDU [<!ENTITY x "example">]><KEDU/>', '5.7')
 
+    def test_share_read_error_preserves_staged_files_and_manifest(self):
+        (self.outbox / 'partner.xml').write_bytes(xml())
+        row, = scan(self.share, self.local, '5.7')
+        manifest = self.local / 'stan.json'
+        previous = manifest.read_bytes()
+        with patch.object(Path, 'iterdir', side_effect=PermissionError('offline')):
+            with self.assertRaises(PermissionError):
+                scan(self.share, self.local, '5.7')
+        self.assertEqual(manifest.read_bytes(), previous)
+        self.assertTrue((self.local / 'do_importu' / row['file']).is_file())
+
+    def test_command_logs_unavailable_share_locally(self):
+        missing = self.share / 'unavailable'
+        command = [*receiver_command(), '--share', str(missing), '--local', str(self.local), '--schema', '5.7']
+        result = subprocess.run(command, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        log = (self.local / 'logi' / 'skrzynka.log').read_text(encoding='utf-8')
+        self.assertIn('Udział KEDU jest niedostępny', log)
+        self.assertNotIn(str(missing), log)
+
     def test_command_help_works_with_a_windows_1252_output_stream(self):
         run = subprocess.run([*receiver_command(), '--help'],
                              env={**os.environ, 'PYTHONIOENCODING': 'cp1252'}, capture_output=True, check=True)
@@ -121,6 +142,10 @@ class KeduReceiverTests(TestCase):
             ])
 
         subprocess.run([*command, '--confirm-import', staged['file']], capture_output=True, check=True, timeout=30)
+        log = (self.local / 'logi' / 'skrzynka.log').read_text(encoding='utf-8')
+        self.assertIn('Gotowe do importu: 1', log)
+        self.assertIn('Zapisano potwierdzenie importu', log)
+        self.assertNotIn(OWNER, log)
         confirmed = json.loads(manifest.read_text(encoding='utf-8'))[0]
         self.assertEqual(confirmed['state'], 'potwierdzony')
         self.assertTrue((self.local / 'potwierdzone' / staged['file']).is_file())

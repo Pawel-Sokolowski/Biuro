@@ -37,6 +37,8 @@ jobs:
           path: |
             addons/enova/bin/Release/Biuro.Kedu.dll
             installer/kedu/Install-EnovaKedu.ps1
+            installer/kedu/KeduPanel.Install.ps1
+            installer/kedu/Open-KeduPanel.ps1
             docs/kedu-transfer.md
   platnik-inbox:
     runs-on: windows-2025
@@ -52,6 +54,28 @@ jobs:
       - run: python -m pip install -r requirements-platnik-agent.txt
       - run: python -m PyInstaller --clean --noconfirm --onefile --name Biuro-KeduInbox app/integrations/platnik/kedu_inbox.py
       - run: python -m PyInstaller --clean --noconfirm packaging/platnik_wizard_capture.spec
+      - name: Verify both Windows panels read local logs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem installer/kedu -Filter *.ps1 | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors) { throw ($errors -join "`n") }
+          }
+          $logDir = Join-Path $env:RUNNER_TEMP 'kedu-panel-log-test'
+          [void](New-Item -ItemType Directory -Force -Path $logDir)
+          $config = Join-Path $logDir 'panel.json'
+          foreach ($kind in 'Enova', 'Platnik') {
+            $log = if ($kind -eq 'Enova') { 'eksport.log' } else { 'skrzynka.log' }
+            $marker = 'synthetic log ' + $kind
+            Set-Content -LiteralPath (Join-Path $logDir $log) -Value $marker -Encoding UTF8
+            @{ Mode = $kind; LogDirectory = $logDir; Share = '\server\KEDU' } |
+              ConvertTo-Json | Set-Content -LiteralPath $config -Encoding UTF8
+            $result = & .\installer\kedu\Open-KeduPanel.ps1 -Config $config -CheckOnly
+            if ($result.Trim() -ne $marker) { throw "Panel did not display the local log for $kind." }
+          }
       - name: Verify the receiver stages and confirms a synthetic import
         shell: pwsh
         run: |
@@ -70,4 +94,6 @@ jobs:
             dist/Biuro-KeduInbox.exe
             dist/PlatnikWizardCapture.exe
             installer/kedu/Install-PlatnikKedu.ps1
+            installer/kedu/KeduPanel.Install.ps1
+            installer/kedu/Open-KeduPanel.ps1
             docs/kedu-transfer.md

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 import re
 import sqlite3
@@ -107,6 +109,15 @@ def atomic_write(destination, content):
         temporary.unlink(missing_ok=True)
 
 
+def _published_files(directory):
+    try:
+        # glob suppresses directory enumeration errors on current Python.
+        return sorted(path for path in directory.iterdir() if path.suffix.casefold() == '.xml')
+    except FileNotFoundError:
+        # Enova creates the company directory on its first export.
+        return []
+
+
 def scan(share, local, version):
     routes = json.loads((share / 'routes.json').read_text(encoding='utf-8-sig'))
     if routes.get('version') != 1 or not isinstance(routes.get('companies'), dict):
@@ -119,12 +130,12 @@ def scan(share, local, version):
         symbols = route['symbols']
         if set(route['payers']) != set(symbols):
             raise ValueError('Mapowanie KEDU nie zawiera symboli wszystkich płatników.')
-        for path in sorted((share / 'outbox' / owner).glob('*.xml')):
+        for path in _published_files(share / 'outbox' / owner):
             try:
                 batch = inspect_batch(load_xml(path), version)
                 if batch.payer not in symbols:
                     raise ValueError('Brak przypisania NIP-u płatnika do tej bazy enova.')
-            except (ValueError, ET.ParseError, OSError) as exc:
+            except (ValueError, ET.ParseError) as exc:
                 manifest.append({'source': path.name, 'state': 'do_sprawdzenia',
                                  'reason': str(exc) if isinstance(exc, ValueError) else type(exc).__name__})
                 continue
@@ -186,20 +197,41 @@ def main(argv=None):
     operation.add_argument('--confirm-import', metavar='PLIK', help='Potwierdź udany import wykonany w Płatniku')
     operation.add_argument('--select-file', metavar='PLIK', help='Wybierz gotowy plik w otwartym kroku 3 kreatora Płatnika')
     args = parser.parse_args(argv)
-    if not args.share.is_dir() or args.share.resolve() == args.local.resolve():
-        parser.error('Wskaż dostępny udział oraz osobny katalog lokalny.')
-    args.local.mkdir(parents=True, exist_ok=True)
+    if args.share.resolve() == args.local.resolve():
+        parser.error('Wskaż osobny katalog lokalny dla skrzynki KEDU.')
+    logs = args.local / 'logi'
+    logs.mkdir(parents=True, exist_ok=True)
+    logger = logging.Logger('Biuro KEDU Płatnik')
+    handler = RotatingFileHandler(logs / 'skrzynka.log', maxBytes=256 * 1024, backupCount=2, encoding='utf-8')
+    handler.setFormatter(logging.Formatter('%(asctime)s %(message)s', datefmt='%Y-%m-%d %H:%M:%S'))
+    logger.addHandler(handler)
+    try:
+        if not args.share.is_dir():
+            logger.error('Udział KEDU jest niedostępny. Sprawdź połączenie SMB i konto zadania.')
+            parser.error('Wskaż dostępny udział KEDU.')
+        _run_inbox(args, parser, logger)
+    except Exception as error:
+        # Paths, document fields and credentials can occur in exception messages.
+        logger.error('Nie udało się przetworzyć skrzynki (%s).', type(error).__name__)
+        raise
+    finally:
+        handler.close()
+
+
+def _run_inbox(args, parser, logger):
     # Share a cross-process lock with the confirmation command. A terminated task
     # releases it automatically, even on an unattended Windows account.
     with closing(sqlite3.connect(args.local / 'kedu-lock.sqlite', timeout=30)) as lock:
         lock.execute('BEGIN IMMEDIATE')
         if args.confirm_import:
             confirm_import(args.share, args.local, args.schema, args.confirm_import)
+            logger.info('Zapisano potwierdzenie importu.')
             return
         rows = scan(args.share, args.local, args.schema)
         if args.select_file:
             row = next((row for row in rows if row['state'] == 'gotowy' and row['file'] == args.select_file), None)
             if row is None:
+                logger.warning('Wskazany zestaw nie jest gotowy do importu.')
                 parser.error('Wskaż nazwę gotowego pliku ze stanu skrzynki KEDU.')
             from app.integrations.platnik.gui_evidence import ERRORS, ReadError
             from app.integrations.platnik.gui_kedu import select_in_open_wizard
@@ -207,11 +239,14 @@ def main(argv=None):
             try:
                 select_in_open_wizard(args.local / 'do_importu' / row['file'], row['symbol'])
             except ReadError as error:
+                logger.error('Nie wybrano zestawu w Płatniku (%s).', error.code)
                 parser.exit(1, (error.detail or ERRORS[error.code]) + '\n')
-            print('Wybór pliku został przyjęty. W Płatniku sprawdź zestaw i wybierz Dalej.')
-            return
-    print(f"Gotowe do importu: {sum(row['state'] == 'gotowy' for row in rows)}. "
-          f"Do sprawdzenia: {sum(row['state'] == 'do_sprawdzenia' for row in rows)}.")
+            message = 'Wybór pliku został przyjęty. W Płatniku sprawdź zestaw i wybierz Dalej.'
+        else:
+            message = (f"Gotowe do importu: {sum(row['state'] == 'gotowy' for row in rows)}. "
+                       f"Do sprawdzenia: {sum(row['state'] == 'do_sprawdzenia' for row in rows)}.")
+    logger.info(message)
+    print(message)
 
 
 if __name__ == '__main__':

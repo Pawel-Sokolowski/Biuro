@@ -14,8 +14,25 @@ public static class ExportJob
 {
     private static readonly XNamespace KeduNamespace = "http://www.zus.pl/2026/KEDU_5_7";
 
+    private static readonly object LogLock = new();
+
     // Called by Harmonogram Zadań in the company's own enova session.
     public static void Run(Session owner)
+    {
+        var log = new Log("Biuro KEDU", false);
+        try
+        {
+            WriteLog(log, "Rozpoczęto eksport KEDU.");
+            Export(owner, log);
+        }
+        catch (Exception error)
+        {
+            WriteLog(log, $"Eksport KEDU nie zakończył się pomyślnie ({error.GetType().Name}).");
+            throw;
+        }
+    }
+
+    private static void Export(Session owner, Log log)
     {
         string share = Environment.GetEnvironmentVariable("BIURO_KEDU_SHARE")
             ?? throw new InvalidOperationException("Ustaw BIURO_KEDU_SHARE dla konta usługi Harmonogramu.");
@@ -28,10 +45,9 @@ public static class ExportJob
         if (routes.RootElement.GetProperty("version").GetInt32() != 1)
             throw new InvalidOperationException("Nieobsługiwana wersja mapowania KEDU.");
 
-        var log = new Log("Biuro KEDU", false);
         if (!routes.RootElement.GetProperty("companies").TryGetProperty(companyNip, out var route))
         {
-            log.WriteLine("Bieżąca baza nie ma zatwierdzonego mapowania KEDU.");
+            WriteLog(log, "Bieżąca baza nie ma zatwierdzonego mapowania KEDU.");
             return;
         }
         if (session.Login.Database is not SqlDatabase database ||
@@ -51,6 +67,7 @@ public static class ExportJob
         Directory.CreateDirectory(directory);
         int published = 0;
         int skipped = 0;
+        int unchanged = 0;
         int failed = 0;
         foreach (var declaration in view.OfType<DRA>().Where(row => row.Zatwierdzona && !row.Anulowany))
         {
@@ -87,7 +104,7 @@ public static class ExportJob
                         File.Move(temporary, destination);
                         published++;
                     }
-                    catch (IOException) when (File.Exists(destination)) { }
+                    catch (IOException) when (File.Exists(destination)) { unchanged++; }
                 }
                 finally { File.Delete(temporary); }
             }
@@ -96,13 +113,34 @@ public static class ExportJob
             {
                 failed++;
                 // Never put XML data or filesystem credentials in the scheduler log.
-                log.WriteLine($"Błąd eksportu zestawu ({error.GetType().Name}).");
+                WriteLog(log, $"Błąd eksportu zestawu ({error.GetType().Name}).");
             }
         }
 
-        log.WriteLine($"KEDU: zapisano {published}, pominięto bez dopasowania {skipped}, błędy {failed}.");
+        WriteLog(log, $"KEDU: zapisano {published}, już w udziale {unchanged}, bez dopasowania {skipped}, błędy {failed}.");
         if (failed > 0)
             throw new InvalidOperationException("Część zestawów KEDU nie została wyeksportowana. Sprawdź log zadania.");
+    }
+
+    private static void WriteLog(Log log, string message)
+    {
+        log.WriteLine(message);
+        string? path = Environment.GetEnvironmentVariable("BIURO_KEDU_ENOVA_LOG");
+        if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path)) return;
+        try
+        {
+            lock (LogLock)
+            {
+                var file = new FileInfo(path);
+                if (file.Exists && file.Length >= 256 * 1024)
+                    File.Move(path, path + ".1", overwrite: true);
+                File.AppendAllText(path, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz} {message}{Environment.NewLine}");
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log.WriteLine($"Nie można zapisać lokalnego logu panelu ({error.GetType().Name}).");
+        }
     }
 
     private static string Nip(string? value)

@@ -2,6 +2,32 @@
 
 Paczki `Biuro-KEDU-Enova-2512.11.13` i `Biuro-KEDU-Platnik-Inbox` instaluje się osobno na odpowiednich maszynach. Pierwsza uruchamia eksport przez Harmonogram Zadań enova. Druga cyklicznie sprawdza udział SMB i przygotowuje pliki do kreatora importu w Płatniku. Automatyczne wykonanie i potwierdzenie tego kreatora wymaga jeszcze jego przejścia na testowej kartotece i zapisu kontrolek właściwej wersji Płatnika.
 
+## Panele na maszynach wirtualnych
+
+Instalatory dodają w menu Start osobne skróty **Biuro KEDU - Enova** i
+**Biuro KEDU - Platnik**. Panel otwiera okna, w których zapisuje się poświadczenia,
+i wyświetla lokalny log zadania.
+
+- **Konto zadania Windows** otwiera Usługi na VM Enovy oraz Harmonogram zadań na
+  VM Płatnika. Wybierz usługę Harmonogramu Zadań enova i kartę **Logowanie** albo
+  zadanie **Biuro - skrzynka KEDU Platnik** i kartę **Ogólne**. Instaluj skrzynkę
+  Płatnika na koncie Windows, które będzie jej używać.
+- **Poświadczenia SMB** otwiera Menedżer poświadczeń Windows. Dla konta domenowego
+  z nadanymi prawami do udziału wystarczy logowanie tym kontem. Osobny login do
+  udziału zapisz jako **Poświadczenie systemu Windows** dla nazwy serwera SMB.
+  Otwórz Menedżer na koncie Windows, pod którym działa zadanie lub usługa.
+- **Operator enova365 / Płatnik** otwiera aplikację do logowania. Operatora
+  używanego przez Harmonogram Zadań ustaw w konfiguracji HZ w enova. Na VM
+  Płatnika administrator lub operator loguje się w samym Płatniku przed użyciem
+  kreatora. Ścieżkę programu można wskazać przez `-OperatorProgram` przy instalacji.
+  Gdy skrót jest niejednoznaczny, panel umożliwia wybór pliku EXE.
+- **Odśwież log** pokazuje ostatnie wpisy eksportera lub skrzynki KEDU. Log
+  skrzynki jest w katalogu `skrzynka/logi`. Log eksportu jest w
+  `%ProgramData%/Biuro/Kedu/Enova/logi`. Jeśli SonetaServer działa jako usługa
+  na osobnym koncie, wskaż jej nazwę przez `-SchedulerService` przy instalacji.
+  Instalator nada zapis logu temu kontu. Po zmianie konta usługi uruchom instalator
+  z nazwą usługi ponownie, żeby zaktualizować prawo zapisu.
+
 ## Wspólny udział i rozpoznawanie płatników
 
 1. Utwórz prywatny udział SMB dla uprawnionych kont usługi Biuro, Harmonogramu Zadań enova i operatora Płatnika. Enova odczytuje `routes.json` i zapisuje `outbox`. Skrzynka Płatnika czyta udział i zapisuje dane robocze lokalnie. Certyfikaty, hasła i inne klucze przechowuj w ustawieniach usług na właściwych maszynach.
@@ -10,7 +36,7 @@ Paczki `Biuro-KEDU-Enova-2512.11.13` i `Biuro-KEDU-Platnik-Inbox` instaluje się
 
 ## Enova VM
 
-Po rozpakowaniu pierwszej paczki uruchom `Install-EnovaKedu.ps1 -AddonsDirectory <katalog> -Share <ścieżka-UNC>` w PowerShell z uprawnieniami administratora. Dodatek wymaga enova365 2512.11.13. Wskaż katalog dodatków ładowany również przez usługę Harmonogramu. Uruchom ponownie procesy enova i Harmonogramu po instalacji.
+Po rozpakowaniu pierwszej paczki uruchom `Install-EnovaKedu.ps1 -AddonsDirectory <katalog> -Share <ścieżka-UNC>` w PowerShell z uprawnieniami administratora. Dodatek wymaga enova365 2512.11.13. Wskaż katalog dodatków ładowany również przez usługę Harmonogramu. Uruchom ponownie procesy enova i Harmonogramu po instalacji, żeby wczytały dodatek i ścieżkę logu.
 
 W każdej rozpoznanej bazie firmy wybierz na liście Pracownicy **Czynności → Biuro → KEDU — zainstaluj harmonogram**, wskaż instancję HZ i godzinę, następnie włącz harmonogram w Opcjach po sprawdzeniu pierwszego uruchomienia. Instalacja dodatku jest wspólna dla VM, definicję zadania zapisuje się w każdej bazie objętej eksportem.
 

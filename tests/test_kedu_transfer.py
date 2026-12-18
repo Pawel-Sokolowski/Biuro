@@ -7,7 +7,6 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
 from unittest.mock import Mock, patch
 
 from app.integrations.platnik.kedu_inbox import SCHEMAS, confirm_import, inspect_batch, scan
@@ -44,6 +43,7 @@ class KeduReceiverTests(TestCase):
         self.share = Path(temp) / 'share'
         self.local = Path(temp) / 'local'
         self.outbox = self.share / 'outbox' / COMPANY
+        self.archive = self.share / 'zaimportowane' / COMPANY
         self.outbox.mkdir(parents=True)
         self.routes = {'version': 1, 'companies': {COMPANY: {
             'database': 'Baza_SC', 'payers': [OWNER, OTHER], 'symbols': {OWNER: 'Anna', OTHER: 'Jan'},
@@ -71,9 +71,53 @@ class KeduReceiverTests(TestCase):
         self.assertEqual([(row['payer'], row['symbol'], row['state']) for row in result],
                          [(OWNER, 'Anna', 'gotowy'), (OTHER, 'Jan', 'gotowy')])
         confirm_import(self.share, self.local, '5.7', result[0]['file'])
-        (self.outbox / 'repeat.xml').write_bytes(xml(day='2026-12-11'))
+        self.assertEqual((self.archive / 'a.xml').read_bytes(), xml())
+        self.assertFalse((self.outbox / 'a.xml').exists())
+        self.assertTrue((self.outbox / 'b.xml').is_file())
+        (self.outbox / 'a.xml').write_bytes(xml(day='2026-12-11'))
         self.assertEqual([row['state'] for row in scan(self.share, self.local, '5.7')],
                          ['potwierdzony', 'gotowy'])
+        self.assertFalse((self.outbox / 'a.xml').exists())
+        self.assertEqual((self.archive / 'a.xml').read_bytes(), xml())
+
+    def test_share_move_failure_retries_without_making_the_confirmed_file_available_again(self):
+        source = self.outbox / 'partner.xml'
+        source.write_bytes(xml())
+        row, = scan(self.share, self.local, '5.7')
+        rename = Path.rename
+
+        def denied_source(path, target):
+            if path == source:
+                raise PermissionError('Archiwum niedostępne')
+            return rename(path, target)
+
+        with patch.object(Path, 'rename', denied_source):
+            confirmed = confirm_import(self.share, self.local, '5.7', row['file'])
+        self.assertEqual(confirmed['state'], 'potwierdzony')
+        self.assertTrue(confirmed['oczekuje_na_archiwum_smb'])
+        self.assertTrue(source.is_file())
+        self.assertEqual(list((self.local / 'do_importu').glob('*.xml')), [])
+
+        retried, = scan(self.share, self.local, '5.7')
+        self.assertEqual(retried['state'], 'potwierdzony')
+        self.assertNotIn('oczekuje_na_archiwum_smb', retried)
+        self.assertFalse(source.exists())
+        self.assertEqual((self.archive / source.name).read_bytes(), xml())
+
+    def test_archive_collision_preserves_both_files(self):
+        source = self.outbox / 'partner.xml'
+        source.write_bytes(xml())
+        self.archive.mkdir(parents=True)
+        existing = self.archive / source.name
+        existing.write_bytes(xml(amount=1))
+        row, = scan(self.share, self.local, '5.7')
+
+        confirmed = confirm_import(self.share, self.local, '5.7', row['file'])
+
+        self.assertTrue(confirmed['oczekuje_na_archiwum_smb'])
+        self.assertIn('inny zestaw', confirmed['blad_archiwum_smb'])
+        self.assertEqual(source.read_bytes(), xml())
+        self.assertEqual(existing.read_bytes(), xml(amount=1))
 
     def test_conflicting_versions_remove_the_file_from_ready_until_review(self):
         first = self.outbox / 'first.xml'
@@ -175,6 +219,8 @@ class KeduReceiverTests(TestCase):
         confirmed = json.loads(manifest.read_text(encoding='utf-8'))[0]
         self.assertEqual(confirmed['state'], 'potwierdzony')
         self.assertTrue((self.local / 'potwierdzone' / staged['file']).is_file())
+        self.assertEqual((self.archive / 'partner.xml').read_bytes(), xml())
+        self.assertFalse((self.outbox / 'partner.xml').exists())
 
 
 class KeduRouteTests(TestCase):

@@ -21,6 +21,7 @@ SCHEMAS = {'5.6': 'http://www.zus.pl/2024/KEDU_5_6', '5.7': 'http://www.zus.pl/2
 REPORTS = ('ZUSDRA', 'ZUSRCA', 'ZUSRSA', 'ZUSRPA')
 MAX_BYTES = 16 * 1024 * 1024
 NIP_PATTERN = re.compile(r'[0-9]{10}')
+BATCH_FILENAME = re.compile(r'(?P<payer>[0-9]{10})-(?P<period>[0-9]{4}-[0-9]{2})-(?P<declaration>[0-9]{2})\.xml')
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,33 @@ def _published_files(directory):
         return []
 
 
+def _archive_source(source, target, batch, version):
+    if inspect_batch(load_xml(source), version) != batch:
+        raise ValueError('Plik KEDU zmienił się przed przeniesieniem do archiwum SMB.')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        if inspect_batch(load_xml(target), version) != batch:
+            raise ValueError('Archiwum SMB zawiera inny zestaw o tej samej nazwie.')
+        source.unlink()
+    else:
+        source.rename(target)
+
+
+def _confirmed_history(directory, routes, documents):
+    destinations = defaultdict(list)
+    for owner, route in routes.items():
+        for payer, symbol in route['symbols'].items():
+            destinations[payer].append((owner, symbol))
+    for path in _published_files(directory):
+        if path.name in documents or not (identity := BATCH_FILENAME.fullmatch(path.name)) or not path.is_file():
+            continue
+        fields = identity.groupdict()
+        matches = destinations.get(fields['payer'], ())
+        if len(matches) == 1:
+            (owner, symbol), = matches
+            yield {'file': path.name, 'owner': owner, 'symbol': symbol, **fields, 'state': 'potwierdzony'}
+
+
 def scan(share, local, version):
     mapping = share / 'routes.json'
     snapshot = mapping.read_bytes()
@@ -180,6 +208,18 @@ def scan(share, local, version):
             atomic_write(staged, content)
             row['state'] = 'gotowy'
         manifest.append(row)
+
+    for row in manifest:
+        if row['state'] != 'potwierdzony':
+            continue
+        for owner, source, batch, _ in documents[row['file']]:
+            try:
+                _archive_source(source, share / 'zaimportowane' / owner / source.name, batch, version)
+            except (OSError, ValueError, ET.ParseError) as error:
+                row['oczekuje_na_archiwum_smb'] = True
+                row['blad_archiwum_smb'] = str(error) if isinstance(error, ValueError) else type(error).__name__
+    manifest.extend(_confirmed_history(local / 'potwierdzone', routes['companies'], documents))
+    manifest.sort(key=lambda row: row.get('file', ''))
     valid_files = {row['file'] for row in manifest if row['state'] == 'gotowy'}
     for path in ready.glob('*.xml'):
         if path.name not in valid_files:
@@ -191,7 +231,10 @@ def scan(share, local, version):
 
 
 def confirm_import(share, local, version, filename):
-    if not any(row['state'] == 'gotowy' and row['file'] == filename for row in scan(share, local, version)):
+    record = next((row for row in scan(share, local, version) if row.get('file') == filename), None)
+    if record and record['state'] == 'potwierdzony':
+        return record
+    if not record or record['state'] != 'gotowy':
         raise ValueError('Plik nie jest gotowy do potwierdzenia.')
     confirmed = local / 'potwierdzone'
     confirmed.mkdir(parents=True, exist_ok=True)
@@ -200,7 +243,9 @@ def confirm_import(share, local, version, filename):
     if target.exists():
         raise ValueError('Import tego zestawu został już potwierdzony.')
     source.rename(target)
-    scan(share, local, version)
+    rows = scan(share, local, version)
+    return next((row for row in rows if row.get('file') == filename and row['state'] == 'potwierdzony'),
+                {'oczekuje_na_archiwum_smb': True})
 
 
 def main(argv=None):
@@ -241,8 +286,12 @@ def _run_inbox(args, parser, logger):
     with closing(sqlite3.connect(args.local / 'kedu-lock.sqlite', timeout=30)) as lock:
         lock.execute('BEGIN IMMEDIATE')
         if args.confirm_import:
-            confirm_import(args.share, args.local, args.schema, args.confirm_import)
+            row = confirm_import(args.share, args.local, args.schema, args.confirm_import)
             logger.info('Zapisano potwierdzenie importu.')
+            if row.get('oczekuje_na_archiwum_smb'):
+                message = 'Import potwierdzono lokalnie. Sprawdź dostęp do archiwum SMB. Skrzynka ponowi przeniesienie.'
+                logger.warning(message)
+                parser.exit(1, message + '\n')
             return
         rows = scan(args.share, args.local, args.schema)
         if args.select_file:
@@ -261,7 +310,8 @@ def _run_inbox(args, parser, logger):
             message = 'Wybór pliku został przyjęty. W Płatniku sprawdź zestaw i wybierz Dalej.'
         else:
             message = (f"Gotowe do importu: {sum(row['state'] == 'gotowy' for row in rows)}. "
-                       f"Do sprawdzenia: {sum(row['state'] == 'do_sprawdzenia' for row in rows)}.")
+                       f"Do sprawdzenia: {sum(row['state'] == 'do_sprawdzenia' for row in rows)}. "
+                       f"Oczekujące na archiwum SMB: {sum(bool(row.get('oczekuje_na_archiwum_smb')) for row in rows)}.")
     logger.info(message)
     print(message)
 

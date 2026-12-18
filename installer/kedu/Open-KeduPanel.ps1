@@ -16,6 +16,15 @@ $enova = $settings.Mode -eq 'Enova'
 $appName = if ($enova) { 'enova365' } else { 'Płatnik' }
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 
+function Get-JobAccount {
+    if (-not $settings.WindowsTarget) { return 'Sprawdź konto w Usługach Windows.' }
+    if ($enova) {
+        $service = Get-CimInstance Win32_Service | Where-Object Name -eq $settings.WindowsTarget
+        return $service.StartName
+    }
+    return (Get-ScheduledTask -TaskName $settings.WindowsTarget).Principal.UserId
+}
+
 function Open-WindowsAccount {
     if ($enova) {
         Start-Process -FilePath 'mmc.exe' -ArgumentList 'services.msc'
@@ -100,7 +109,14 @@ $target = if ($settings.WindowsTarget) { $settings.WindowsTarget } else { 'Usłu
 $description = [Windows.Forms.Label]::new()
 $description.AutoSize = $true
 $description.MaximumSize = [Drawing.Size]::new(680, 0)
-$description.Text = "Zadanie Windows: $target`r`nUdział KEDU: $($settings.Share)`r`nKonto otwierające panel: $identity"
+$jobAccount = 'Sprawdź konto w ustawieniach Windows.'
+if (-not $CheckOnly) {
+    try {
+        $configuredAccount = Get-JobAccount
+        if ($configuredAccount) { $jobAccount = $configuredAccount }
+    } catch { }
+}
+$description.Text = "Zadanie Windows: $target`r`nKonto zadania: $jobAccount`r`nUdział KEDU: $($settings.Share)`r`nKonto otwierające panel: $identity"
 $layout.Controls.Add($description, 0, 0)
 
 $buttons = [Windows.Forms.FlowLayoutPanel]::new()

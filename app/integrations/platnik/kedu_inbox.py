@@ -119,7 +119,9 @@ def _published_files(directory):
 
 
 def scan(share, local, version):
-    routes = json.loads((share / 'routes.json').read_text(encoding='utf-8-sig'))
+    mapping = share / 'routes.json'
+    snapshot = mapping.read_bytes()
+    routes = json.loads(snapshot.decode('utf-8-sig'))
     if routes.get('version') != 1 or not isinstance(routes.get('companies'), dict):
         raise ValueError('Nieznana wersja mapowania KEDU.')
     manifest = []
@@ -141,6 +143,8 @@ def scan(share, local, version):
                 continue
             documents[batch.filename].append((owner, path, batch, symbols[batch.payer]))
 
+    if mapping.read_bytes() != snapshot:
+        raise ValueError('Mapowanie KEDU zmieniło się podczas odczytu. Ponów sprawdzenie.')
     ready = local / 'do_importu'
     for filename, candidates in sorted(documents.items()):
         company, source, batch, symbol = candidates[0]
@@ -197,7 +201,9 @@ def main(argv=None):
     operation.add_argument('--confirm-import', metavar='PLIK', help='Potwierdź udany import wykonany w Płatniku')
     operation.add_argument('--select-file', metavar='PLIK', help='Wybierz gotowy plik w otwartym kroku 3 kreatora Płatnika')
     args = parser.parse_args(argv)
-    if args.share.resolve() == args.local.resolve():
+    if args.share.absolute() == args.local.absolute() or (
+        args.share.is_dir() and args.share.resolve() == args.local.resolve()
+    ):
         parser.error('Wskaż osobny katalog lokalny dla skrzynki KEDU.')
     logs = args.local / 'logi'
     logs.mkdir(parents=True, exist_ok=True)

@@ -34,7 +34,7 @@ public static class ExportJob
 
     private static void Export(Session owner, Log log)
     {
-        string share = Environment.GetEnvironmentVariable("BIURO_KEDU_SHARE")
+        string share = ReadSetting("BIURO_KEDU_SHARE")
             ?? throw new InvalidOperationException("Ustaw BIURO_KEDU_SHARE dla konta usługi Harmonogramu.");
         if (!Path.IsPathFullyQualified(share))
             throw new InvalidOperationException("BIURO_KEDU_SHARE wymaga pełnej ścieżki UNC lub lokalnej.");
@@ -122,10 +122,13 @@ public static class ExportJob
             throw new InvalidOperationException("Część zestawów KEDU nie została wyeksportowana. Sprawdź log zadania.");
     }
 
+    private static string? ReadSetting(string name) => Environment.GetEnvironmentVariable(name)
+        ?? (OperatingSystem.IsWindows() ? Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.Machine) : null);
+
     private static void WriteLog(Log log, string message)
     {
         log.WriteLine(message);
-        string? path = Environment.GetEnvironmentVariable("BIURO_KEDU_ENOVA_LOG");
+        string? path = ReadSetting("BIURO_KEDU_ENOVA_LOG");
         if (string.IsNullOrEmpty(path) || !Path.IsPathFullyQualified(path)) return;
         try
         {

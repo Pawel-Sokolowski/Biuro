@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from app.db.dao_app_settings import get_setting, set_setting
 from app.db.dao_conn import get_conn
-from app.db.dao_payments import INVOICE_PAYMENT_MATCH, bank_statement_imported_on
+from app.db.dao_payments import INVOICE_PAYMENT_MATCH, payment_data_ready_on
 from app.invoices.invoice_delivery import parse_recipients
 from app.utils.months import document_deadline
 from .reminder_recipients import document_recipients, select_payment_recipient
@@ -320,7 +320,7 @@ def run_reminder_batch(now=None, *, stop=None):
             window = fixed_now or datetime.now(zone)
             if not _send_window_is_open(rule, window):
                 continue
-            if kind == 'payments' and not bank_statement_imported_on(conn, window.date()):
+            if kind == 'payments' and not payment_data_ready_on(conn, window.date()):
                 continue
             template = next(t for t in settings['templates'] if t['name'] == rule['template'])
             for target_id in _unclaimed_targets(conn, kind, window, rule):
@@ -370,15 +370,16 @@ def run_reminder_batch(now=None, *, stop=None):
                     continue
                 # The document set or payment may have changed while reserving the send.
                 current = next(_candidates(conn, kind, sending_at, target_id), None)
+                payments_ready = kind != 'payments' or payment_data_ready_on(conn, now.date())
                 conn.commit()
                 sending_at = fixed_now or datetime.now(zone)
                 expired = (sending_at.date() != now.date() or not _send_window_is_open(rule, sending_at)
                            or (stop is not None and stop.is_set()))
-                if expired or current != candidate:
+                if expired or not payments_ready or current != candidate:
                     # The committed reservation belongs to this worker and SMTP has not started.
                     conn.execute('DELETE FROM email_reminder_log WHERE id=%s', (claim[0],))
                     conn.commit()
-                    if expired:
+                    if expired or not payments_ready:
                         break
                     continue
                 try:

@@ -7,11 +7,12 @@ import json
 import logging
 import re
 import unicodedata
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from time import perf_counter
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import mt940
 
@@ -310,10 +311,20 @@ def _record_bank_statement_import(conn):
     """, (LAST_BANK_STATEMENT_IMPORT_DAY,))
 
 
-def bank_statement_imported_on(conn, day: date) -> bool:
+def payment_data_ready_on(conn, day: date) -> bool:
+    """Use a same-day MT940 import or a bank receipt from yesterday entered today."""
+    midnight = datetime.combine(day, time.min, tzinfo=ZoneInfo('Europe/Warsaw'))
+    # created_at stores a timestamp in the database session's time zone.
     return conn.execute("""
         SELECT EXISTS(SELECT 1 FROM app_settings WHERE klucz = %s AND wartosc = %s)
-    """, (LAST_BANK_STATEMENT_IMPORT_DAY, day.isoformat())).fetchone()[0]
+            OR EXISTS (
+                SELECT 1 FROM faktury_platnosci p JOIN faktury i ON i.id = p.faktura_id
+                WHERE p.manual_origin AND p.sposob = 'bank' AND i.kwota_brutto > 0
+                  AND p.data_zaplaty = %s
+                  AND p.created_at >= %s::timestamp AND p.created_at < %s::timestamp
+            )
+    """, (LAST_BANK_STATEMENT_IMPORT_DAY, day.isoformat(), day - timedelta(days=1),
+          midnight, midnight + timedelta(days=1))).fetchone()[0]
 
 
 @office_endpoint('app.db.dao_payments.import_mt940_file')
@@ -1177,9 +1188,12 @@ def confirm_bank_payment(transaction_id: int, invoice_id: int, amount: Any, acto
             else:
                 conn.execute('UPDATE faktury_platnosci SET kwota = kwota - %s, manual_origin = true WHERE id = %s',
                              (amount, manual_payment_id))
-                conn.execute("INSERT INTO faktury_platnosci(faktura_id, transakcja_id, data_zaplaty, kwota, sposob, pracownik_id, "
-                             "manual_origin, bank_linked_by, bank_linked_at) VALUES (%s,%s,%s,%s,'bank',%s,true,%s,clock_timestamp())",
-                             (invoice_id, transaction_id, manual['data_zaplaty'], amount, manual['pracownik_id'], actor_id))
+                conn.execute("""
+                    INSERT INTO faktury_platnosci(faktura_id, transakcja_id, data_zaplaty, kwota, sposob,
+                        pracownik_id, manual_origin, bank_linked_by, bank_linked_at, created_at)
+                    VALUES (%s,%s,%s,%s,'bank',%s,true,%s,clock_timestamp(),%s)
+                """, (invoice_id, transaction_id, manual['data_zaplaty'], amount, manual['pracownik_id'],
+                      actor_id, manual['created_at']))
             conn.commit()
             return
         if amount > _remaining_payment_balance(conn, invoice) + Decimal("0.009"):

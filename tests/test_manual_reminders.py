@@ -254,18 +254,33 @@ class ManualReminderTests(DbTestCase):
             send(plan,self.admin,self.message(plan))
         self.sender.assert_not_called()
 
-    def test_payment_send_requires_todays_statement_even_after_preview(self):
+    def test_only_current_statement_allows_payment_send_without_manual_receipts(self):
         from app.db.dao_app_settings import set_setting
         from app.db.dao_payments import LAST_BANK_STATEMENT_IMPORT_DAY
 
         plan = prepare('payments', self.invoice(), self.admin)
         set_setting(LAST_BANK_STATEMENT_IMPORT_DAY, '2026-11-11')
-        with self.assertRaisesRegex(ValueError, 'Zaimportuj dzisiejszy wyciąg'):
+        with self.assertRaisesRegex(ValueError, 'Zaimportuj dziś wyciąg'):
             send(plan, self.admin, self.message(plan))
         self.sender.assert_not_called()
 
         set_setting(LAST_BANK_STATEMENT_IMPORT_DAY, '2026-11-12')
         self.assertTrue(send(plan, self.admin, self.message(plan))['ok'])
+
+    def test_current_manual_bank_receipt_allows_payment_reminder_without_statement(self):
+        from datetime import timedelta
+        from app.db.dao_payments import record_manual_payment
+
+        invoice_id = self.invoice()
+        with get_conn() as conn:
+            conn.execute('UPDATE faktury SET eksportowana = 1 WHERE id = %s', (invoice_id,))
+        record_manual_payment(invoice_id, (self.clock.date() - timedelta(days=1)).isoformat(), '23', self.admin)
+        with get_conn() as conn:
+            conn.execute('UPDATE faktury_platnosci SET created_at = %s::timestamp WHERE faktura_id = %s',
+                         (self.clock, invoice_id))
+        plan = prepare('payments', invoice_id, self.admin)
+        self.assertTrue(send(plan, self.admin, self.message(plan))['ok'])
+        self.assertIn('100.00 PLN', self.sender.call_args.args[3])
 
     def test_lost_module_or_sender_access_and_changed_contact_prevent_delivery(self):
         with patch('app.services.manual_reminders.allowed_tabs',return_value=[]),self.assertRaises(PermissionError):

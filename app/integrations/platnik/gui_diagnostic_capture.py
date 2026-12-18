@@ -15,6 +15,15 @@ from app.integrations.platnik.gui_evidence import ReadError
 POLL_SECONDS = 0.5
 MAX_CONTROLS_PER_WINDOW = 500
 CAPTURE_FORMAT = 'biuro-platnik-wizard-capture-v2'
+KEDU_WIZARD_CLASS = 'tfkreatorkedua'
+KEDU_PHRASES = {
+    'many_payers': r'\b(?:wielu|wszystkich)\s+płatników\b',
+    'current_payer': r'\b(?:bieżącego|aktualnego|wybranego)\s+płatnika\b',
+    'import_report': r'\b(?:raport|wynik|przebieg)\s+(?:z\s+)?importu\b',
+    'imported_mention': r'(?<!nie )\bzaimportowano\b',
+    'not_imported_mention': r'\bnie\s+zaimportowano\b',
+    'critical_error': r'\bbł(?:ąd\s+krytyczny|ędy\s+krytyczne)\b',
+}
 
 
 def default_output_path():
@@ -23,10 +32,10 @@ def default_output_path():
     return base / f'platnik-wizard-{stamp}.json'
 
 
-def classify_window(title):
+def classify_window(title, class_name=''):
     normalized = ' '.join(title.casefold().split())
     kind = 'other'
-    if 'kreator' in normalized and 'import' in normalized:
+    if class_name.casefold() == KEDU_WIZARD_CLASS or ('kreator' in normalized and 'import' in normalized):
         kind = 'import_wizard'
     elif 'kreator' in normalized and any(word in normalized for word in ('potwierdz', 'pobier')):
         kind = 'confirmation_wizard'
@@ -44,6 +53,12 @@ def classify_window(title):
     if step_match:
         step = {'current': int(step_match[1]), 'total': int(step_match[2]) if step_match[2] else None}
     return {'kind': kind, 'step': step}
+
+
+def kedu_indicators(raw):
+    # Keep only fixed diagnostic tags. Captions and report text may identify payers.
+    normalized = ' '.join(raw.casefold().split())
+    return [name for name, pattern in KEDU_PHRASES.items() if re.search(pattern, normalized)]
 
 
 def discover_executable(*, main_class=None):
@@ -234,8 +249,11 @@ def rectangle(control):
         return None
 
 
-def describe_backend(handle, backend):
+def describe_backend(handle, backend, *, include_import_options=False):
     from pywinauto import Desktop
+
+    if backend == 'uia' and include_import_options:
+        from pywinauto.uia_defines import NoPatternInterfaceError
 
     window = Desktop(backend=backend).window(handle=handle)
     controls = []
@@ -255,6 +273,15 @@ def describe_backend(handle, backend):
                 item['caption'] = caption
         if backend == 'uia':
             item.update(uia_grid_metadata(info))
+            is_import_option = include_import_options and item['class_name'] == 'TdxCheckEdit'
+            if control_type == 'Text' or is_import_option:
+                if indicators := kedu_indicators(control.window_text()):
+                    item['kedu_indicators'] = indicators
+            if is_import_option:
+                try:
+                    item['toggle_state'] = int(control.iface_toggle.CurrentToggleState)
+                except NoPatternInterfaceError:
+                    pass
         controls.append(item)
         if len(controls) >= MAX_CONTROLS_PER_WINDOW:
             break
@@ -293,10 +320,14 @@ def summarize_window(specification):
     wrapper = specification
     title = wrapper.window_text()
     handle = wrapper.handle
+    class_name = wrapper.element_info.class_name
+    classification = classify_window(title, class_name)
     backends = {}
     for backend in ('win32', 'uia'):
         try:
-            backends[backend] = describe_backend(handle, backend)
+            backends[backend] = describe_backend(
+                handle, backend, include_import_options=classification['kind'] == 'import_wizard',
+            )
         except Exception as error:
             backends[backend] = {'error': type(error).__name__}
     try:
@@ -304,10 +335,11 @@ def summarize_window(specification):
     except Exception as error:
         win32_children = {'error': type(error).__name__}
     return {
-        **classify_window(title),
+        **classification,
+        'kedu_indicators': kedu_indicators(title),
         'hwnd': handle,
         'pid': specification.process_id(),
-        'class_name': wrapper.element_info.class_name,
+        'class_name': class_name,
         'visible': wrapper.is_visible(),
         'enabled': wrapper.is_enabled(),
         'rectangle': rectangle(wrapper),
@@ -401,7 +433,8 @@ def capture_wizard_walkthrough(config, output=None, *, report=print, poll_second
     path.parent.mkdir(parents=True, exist_ok=True)
     bundle = {
         'format': CAPTURE_FORMAT,
-        'scope': 'UI structure, safe button captions, and clicks in Płatnik windows; no screenshots, titles, or field/table values.',
+        'scope': ('UI structure, safe button captions, clicks and fixed KEDU indicators in Płatnik windows; '
+                  'no screenshots, raw window titles, or field/table values.'),
         'captures': [],
         'clicks': [],
         'click_errors': [],

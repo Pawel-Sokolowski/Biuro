@@ -56,4 +56,22 @@ W kroku 3 z 6 kreatora przycisk **Przeglądaj** otwiera okno wyboru pliku. W pol
 
 Program sprawdza aktualny symbol płatnika i wprowadza ścieżkę do jednego pliku. Po wybraniu pliku dalszy import wykonuje operator w kreatorze.
 
-Do podłączenia automatycznego importu potrzebny jest zapis przejścia **Kreatora importu dokumentów** w Płatniku. Paczka Płatnika zawiera do tego osobny plik `dist\PlatnikWizardCapture.exe`. Z otwartym Płatnikiem uruchom go przed otwarciem kreatora. Na kartotece testowej przejdź przez wybór pliku demonstracyjnego do komunikatu o wyniku importu i zakończ przechwytywanie przez Ctrl+C. Narzędzie zapisuje metadane kontrolek w `%LOCALAPPDATA%\Biuro\diagnostics`. Do odbioru automatyzacji potrzebna jest próba na obu VM.
+### Próba importu według NIP-u w jednej sesji
+
+W testowej bazie Płatnika na MSSQL przygotuj dwie istniejące kartoteki i dwa
+osobne pliki KEDU. Sprawdź przed próbą, czy tych deklaracji jeszcze nie ma.
+
+1. Z otwartym i zalogowanym Płatnikiem uruchom `dist\PlatnikWizardCapture.exe`.
+2. W Płatniku otwórz **Import dokumentów** z menu. Wczytaj pliki kolejno w tej
+   samej sesji bez ręcznej zmiany kartoteki. Zostaw widoczne na kilka sekund
+   opcje kreatora oraz raport lub komunikat, który pojawi się po **Zakończ**.
+   Jeśli kreator prosi o utworzenie albo zmianę kartoteki, odnotuj to i przerwij próbę.
+3. Zakończ przechwytywanie przez Ctrl+C i sprawdź, czy obie deklaracje pojawiły
+   się w kartotekach przypisanych do NIP-ów z plików. Zachowaj osobny wynik dla
+   każdego pliku.
+
+JSON w `%LOCALAPPDATA%\Biuro\diagnostics` zawiera strukturę okien, rozpoznane
+zwroty z kreatora i raportu oraz dostępny stan pól wyboru. Same zwroty, otwarcie
+pliku i numer kroku nie są potwierdzeniem zapisu deklaracji. W bieżącej wersji
+kopię przenosi do `potwierdzone` polecenie `--confirm-import` po sprawdzeniu
+wyniku przez operatora.

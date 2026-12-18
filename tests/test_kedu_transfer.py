@@ -157,6 +157,18 @@ class KeduRouteTests(TestCase):
 
         self.assertEqual(classify_window('Kreator importu dokumentów – krok 2/5'),
                          {'kind': 'import_wizard', 'step': {'current': 2, 'total': 5}})
+        self.assertEqual(classify_window('Płatnik – krok 6/6', 'TfKreatorKeduA'),
+                         {'kind': 'import_wizard', 'step': {'current': 6, 'total': 6}})
+
+    def test_import_diagnostics_keep_fixed_indicators_instead_of_company_and_report_text(self):
+        from app.integrations.platnik.gui_diagnostic_capture import kedu_indicators
+
+        self.assertEqual(kedu_indicators('Import dla wielu\n płatników'), ['many_payers'])
+        self.assertEqual(kedu_indicators('Nie zaimportowano dokumentu firmy X. Błąd krytyczny.'),
+                         ['not_imported_mention', 'critical_error'])
+        self.assertEqual(kedu_indicators('Raport z importu: zaimportowano dokumenty firmy X.'),
+                         ['import_report', 'imported_mention'])
+        self.assertEqual(kedu_indicators('Firma X, NIP: 1234567890'), [])
 
     def test_only_active_firms_with_unique_enova_mapping_and_confirmed_payers_are_published(self):
         companies = [

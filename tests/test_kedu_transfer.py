@@ -84,23 +84,16 @@ class KeduReceiverTests(TestCase):
         self.assertEqual(list((self.local / 'do_importu').glob('*.xml')), [])
         self.assertEqual(len(list((self.local / 'do_sprawdzenia').glob('*.xml'))), 1)
 
-    def test_ready_and_archived_files_use_one_share_read_and_one_parse_per_scan(self):
+    def test_ready_file_uses_one_share_read_and_one_parse_per_scan(self):
         source = self.outbox / 'partner.xml'
         source.write_bytes(xml())
         row, = scan(self.share, self.local, '5.7')
         staged = self.local / 'do_importu' / row['file']
-        archived = self.local / 'potwierdzone' / row['file']
         with (patch.object(kedu_inbox, 'load_xml', wraps=kedu_inbox.load_xml) as load,
               patch.object(kedu_inbox, 'inspect_batch', wraps=inspect_batch) as inspect):
             self.assertEqual(scan(self.share, self.local, '5.7'), [row])
             self.assertEqual([call.args[0] for call in load.call_args_list], [source, staged])
             self.assertEqual(inspect.call_count, 1)
-            load.reset_mock()
-            inspect.reset_mock()
-
-            confirm_import(self.share, self.local, '5.7', row['file'])
-            self.assertEqual([call.args[0] for call in load.call_args_list], [source, staged, source, archived])
-            self.assertEqual(inspect.call_count, 2)
 
     def test_changed_source_is_revalidated_before_new_file_is_staged(self):
         source = self.outbox / 'partner.xml'

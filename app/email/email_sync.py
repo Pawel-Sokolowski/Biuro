@@ -744,12 +744,6 @@ def fetch_headers(
             flags_out["generation"] = generation
             if account.get("connection_revision") is not None:
                 flags_out["account_revision"] = account["connection_revision"]
-        if known_uids is not None:
-            # Another selector may already have adopted this generation. Its
-            # retirement boolean cannot validate the caller's earlier UID set.
-            folder_id = get_folder_id(konto_id, folder)
-            known_uids = get_known_uids(konto_id, folder_id) if folder_id else set()
-
         if history_days is None:
 
             typ, data = imap_conn.uid(
@@ -794,6 +788,13 @@ def fetch_headers(
             u.decode() if isinstance(u, bytes) else str(u)
             for u in data[0].split()
         ]
+        cached_uids = set()
+        if known_uids is not None:
+            # Reload after SELECT, under the current UIDVALIDITY. With a date
+            # window, only the UIDs returned by this search can suppress a fetch.
+            folder_id = get_folder_id(konto_id, folder)
+            if folder_id:
+                cached_uids = get_known_uids(konto_id, folder_id, candidates=uids if since_str else None)
 
         if flags_out is not None:
 
@@ -831,7 +832,7 @@ def fetch_headers(
         uids = [
             uid
             for uid in reversed(uids)
-            if uid not in (known_uids or set())
+            if uid not in cached_uids
         ]
 
         parser = BytesHeaderParser(

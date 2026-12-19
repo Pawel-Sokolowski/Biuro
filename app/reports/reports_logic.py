@@ -97,19 +97,24 @@ def build_daily_report(employee_ids: List[int], start: str, end: str,
     try:
         rows = conn.execute(
             f"""
-            SELECT substr(c.rozpoczecie, 1, 10) AS dzien, c.pracownik_id, c.firma_id,
-                   COALESCE(NULLIF(TRIM(c.miesiac), ''), substr(c.rozpoczecie, 1, 7)) AS miesiac,
-                   c.typ, c.opis, c.sekundy,
+            WITH daily_timers AS (
+                SELECT substr(c.rozpoczecie, 1, 10) AS dzien, c.pracownik_id, c.firma_id,
+                       COALESCE(NULLIF(TRIM(c.miesiac), ''), substr(c.rozpoczecie, 1, 7)) AS miesiac,
+                       c.typ, c.opis, c.usluga_id, SUM(c.sekundy) AS sekundy, MIN(c.rozpoczecie) AS first_start
+                FROM czasomierze c
+                WHERE c.pracownik_id = ANY(%s)
+                  AND substr(c.rozpoczecie, 1, 10) >= %s AND substr(c.rozpoczecie, 1, 10) <= %s
+                  {period_range}
+                GROUP BY 1, 2, 3, 4, c.typ, c.opis, c.usluga_id
+            )
+            SELECT c.dzien, c.pracownik_id, c.firma_id, c.miesiac, c.typ, c.opis, c.sekundy,
                    COALESCE(NULLIF(TRIM(COALESCE(p.imie, '') || ' ' || COALESCE(p.nazwisko, '')), ''), '(brak)') AS pracownik,
                    COALESCE({company_label_sql('f')}, '') AS firma, u.nazwa AS usluga
-            FROM czasomierze c
+            FROM daily_timers c
             LEFT JOIN pracownicy p ON p.id = c.pracownik_id
             LEFT JOIN firmy f ON f.id = c.firma_id
             LEFT JOIN uslugi_dodatkowe u ON u.id = c.usluga_id
-            WHERE c.pracownik_id = ANY(%s)
-              AND substr(c.rozpoczecie, 1, 10) >= %s AND substr(c.rozpoczecie, 1, 10) <= %s
-              {period_range}
-            ORDER BY dzien, pracownik, firma, c.rozpoczecie
+            ORDER BY c.dzien, pracownik, firma, c.first_start
             """,
             params,
         ).fetchall()

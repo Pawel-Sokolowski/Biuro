@@ -610,12 +610,21 @@ def has_known_uids(konto_id: int, folder_id: int) -> bool:
         """, (konto_id, folder_id)).fetchone()[0]
 
 
-def get_known_uids(konto_id: int, folder_id: int) -> set:
+def get_known_uids(konto_id: int, folder_id: int, *, candidates=None) -> set[str]:
+    scope = ""
+    params = (konto_id, folder_id)
+    if candidates is not None:
+        candidates = list(candidates)
+        if not candidates:
+            return set()
+        scope = "AND uid = ANY(%s)"
+        params += (candidates,)
     conn = get_conn()
     try:
         rows = conn.execute(
-            "SELECT uid FROM wiadomosci_email WHERE konto_id = %s AND folder_id = %s AND uid NOT LIKE 'retired:%%'",
-            (konto_id, folder_id),
+            "SELECT uid FROM wiadomosci_email "
+            f"WHERE konto_id = %s AND folder_id = %s AND uid NOT LIKE 'retired:%%' {scope}",
+            params,
         ).fetchall()
         return {str(r[0]) for r in rows}
     finally:

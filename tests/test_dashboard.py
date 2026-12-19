@@ -32,14 +32,20 @@ class DashboardPageTests(unittest.TestCase):
 class DashboardDataTests(DbTestCase):
     def test_company_with_different_stages_is_subtracted_from_missing_once(self):
         progressed = self.make_company("Z dwoma etapami")
+        same_stage = self.make_company("Z tym samym etapem")
+        archived = self.make_company("Archiwalna", status="Archiwalne")
         untouched = self.make_company("Bez etapów")
         save_month_status(progressed, "2026-02", {"etap": "Zaksięgowane", "etap_kadry": "Wysłane wyniki"})
+        save_month_status(same_stage, "2026-02", {"etap": "Wysłane wyniki", "etap_kadry": "Wysłane wyniki"})
+        save_month_status(archived, "2026-02", {"etap": "Wysłane wyniki", "dokumenty_dostarczone": 1})
         save_month_status(untouched, "2026-02", {"etap": "Brak", "etap_kadry": "Brak"})
 
         data = get_dashboard_data(1, today=TODAY)
-        self.assertEqual(data["etapy"]["Brak"], data["firmy_aktywne"] - 1)
+        self.assertEqual(data["etapy"]["Brak"], data["firmy_aktywne"] - 2)
         self.assertEqual(data["etapy"]["Zaksięgowane"], 1)
-        self.assertEqual(data["etapy"]["Wysłane wyniki"], 1)
+        self.assertEqual(data["etapy"]["Wysłane wyniki"], 2)
+        self.assertEqual(data["wyslane_wyniki"], 2)
+        self.assertEqual(data["dokumenty_dostarczone"], 1)
 
     def test_counts_reflect_database(self):
         emp = self.make_employee()

@@ -10,7 +10,7 @@ from app.db.dao_conn import get_conn
 from app.utils.months import month_bounds
 
 OPEN_TASK_STATUSES = ("Nowe", "W toku")
-ACTIVE_COMPANY_SQL = "COALESCE(status, 'Aktywne') = 'Aktywne'"
+ACTIVE_COMPANY_SQL = "COALESCE(f.status, 'Aktywne') = 'Aktywne'"
 
 
 def _scalar(conn, query: str, params: tuple = ()) -> int:
@@ -33,9 +33,31 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
     conn = get_conn()
     try:
         data: Dict[str, Any] = {"miesiac": month}
-        data["firmy_aktywne"] = _scalar(
-            conn, f"SELECT COUNT(*) FROM firmy WHERE {ACTIVE_COMPANY_SQL}"
-        )
+        # A company has at most one monthly row. Either department can count
+        # towards a stage, and the same stage in both departments counts once.
+        active, delivered, progressed, approved, booked, sent = conn.execute(
+            f"""SELECT COUNT(*),
+                      COUNT(*) FILTER (WHERE s.dokumenty_dostarczone = 1),
+                      COUNT(*) FILTER (WHERE s.etap NOT IN ('Brak', '') OR s.etap_kadry NOT IN ('Brak', '')),
+                      COUNT(*) FILTER (WHERE 'Zatwierdzone' IN (s.etap, s.etap_kadry)),
+                      COUNT(*) FILTER (WHERE 'Zaksięgowane' IN (s.etap, s.etap_kadry)),
+                      COUNT(*) FILTER (WHERE 'Wysłane wyniki' IN (s.etap, s.etap_kadry))
+               FROM firmy f LEFT JOIN statusy_miesieczne s ON s.firma_id = f.id AND s.miesiac = %s
+               WHERE {ACTIVE_COMPANY_SQL}""",
+            (month,),
+        ).fetchone()
+        data["firmy_aktywne"] = active
+        data["dokumenty_dostarczone"] = delivered
+        data["dokumenty_brak"] = active - delivered
+        data["dokumenty_komplet"] = delivered
+        data["etapy"] = {
+            "Brak": active - progressed,
+            "Zatwierdzone": approved,
+            "Zaksięgowane": booked,
+            "Wysłane wyniki": sent,
+        }
+        data["wyslane_wyniki"] = sent
+        data["do_zaksiegowania"] = approved
         data["maile_nieprzeczytane"] = _scalar(
             conn,
             "SELECT COUNT(*) FROM wiadomosci_email "
@@ -47,64 +69,17 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
             (day, pracownik_id, *OPEN_TASK_STATUSES),
         ).fetchone()
         data["zadania_otwarte"], data["zadania_zalegle"] = task_counts
-        data["sesje_dzisiaj"] = _scalar(
-            conn,
-            "SELECT COUNT(*) FROM czasomierze WHERE pracownik_id = %s "
-            "AND rozpoczecie >= %s AND rozpoczecie < %s AND substr(rozpoczecie, 1, 10) = %s",
-            (pracownik_id, day, (today + timedelta(days=1)).isoformat(), day),
-        )
+        data["sesje_dzisiaj"], data["sekundy_miesiac"] = conn.execute(
+            """SELECT COUNT(*) FILTER (WHERE rozpoczecie >= %s AND rozpoczecie < %s
+                                      AND substr(rozpoczecie, 1, 10) = %s), COALESCE(SUM(sekundy), 0)
+               FROM czasomierze WHERE pracownik_id = %s AND rozpoczecie >= %s AND rozpoczecie < %s""",
+            (day, (today + timedelta(days=1)).isoformat(), day, pracownik_id, work_start, work_end),
+        ).fetchone()
         data["dokumenty_miesiac"] = _scalar(
             conn,
             "SELECT COUNT(*) FROM dokumenty WHERE data_wyst >= %s AND data_wyst < %s",
             (previous_start.isoformat(), current_start.isoformat()),
         )
-        data["sekundy_miesiac"] = _scalar(
-            conn,
-            "SELECT COALESCE(SUM(sekundy), 0) FROM czasomierze WHERE pracownik_id = %s "
-            "AND rozpoczecie >= %s AND rozpoczecie < %s",
-            (pracownik_id, work_start, work_end),
-        )
-
-        # Kafelek „Komplet dokumentów” to firmy z zaznaczonym kompletem
-        # dokumentów w księgowości (ta sama kolumna, którą widać w Widoku miesięcznym).
-        delivered = _scalar(
-            conn,
-            "SELECT COUNT(*) FROM statusy_miesieczne s JOIN firmy f ON f.id = s.firma_id "
-            f"WHERE s.miesiac = %s AND s.dokumenty_dostarczone = 1 AND {ACTIVE_COMPANY_SQL.replace('status', 'f.status')}",
-            (month,),
-        )
-        data["dokumenty_dostarczone"] = delivered
-        data["dokumenty_brak"] = max(data["firmy_aktywne"] - delivered, 0)
-        # Komplet dokumentów to firmy, które dostarczyły dokumenty; „Brak
-        # dokumentów" to reszta aktywnych. Wysyłane wyniki to firmy na etapie
-        # wysyłki, a nie liczba wiadomości — kafelek ma pokazywać stan pracy.
-        data["dokumenty_komplet"] = delivered
-
-        # Etapy księgowości i kadr to dwie niezależne kolumny, więc firma może być
-        # „Wysłane wyniki” w jednej i „Brak” w drugiej. Liczymy firmy (nie wiersze),
-        # z etapem z dowolnej kolumny — wcześniej kafelek pokazywał 0, gdy etap
-        # wysyłki był ustawiony tylko w kadrach.
-        stages = {"Brak": 0, "Zatwierdzone": 0, "Zaksięgowane": 0, "Wysłane wyniki": 0}
-        companies_with_stage = 0
-        sent_companies = set()
-        for row in conn.execute(
-            "SELECT s.firma_id, s.etap, s.etap_kadry FROM statusy_miesieczne s "
-            "JOIN firmy f ON f.id = s.firma_id "
-            f"WHERE s.miesiac = %s AND {ACTIVE_COMPANY_SQL.replace('status', 'f.status')}",
-            (month,),
-        ):
-            values = {row[1], row[2]} - {'Brak', None, ''}
-            companies_with_stage += bool(values)
-            for value in values:
-                if value in stages:
-                    stages[value] += 1
-            if 'Wysłane wyniki' in values:
-                sent_companies.add(row[0])
-        stages["Brak"] = max(data["firmy_aktywne"] - companies_with_stage, 0)
-        data["etapy"] = stages
-        data["wyslane_wyniki"] = len(sent_companies)
-        data["do_zaksiegowania"] = int(stages.get("Zatwierdzone", 0))
-
         data["zadania"] = [
             dict(r)
             for r in conn.execute(
@@ -122,7 +97,7 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
                 f"SELECT f.id, {company_label_sql('f')} AS nazwa "
                 "FROM firmy f LEFT JOIN statusy_miesieczne s "
                 "ON s.firma_id = f.id AND s.miesiac = %s "
-                f"WHERE {ACTIVE_COMPANY_SQL.replace('status', 'f.status')} "
+                f"WHERE {ACTIVE_COMPANY_SQL} "
                 "AND COALESCE(s.dokumenty_dostarczone, 0) = 0 ORDER BY nazwa",
                 (month,),
             )

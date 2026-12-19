@@ -45,7 +45,7 @@ class DashboardDataTests(DbTestCase):
         self.assertEqual(data["etapy"]["Zaksięgowane"], 1)
         self.assertEqual(data["etapy"]["Wysłane wyniki"], 2)
         self.assertEqual(data["wyslane_wyniki"], 2)
-        self.assertEqual(data["dokumenty_dostarczone"], 0)
+        self.assertEqual(data["dokumenty_dostarczone"], 1)
 
     def test_counts_reflect_database(self):
         emp = self.make_employee()

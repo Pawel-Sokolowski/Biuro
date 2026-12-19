@@ -50,8 +50,12 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
         data["dokumenty_dostarczone"] = delivered
         data["dokumenty_brak"] = active - delivered
         data["dokumenty_komplet"] = delivered
-        data["etapy"] = {"Brak": active - progressed, "Zatwierdzone": approved,
-                        "Zaksięgowane": booked, "Wysłane wyniki": sent}
+        data["etapy"] = {
+            "Brak": active - progressed,
+            "Zatwierdzone": approved,
+            "Zaksięgowane": booked,
+            "Wysłane wyniki": sent,
+        }
         data["wyslane_wyniki"] = sent
         data["do_zaksiegowania"] = approved
         data["maile_nieprzeczytane"] = _scalar(

@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 import logging
 from logging.handlers import RotatingFileHandler
+from os import scandir
 from pathlib import Path
 import re
 import sqlite3
@@ -136,14 +137,19 @@ def _confirmed_history(directory, routes, documents):
     for owner, route in routes.items():
         for payer, symbol in route['symbols'].items():
             destinations[payer].append((owner, symbol))
-    for path in _published_files(directory):
-        if path.name in documents or not (identity := BATCH_FILENAME.fullmatch(path.name)) or not path.is_file():
-            continue
-        fields = identity.groupdict()
-        matches = destinations.get(fields['payer'], ())
-        if len(matches) == 1:
-            (owner, symbol), = matches
-            yield {'file': path.name, 'owner': owner, 'symbol': symbol, **fields, 'state': 'potwierdzony'}
+    try:
+        entries = scandir(directory)
+    except FileNotFoundError:
+        return
+    with entries:
+        for entry in entries:
+            if entry.name in documents or not (identity := BATCH_FILENAME.fullmatch(entry.name)):
+                continue
+            fields = identity.groupdict()
+            matches = destinations.get(fields['payer'], ())
+            if len(matches) == 1 and entry.is_file():
+                (owner, symbol), = matches
+                yield {'file': entry.name, 'owner': owner, 'symbol': symbol, **fields, 'state': 'potwierdzony'}
 
 
 def scan(share, local, version):
@@ -226,7 +232,15 @@ def scan(share, local, version):
             review = local / 'do_sprawdzenia'
             review.mkdir(parents=True, exist_ok=True)
             path.rename(review / f'{path.stem}-{uuid4().hex}.xml')
-    atomic_write(local / 'stan.json', json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8'))
+    status_path = local / 'stan.json'
+    status_content = json.dumps(manifest, ensure_ascii=False, indent=2).encode('utf-8')
+    try:
+        if status_path.read_bytes() == status_content:
+            return manifest
+    except OSError:
+        # First scan or an inaccessible old status file. Try the normal atomic write.
+        pass
+    atomic_write(status_path, status_content)
     return manifest
 
 

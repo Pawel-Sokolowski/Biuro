@@ -439,24 +439,31 @@ def delete_imported(
 
 def _live_work(conn, firma_ids: List[int], months: List[str], skip: set) -> List[Dict[str, Any]]:
     """Czas z czasomierzy zapisany w programie; pomija firmy/miesiące, które mają dane z importu."""
-    ph_f = ",".join("%s" for _ in firma_ids)
-    ph_m = ",".join("%s" for _ in months)
+    # Keep the company/month pairs from the imported rows already read by the report.
+    imported_companies, imported_months = zip(*sorted(skip)) if skip else ((), ())
     rows = conn.execute(
         f"""
+        WITH live_totals AS (
+            SELECT c.firma_id, c.miesiac, c.pracownik_id, c.typ, c.usluga_id, SUM(c.sekundy) AS sekundy
+            FROM czasomierze c
+            WHERE c.firma_id = ANY(%s) AND c.miesiac = ANY(%s)
+              AND NOT EXISTS (
+                  SELECT 1 FROM unnest(%s::integer[], %s::text[]) AS imported(firma_id, miesiac)
+                  WHERE imported.firma_id = c.firma_id AND imported.miesiac = c.miesiac
+              )
+            GROUP BY c.firma_id, c.miesiac, c.pracownik_id, c.typ, c.usluga_id
+        )
         SELECT c.firma_id, {company_label_sql('f')} AS firma_nazwa, c.miesiac,
                TRIM(COALESCE(p.imie, '') || ' ' || COALESCE(p.nazwisko, '')) AS pracownik_nazwa,
                c.typ, c.usluga_id, c.sekundy, c.pracownik_id, u.kategoria AS service_category
-        FROM czasomierze c JOIN firmy f ON f.id = c.firma_id
+        FROM live_totals c JOIN firmy f ON f.id = c.firma_id
         LEFT JOIN pracownicy p ON p.id = c.pracownik_id
         LEFT JOIN uslugi_dodatkowe u ON u.id = c.usluga_id
-        WHERE c.firma_id IN ({ph_f}) AND c.miesiac IN ({ph_m})
         """,
-        [*firma_ids, *months],
+        (firma_ids, months, list(imported_companies), list(imported_months)),
     ).fetchall()
     result = []
     for r in rows:
-        if (r["firma_id"], r["miesiac"]) in skip:
-            continue
         kadry = timer_department(r['typ'], r['service_category']) == 'kadry'
         extra = r["typ"] in ("dodatkowe", "ogolne") or bool(r["usluga_id"])
         dzial = ("inne_kadry" if extra else "kadry") if kadry else ("inne_ksiegowosc" if extra else "ksiegowosc")

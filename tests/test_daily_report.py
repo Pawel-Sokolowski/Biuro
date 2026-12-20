@@ -104,6 +104,20 @@ class DailyReportTests(DbTestCase):
         save_month_contracts(self.firma, '2026-10', 0, 0, 0)
         self.assertTrue(all(row['umowy'] == 0 for row in self.rows([self.a], '2026-10-01', '2026-10-01')))
 
+    def test_sparse_contract_periods_use_carry_in_and_company_defaults(self):
+        from app.db.dao_monthly import contracts_by_month, save_month_contracts
+
+        other = self.make_company('Druga firma')
+        save_month_contracts(self.firma, '2026-02', 3, 0, 0)
+        save_month_contracts(self.firma, '2026-09', 0, 0, 0)
+        save_month_contracts(self.firma, '2027-01', 9, 0, 0)
+        save_month_contracts(other, '2027-03', 4, 0, 0)
+        months = ['2026-12', '2026-08']
+        with get_conn() as conn:
+            result = contracts_by_month(conn, [self.firma, other], months)
+        self.assertEqual(list(result), [(company, month) for company in (self.firma, other) for month in months])
+        self.assertEqual(list(result.values()), [0, 3, 4, 4])
+
     def test_document_average_excludes_zero_months_and_future_periods(self):
         from app.db.dao_monthly import save_month_status
         for month, count in [('2026-08', 0), ('2026-09', 10), ('2026-10', 30), ('2026-11', 500)]:

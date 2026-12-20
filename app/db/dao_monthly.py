@@ -1,5 +1,7 @@
 from app.remote.boundary import endpoint as office_endpoint
 # app/db/dao_monthly.py
+from bisect import bisect_right
+from operator import itemgetter
 import psycopg
 from typing import Dict, Any, Optional
 from app.db.dao_conn import get_conn
@@ -238,31 +240,42 @@ def save_month_contracts(firma_id: int, miesiac: str, uop: Optional[int], uz: Op
 
 def contracts_by_month(conn, firma_ids, months) -> Dict[tuple, int]:
     """{(firma_id, miesiac): suma umów} z przenoszeniem ostatniej znanej wartości na kolejne miesiące."""
-    if not firma_ids:
+    firma_ids = list(dict.fromkeys(firma_ids or ()))
+    months = list(months or ())
+    if not firma_ids or not months:
         return {}
-    ph = ",".join("%s" for _ in firma_ids)
+    first, last = min(months), max(months)
     defaults = {
         r["id"]: int(r["umowy"] or 0)
         for r in conn.execute(
-            f"SELECT id, COALESCE(uop_ilosc,0)+COALESCE(uz_ilosc,0)+COALESCE(uod_ilosc,0) AS umowy "
-            f"FROM firmy WHERE id IN ({ph})",
-            list(firma_ids),
+            "SELECT id, COALESCE(uop_ilosc,0)+COALESCE(uz_ilosc,0)+COALESCE(uod_ilosc,0) AS umowy "
+            "FROM firmy WHERE id = ANY(%s::integer[])", (firma_ids,),
         ).fetchall()
     }
-    entries: Dict[int, list] = {}
-    for r in conn.execute(
-        f"SELECT firma_id, miesiac, uop_ilosc+uz_ilosc+uod_ilosc AS umowy "
-        f"FROM kadry_umowy_miesieczne WHERE firma_id IN ({ph}) ORDER BY miesiac",
-        list(firma_ids),
+    entries: Dict[int, list[tuple[str, int]]] = {}
+    # Keep one carry-in row per company and the changes within the report period.
+    for r in conn.execute("""
+        SELECT firma_id, miesiac, uop_ilosc+uz_ilosc+uod_ilosc AS umowy
+        FROM kadry_umowy_miesieczne WHERE firma_id = ANY(%s::integer[]) AND miesiac BETWEEN %s AND %s
+        UNION ALL
+        SELECT p.firma_id, p.miesiac, p.umowy
+        FROM unnest(%s::integer[]) AS requested(firma_id)
+        CROSS JOIN LATERAL (
+            SELECT firma_id, miesiac, uop_ilosc+uz_ilosc+uod_ilosc AS umowy
+            FROM kadry_umowy_miesieczne WHERE firma_id = requested.firma_id AND miesiac < %s
+            ORDER BY miesiac DESC LIMIT 1
+        ) p
+        ORDER BY miesiac
+    """, (firma_ids, first, last, firma_ids, first),
     ).fetchall():
         entries.setdefault(r["firma_id"], []).append((r["miesiac"], int(r["umowy"] or 0)))
     out: Dict[tuple, int] = {}
+    period = itemgetter(0)
     for fid in firma_ids:
+        history = entries.get(fid, [])
+        default = defaults.get(fid, 0)
         for month in months:
-            value = defaults.get(fid, 0)
-            for entry_month, total in entries.get(fid, []):
-                if entry_month <= month:
-                    value = total
-            out[(fid, month)] = value
+            index = bisect_right(history, month, key=period)
+            out[(fid, month)] = history[index - 1][1] if index else default
     return out
 

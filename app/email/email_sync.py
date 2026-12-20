@@ -1328,6 +1328,31 @@ def needs_initial_sync(konto_id: int) -> bool:
     """Only a completed full two-year download counts as initial sync."""
     return get_setting(f"email_initial_sync_complete_{konto_id}") != "1" or get_setting(f"email_initial_sync_pending_{konto_id}") == "1"
 
+
+def _body_prefetch_uids(konto_id: int, folder_id: int, *, limit: int | None, cutoff: datetime | None) -> list[str]:
+    columns = "uid, data" if cutoff is not None else "uid"
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT {columns} FROM wiadomosci_email "
+            "WHERE konto_id = %s AND folder_id = %s AND usunieta = 0 ORDER BY data DESC LIMIT %s",
+            (konto_id, folder_id, limit),
+        ).fetchall()
+    if cutoff is None:
+        return [str(row[0]) for row in rows if row[0] is not None]
+
+    uids = []
+    for uid, value in rows:
+        if isinstance(value, str):
+            try:
+                value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            except ValueError:
+                continue
+        # Compare calendar times without converting their offsets, as in the header cache.
+        if uid is not None and isinstance(value, datetime) and value.replace(tzinfo=None) >= cutoff:
+            uids.append(str(uid))
+    return uids
+
+
 def _sync_and_prefetch_impl(
     konto_id: int,
     folders: List[str],
@@ -1423,49 +1448,13 @@ def _sync_and_prefetch_impl(
                     raise RuntimeError(f"Brak folder_id dla {folder}")
                 continue
 
-            rows = get_cached_messages(
+            cutoff = datetime.now() - timedelta(days=730) if historical and not full_mailbox else None
+            uids = _body_prefetch_uids(
                 konto_id,
                 folder_id,
+                limit=None if historical else INCREMENTAL_PREFETCH_LIMIT,
+                cutoff=cutoff,
             )
-
-            # get_cached_messages powinno zwracać rekordy
-            # uporządkowane od najnowszych. Odfiltruj rekordy
-            # starsze niż 730 dni podczas pełnej synchronizacji.
-            if (first_run or all_folders) and not full_mailbox:
-                cutoff = datetime.now() - timedelta(days=730)
-
-                def within_last_two_years(row):
-                    value = row.get("data")
-                    if not value:
-                        return False
-
-                    if isinstance(value, str):
-                        try:
-                            value = datetime.fromisoformat(
-                                value.strip().replace("Z", "+00:00")
-                            )
-                        except (ValueError, TypeError):
-                            return False
-
-                    if not isinstance(value, datetime):
-                        return False
-
-                    # Ujednolicenie stref czasowych przed porównaniem.
-                    if value.tzinfo is not None:
-                        value = value.replace(tzinfo=None)
-
-                    return value >= cutoff
-
-                rows = [row for row in rows if within_last_two_years(row)]
-            elif not full_mailbox:
-                rows = rows[:INCREMENTAL_PREFETCH_LIMIT]
-
-            uids = [
-                str(row["uid"])
-                for row in rows
-                if row.get("uid") is not None
-            ]
-
             folder_checked = len(uids)
 
             # 3. Prefetch wiadomości w paczkach po 100 UID-ów.
@@ -1914,25 +1903,34 @@ def sync_automatic_accounts(accounts, current_account_id=None, current_folder=No
         futures = [pool.submit(copy_context().run, headers, account) for account in ordered]
         jobs = [future.result() for future in futures]
     errors = [error for _, _, error in jobs if error]
-    def prefetch_job(konto_id, folder):
+
+    def prefetch_job(konto_id, folders):
+        failures = []
         if cancel_event is not None and cancel_event.is_set():
-            return None
+            return failures
         try:
             lock = _account_sync_lock(konto_id)
             if not lock.acquire(blocking=False):
-                return None
+                return failures
             try:
                 with account_sync_lock(konto_id) as leader:
                     if leader:
-                        prefetch_recent(konto_id, folder, INCREMENTAL_PREFETCH_LIMIT)
+                        for folder in folders:
+                            if cancel_event is not None and cancel_event.is_set():
+                                break
+                            try:
+                                prefetch_recent(konto_id, folder, INCREMENTAL_PREFETCH_LIMIT)
+                            except Exception as exc:
+                                failures.append(f"Konto #{konto_id}, {folder}: {exc}")
             finally:
                 lock.release()
         except Exception as exc:
-            return f"Konto #{konto_id}, {folder}: {exc}"
-        return None
+            failures.append(f"Konto #{konto_id}: {exc}")
+        return failures
 
-    # Treści różnych kont pobieraj równolegle. Wolne konto nie blokuje szybkiego.
-    body_jobs = []
+    # Prefetch a single account's folders under one lock to avoid skipping a
+    # changed folder when another folder from that account is being fetched.
+    body_jobs = {}
     for konto_id, folders, error in jobs:
         if error:
             continue
@@ -1941,12 +1939,15 @@ def sync_automatic_accounts(accounts, current_account_id=None, current_folder=No
             if folder == "INBOX"
             or (konto_id == current_account_id and folder == current_folder)
         ]
-        body_jobs.extend((konto_id, folder) for folder in wanted)
+        if wanted:
+            body_jobs[konto_id] = wanted
 
     if body_jobs:
         with ThreadPoolExecutor(max_workers=min(4, len(body_jobs))) as pool:
-            futures = [pool.submit(prefetch_job, konto_id, folder) for konto_id, folder in body_jobs]
-            errors.extend(error for error in (future.result() for future in futures) if error)
+            futures = [pool.submit(copy_context().run, prefetch_job, konto_id, folders)
+                       for konto_id, folders in body_jobs.items()]
+            for future in futures:
+                errors.extend(future.result())
     return errors
 
 

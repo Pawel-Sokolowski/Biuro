@@ -5,7 +5,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from app.db.dao_conn import get_conn
-from app.reports.import_dao import build_profitability_report
+from app.reports.import_dao import _live_work, build_profitability_report
 from tests.base import DbTestCase
 
 MONTH = "2026-10"
@@ -55,6 +55,23 @@ class LiveDataReportTests(DbTestCase):
             conn.close()
         rows = build_profitability_report([self.firma], [MONTH])
         self.assertEqual(sum(r["sekundy"] for r in rows), 3600)
+
+    def test_live_timers_are_grouped_and_excluded_by_exact_imported_pairs(self):
+        first = self.make_company("Firma A")
+        second = self.make_company("Firma B")
+        following_month = "2026-11"
+        with get_conn() as conn:
+            conn.execute("""
+                INSERT INTO czasomierze(firma_id, pracownik_id, miesiac, typ, rozpoczecie, zakonczenie, sekundy)
+                SELECT company_id, %s, month, 'ksiegowosc', month || '-01T10:00:00', month || '-01T10:01:00', 60
+                FROM unnest(%s::integer[]) AS companies(company_id)
+                CROSS JOIN unnest(%s::text[]) AS periods(month)
+                CROSS JOIN generate_series(1, 3)
+            """, (self.emp, [first, second], [MONTH, following_month]))
+            rows = _live_work(conn, [first, second], [MONTH, following_month],
+                              {(first, MONTH), (second, following_month)})
+        self.assertCountEqual([(row['firma_id'], row['miesiac'], row['sekundy']) for row in rows],
+                              [(first, following_month, 180), (second, MONTH, 180)])
 
     def test_payroll_service_by_accountant_stays_in_payroll_in_all_reports(self):
         from app.reports.reports_logic import build_report, build_summary_report, get_hours_for_company_month, build_profit_report, compare_companies

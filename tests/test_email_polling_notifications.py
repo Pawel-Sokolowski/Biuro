@@ -87,6 +87,29 @@ class AutomaticSyncTests(unittest.TestCase):
              patch.object(email_sync,'prefetch_recent',return_value=0):
             self.assertEqual(email_sync.sync_automatic_accounts([{'id':1},{'id':2}]),[])
 
+    def test_prefetch_processes_both_folders_under_one_account_lock(self):
+        locks = {1: threading.Lock(), 2: threading.Lock()}
+        second_account_done = threading.Event()
+
+        def prefetch(account, folder, limit):
+            if account == 2:
+                second_account_done.set()
+            elif folder == 'Clients':
+                self.assertTrue(second_account_done.wait(2), 'Second account was blocked during prefetch')
+                raise RuntimeError('folder unavailable')
+
+        with patch.object(email_sync, '_account_sync_lock', side_effect=locks.__getitem__) as local_lock, \
+             patch.object(email_sync, 'selectable_folder_names', return_value=['INBOX', 'Clients']), \
+             patch.object(email_sync, 'set_setting'), \
+             patch.object(email_sync, 'sync_and_prefetch'), \
+             patch.object(email_sync, 'prefetch_recent', side_effect=prefetch) as bodies:
+            errors = email_sync.sync_automatic_accounts([{'id': 1}, {'id': 2}], 1, 'Clients')
+
+        self.assertEqual(errors, ['Konto #1, Clients: folder unavailable'])
+        self.assertEqual([call.args[1] for call in bodies.call_args_list if call.args[0] == 1],
+                         ['Clients', 'INBOX'])
+        self.assertCountEqual([call.args[0] for call in local_lock.call_args_list], [1, 1, 2, 2])
+
     def test_automatic_sync_never_starts_full_download_even_with_incomplete_initial_cache(self):
         with patch.object(email_sync,'needs_initial_sync',return_value=True) as initial, \
              patch.object(email_sync,'set_setting') as setting, \

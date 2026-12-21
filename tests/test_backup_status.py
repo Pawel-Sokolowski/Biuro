@@ -2,8 +2,10 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 from app.db.dao_app_settings import set_setting
+from app.utils import backup_status
 from app.utils.backup_status import backup_name, find_log_file, match_company, get_backup_status, parse_backup_log
 from tests.base import DbTestCase
 
@@ -65,6 +67,24 @@ class ParseTests(unittest.TestCase):
         firmy = [{"nazwa": "KOWALSKI JAN Usługi", "nazwa_skrocona": None}]
         self.assertEqual(match_company("Kowalski_Jan", firmy), "KOWALSKI JAN Usługi")
         self.assertIsNone(match_company("Monika", firmy))
+
+    def test_status_matches_exact_aliases_before_fuzzy_and_keeps_ambiguity(self):
+        companies = [
+            {"id": 1, "nazwa": "Jan Nowak Usługi", "nazwa_skrocona": "Jan Nowak", "nazwa_saldeo": "Jan-Nowak"},
+            {"id": 2, "nazwa": "Jan Nowak Handel", "nazwa_saldeo": "Duplikat"},
+            {"id": 3, "nazwa": "Marek Mazur", "nazwa_skrocona": "Duplikat"},
+            {"id": 4, "nazwa": "Wioleta Sztolc"},
+        ]
+        log = "\n".join(
+            f'2026-10-15 01:15 The file "{name}_20261014.BAK" has been compressed'
+            for name in ("Jan_Nowak", "Duplikat", "Mazur", "Wioleta_Sztol")
+        )
+        with patch.object(backup_status, "_company_rows", return_value=companies), \
+             patch.object(backup_status, "get_setting", return_value=None):
+            status = backup_status._status_from_log(parse_backup_log(log), datetime(2026, 10, 15, 9))
+        self.assertEqual({row["nazwa"]: row["firma_id"] for row in status["bazy"]}, {
+            "Jan_Nowak": 1, "Duplikat": None, "Mazur": 3, "Wioleta_Sztol": 4,
+        })
 
     def test_empty_log(self):
         self.assertIsNone(parse_backup_log("")["last_success"])

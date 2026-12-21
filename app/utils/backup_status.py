@@ -55,13 +55,22 @@ def _fold(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", text.translate(table).lower()).strip()
 
 
-def _matching_company(name, companies):
+def _exact_aliases(companies):
+    exact = {}
+    for company in companies:
+        for alias in set(company["backup_aliases"]):
+            exact[alias] = None if alias in exact else company
+    return exact
+
+
+def _matching_company(name, companies, exact):
     normalized = _fold(name)
+    if normalized in exact:
+        return exact[normalized]
     tokens = set(normalized.split())
     if not tokens:
         return None
     for matches in (
-        lambda value: value == normalized,
         lambda value: tokens <= set(value.split()),
         lambda value: any(len(token) >= 3 for token in tokens)
         and all(any(word.startswith(token) for word in value.split()) for token in tokens),
@@ -79,7 +88,8 @@ def _aliases(company):
 
 def match_company(name: str, companies: list) -> Optional[str]:
     """Zwróć nazwę firmy, do której jednoznacznie pasuje nazwa bazy."""
-    matched = _matching_company(name, [dict(company, backup_aliases=_aliases(company)) for company in companies])
+    companies = [dict(company, backup_aliases=_aliases(company)) for company in companies]
+    matched = _matching_company(name, companies, _exact_aliases(companies))
     return (matched.get("nazwa") or matched.get("nazwa_skrocona") or matched.get("nazwa_saldeo")) if matched else None
 
 
@@ -341,6 +351,7 @@ def _status_from_log(parsed, now):
         max_age = DEFAULT_MAX_AGE_HOURS
     age = _age_hours(last, now) if last else None
     companies = [dict(company, backup_aliases=_aliases(company)) for company in _company_rows()]
+    exact = _exact_aliases(companies)
     bazy = []
     stale_dumps = 0
     for name, info in parsed["databases"].items():
@@ -358,7 +369,7 @@ def _status_from_log(parsed, now):
             state = "nieaktualna"
         else:
             state = "ok"
-        company = _matching_company(name, companies) or {}
+        company = _matching_company(name, companies, exact) or {}
         bazy.append({
             "nazwa": name, "firma_id": company.get("id"), "firma": company.get("nazwa"),
             "firma_wyswietlana": company.get("nazwa_wyswietlana"),

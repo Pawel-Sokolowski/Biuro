@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from datetime import datetime
 import os
 import unittest
 from unittest import mock
@@ -89,9 +90,15 @@ class ProgressTests(DbTestCase):
 
     def test_all_folders_progress(self):
         calls = []
+        recent = datetime.now().isoformat()
+
+        def fetch(konto_id, folder, **kwargs):
+            old = "2000-01-01" if folder == "INBOX" else None
+            return [dict(header(1), date=recent), dict(header(2), date=old)]
+
         with mock.patch.object(email_sync, "list_folders_from_imap_and_store", self.fake_list), \
-                mock.patch.object(email_sync, "fetch_headers", lambda k, f, **kw: [header(1), header(2)]), \
-                mock.patch.object(email_sync, "prefetch_messages", return_value=2):
+                mock.patch.object(email_sync, "fetch_headers", side_effect=fetch), \
+                mock.patch.object(email_sync, "prefetch_messages", return_value=1) as prefetch:
             total = email_sync.sync_and_prefetch(
                 self.konto, ["INBOX"], first_run=True, all_folders=True,
                 on_progress=lambda *a: calls.append(a),
@@ -102,6 +109,7 @@ class ProgressTests(DbTestCase):
         self.assertEqual(calls[-1], (3, 3, "", 6))
         self.assertEqual(sorted(set(c[0] for c in calls)), [0, 1, 2, 3])
         self.assertFalse(email_sync.needs_initial_sync(self.konto))
+        self.assertEqual([call.args[2] for call in prefetch.call_args_list], [["1"]] * 3)
 
     def test_incremental_only_listed_folders(self):
         self.fake_list(self.konto)
@@ -116,7 +124,7 @@ class ProgressTests(DbTestCase):
 
         def fetch(konto_id, folder, **kwargs):
             history_windows.append((folder, kwargs["history_days"]))
-            return [header(1), header(2)]
+            return [dict(header(1), date="2000-01-01"), dict(header(2), date=None)]
 
         with mock.patch.object(email_sync, "list_folders_from_imap_and_store", self.fake_list), \
              mock.patch.object(email_sync, "fetch_headers", side_effect=fetch), \
@@ -129,7 +137,7 @@ class ProgressTests(DbTestCase):
             {"INBOX", "INBOX.Sent", "INBOX.Archiwum"},
         )
         self.assertTrue(all(days is None for _, days in history_windows))
-        self.assertEqual(prefetch.call_count, 3)
+        self.assertEqual([call.args[2] for call in prefetch.call_args_list], [["2", "1"]] * 3)
 
     def test_ordinary_sync_only_recent_messages_and_selected_folder(self):
         self.fake_list(self.konto)
@@ -137,16 +145,16 @@ class ProgressTests(DbTestCase):
 
         def fetch(konto_id, folder, **kwargs):
             history_windows.append(kwargs["history_days"])
-            return [header(uid) for uid in range(1, 26)]
+            return [dict(header(uid), date=f"2026-01-{uid:02d}") for uid in range(1, 25)] + [dict(header(25), date=None)]
 
         with mock.patch.object(email_sync, "fetch_headers", side_effect=fetch), \
              mock.patch.object(email_sync, "backfill_refs", return_value=0), \
+             mock.patch.object(email_sync, "get_cached_messages", side_effect=AssertionError("unbounded header read")), \
              mock.patch.object(email_sync, "prefetch_messages", return_value=0) as prefetch:
             email_sync.sync_and_prefetch(self.konto, ["INBOX"])
 
         self.assertEqual(history_windows, [email_sync.EMAIL_HISTORY_DAYS])
-        self.assertEqual(prefetch.call_count, 1)
-        self.assertEqual(len(prefetch.call_args.args[2]), email_sync.INCREMENTAL_PREFETCH_LIMIT)
+        prefetch.assert_called_once_with(self.konto, "INBOX", ["25", "24", "23", "22", "21"], strict=False)
 
     def test_prepopulated_headers_do_not_skip_initial_full_download(self):
         self.fake_list(self.konto)

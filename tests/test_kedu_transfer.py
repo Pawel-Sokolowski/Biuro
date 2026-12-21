@@ -119,6 +119,22 @@ class KeduReceiverTests(TestCase):
         self.assertEqual(source.read_bytes(), xml())
         self.assertEqual(existing.read_bytes(), xml(amount=1))
 
+    def test_archived_queue_writes_status_only_when_rows_change(self):
+        (self.outbox / 'partner.xml').write_bytes(xml())
+        row, = scan(self.share, self.local, '5.7')
+        confirm_import(self.share, self.local, '5.7', row['file'])
+        original = scan(self.share, self.local, '5.7')
+
+        with patch.object(kedu_inbox, 'atomic_write', wraps=kedu_inbox.atomic_write) as write:
+            self.assertEqual(scan(self.share, self.local, '5.7'), original)
+            write.assert_not_called()
+            self.routes['companies'][COMPANY]['symbols'][OWNER] = 'Anna po zmianie'
+            self.write_routes()
+            changed, = scan(self.share, self.local, '5.7')
+            write.assert_called_once()
+        self.assertEqual(changed['symbol'], 'Anna po zmianie')
+        self.assertEqual(json.loads((self.local / 'stan.json').read_text(encoding='utf-8')), [changed])
+
     def test_conflicting_versions_remove_the_file_from_ready_until_review(self):
         first = self.outbox / 'first.xml'
         first.write_bytes(xml())

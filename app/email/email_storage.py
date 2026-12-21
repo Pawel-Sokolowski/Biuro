@@ -1711,8 +1711,17 @@ def mail_notification_snapshot(accounts, hidden_folders, last_ids, limit=20) -> 
         counts = conn.execute('''SELECT konto_id,folder_id,COUNT(*) AS n FROM wiadomosci_email
             WHERE konto_id=ANY(%s) AND COALESCE(usunieta,0)=0 AND COALESCE(przeczytana,0)=0
             GROUP BY konto_id,folder_id''', (ids,)).fetchall()
-        maxima = {int(row[0]): int(row[1]) for row in conn.execute(
-            'SELECT konto_id,MAX(id) FROM wiadomosci_email WHERE konto_id=ANY(%s) GROUP BY konto_id', (ids,))}
+        # Ordering by the account within a bounded range keeps PostgreSQL on
+        # the composite index, even when an account has no recent messages.
+        maxima = {int(row[0]): int(row[1]) for row in conn.execute('''
+            SELECT requested.account_id, COALESCE(latest.id, 0)
+            FROM unnest(%s::integer[]) AS requested(account_id)
+            LEFT JOIN LATERAL (
+                SELECT id FROM wiadomosci_email
+                WHERE konto_id BETWEEN requested.account_id AND requested.account_id
+                ORDER BY konto_id DESC, id DESC LIMIT 1
+            ) latest ON TRUE
+        ''', (ids,))}
         bounds = [(account_id, last_ids[account_id]) for account_id in ids
                   if last_ids.get(account_id) is not None and maxima.get(account_id, 0) > last_ids[account_id]]
         candidates = []

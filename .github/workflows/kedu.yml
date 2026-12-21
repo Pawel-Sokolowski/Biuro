@@ -4,6 +4,9 @@ on:
   pull_request:
     paths: &kedu_paths
       - 'addons/enova/Biuro.Kedu/**'
+      - 'addons/enova/Directory.Build.props'
+      - 'addons/enova/global.json'
+      - 'addons/enova/NuGet.Config'
       - 'installer/kedu/**'
       - 'app/integrations/platnik/kedu_*.py'
       - 'app/integrations/platnik/gui_kedu.py'
@@ -30,16 +33,39 @@ jobs:
       - name: Build the Soneta add-on
         working-directory: addons/enova
         run: dotnet build Biuro.Kedu/Biuro.Kedu.csproj --configuration Release
+      - name: Build and verify the Enova setup
+        shell: pwsh
+        run: |
+          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $compiler)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          & $compiler installer\kedu\enova.iss
+          if ($LASTEXITCODE) { throw 'Enova setup compilation failed.' }
+          $share = "$env:RUNNER_TEMP\Enova test share"
+          $addons = "$env:RUNNER_TEMP\Enova test add-ons"
+          [void](New-Item -ItemType Directory -Force -Path $share, $addons)
+          $setup = '.\installer\kedu\output\Biuro-KEDU-Enova-Setup.exe'
+          $process = Start-Process $setup -Wait -PassThru -ArgumentList (
+            "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SHARE=`"$share`" /ADDONSDIR=`"$addons`" /LOG=`"$env:RUNNER_TEMP\kedu-enova-setup.log`"")
+          if ($process.ExitCode) {
+            Get-Content "$env:RUNNER_TEMP\kedu-enova-setup.log" -ErrorAction SilentlyContinue
+            throw "Enova setup failed with exit code $($process.ExitCode)."
+          }
+          $source = 'addons\enova\bin\Release\Biuro.Kedu.dll'
+          if ((Get-FileHash (Join-Path $addons 'Biuro.Kedu.dll')).Hash -ne (Get-FileHash $source).Hash) {
+            throw 'Enova setup installed a different DLL.'
+          }
+          $panelDir = Join-Path $env:ProgramData 'Biuro\Kedu\Enova'
+          $panel = Get-Content (Join-Path $panelDir 'panel.json') -Raw | ConvertFrom-Json
+          if ($panel.Mode -ne 'Enova' -or $panel.Share -ne $share -or
+              -not (Test-Path (Join-Path $panelDir 'Open-KeduPanel.ps1')) -or
+              [Environment]::GetEnvironmentVariable('BIURO_KEDU_SHARE', 'Machine') -ne $share) {
+            throw 'Enova setup did not configure the panel and share.'
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Biuro-KEDU-Enova-2512.11.13
           if-no-files-found: error
-          path: |
-            addons/enova/bin/Release/Biuro.Kedu.dll
-            installer/kedu/Install-EnovaKedu.ps1
-            installer/kedu/KeduPanel.Install.ps1
-            installer/kedu/Open-KeduPanel.ps1
-            docs/kedu-transfer.md
+          path: installer/kedu/output/Biuro-KEDU-Enova-Setup.exe
   platnik-inbox:
     runs-on: windows-2025
     timeout-minutes: 20
@@ -86,14 +112,64 @@ jobs:
           $lines = (& .\dist\PlatnikWizardCapture.exe --help 2>&1 | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "Capture tool startup failed. $lines" }
           if ($lines -notmatch '--output') { throw 'Capture tool did not print its command options.' }
+      - name: Build and verify the Płatnik setup
+        shell: pwsh
+        run: |
+          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $compiler)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          & $compiler installer\kedu\platnik.iss
+          if ($LASTEXITCODE) { throw 'Płatnik setup compilation failed.' }
+          $share = "$env:RUNNER_TEMP\Platnik test share"
+          $target = "$env:RUNNER_TEMP\Platnik test install"
+          [void](New-Item -ItemType Directory -Force -Path (Join-Path $share 'outbox'))
+          '{"version": 1, "companies": {}}' | Set-Content (Join-Path $share 'routes.json')
+          $setup = '.\installer\kedu\output\Biuro-KEDU-Platnik-Setup.exe'
+          $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SHARE=`"$share`" /DIR=`"$target`" /LOG=`"$env:RUNNER_TEMP\kedu-platnik-setup.log`""
+          $process = Start-Process $setup -Wait -PassThru -ArgumentList $arguments
+          if ($process.ExitCode) {
+            Get-Content "$env:RUNNER_TEMP\kedu-platnik-setup.log" -ErrorAction SilentlyContinue
+            throw "Płatnik setup failed with exit code $($process.ExitCode)."
+          }
+          $program = Join-Path $target 'program'
+          $receiver = Join-Path $program 'Biuro-KeduInbox.exe'
+          $panel = Get-Content (Join-Path $program 'panel.json') -Raw | ConvertFrom-Json
+          if ($panel.Mode -ne 'Platnik' -or $panel.Share -ne $share -or
+              -not (Test-Path (Join-Path $program 'Open-KeduPanel.ps1')) -or
+              -not (Test-Path (Join-Path $program 'PlatnikWizardCapture.exe'))) {
+            throw 'Płatnik setup did not configure the panel and capture tool.'
+          }
+          $task = Get-ScheduledTask -TaskName 'Biuro - skrzynka KEDU Platnik'
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $taskUser = $task.Principal.UserId
+          $taskUserSid = if ($taskUser -like 'S-1-*') { $taskUser } else {
+            # Task Scheduler can return an unqualified local username.
+            ([Security.Principal.NTAccount]::new($taskUser)).Translate([Security.Principal.SecurityIdentifier]).Value
+          }
+          if ($taskUserSid -ne $identity.User.Value) {
+            throw "Płatnik setup registered the task for '$taskUser' instead of '$($identity.Name)'."
+          }
+          if ($task.Actions[0].Execute.Trim('"') -ne $receiver) {
+            throw "Płatnik task uses '$($task.Actions[0].Execute)' instead of '$receiver'."
+          }
+          $inboxMarker = Join-Path $target 'skrzynka\preserve-on-upgrade.txt'
+          Set-Content -LiteralPath $inboxMarker -Value 'test'
+          $newShare = "$env:RUNNER_TEMP\Updated Platnik test share"
+          [void](New-Item -ItemType Directory -Force -Path (Join-Path $newShare 'outbox'))
+          Copy-Item (Join-Path $share 'routes.json') -Destination $newShare
+          $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SHARE=`"$newShare`" /DIR=`"$target`" /LOG=`"$env:RUNNER_TEMP\kedu-platnik-upgrade.log`""
+          $process = Start-Process $setup -Wait -PassThru -ArgumentList $arguments
+          if ($process.ExitCode) {
+            Get-Content "$env:RUNNER_TEMP\kedu-platnik-upgrade.log" -ErrorAction SilentlyContinue
+            throw "Płatnik upgrade failed with exit code $($process.ExitCode)."
+          }
+          $panel = Get-Content (Join-Path $program 'panel.json') -Raw | ConvertFrom-Json
+          $task = Get-ScheduledTask -TaskName 'Biuro - skrzynka KEDU Platnik'
+          if ($panel.Share -ne $newShare -or -not $task.Actions.Arguments.Contains($newShare) -or
+              (Get-Content -LiteralPath $inboxMarker) -ne 'test') {
+            throw 'Płatnik upgrade did not retain the inbox and update the share.'
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Biuro-KEDU-Platnik-Inbox
           if-no-files-found: error
-          path: |
-            dist/Biuro-KeduInbox.exe
-            dist/PlatnikWizardCapture.exe
-            installer/kedu/Install-PlatnikKedu.ps1
-            installer/kedu/KeduPanel.Install.ps1
-            installer/kedu/Open-KeduPanel.ps1
-            docs/kedu-transfer.md
+          path: installer/kedu/output/Biuro-KEDU-Platnik-Setup.exe

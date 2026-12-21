@@ -1,7 +1,7 @@
 from contextlib import nullcontext
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from app.companies.identities import payer_nips
 from app.integrations.platnik.kedu_inbox import SCHEMAS, confirm_import, inspect_batch, scan
 from app.integrations.platnik.kedu_routes import build_routes
 from app.integrations.platnik import gui_kedu, kedu_inbox
@@ -44,6 +45,7 @@ class KeduReceiverTests(TestCase):
         self.local = Path(temp) / 'local'
         self.outbox = self.share / 'outbox' / COMPANY
         self.archive = self.share / 'zaimportowane' / COMPANY
+        self.month = self.share / '1.DO PŁATNIKA' / '2026' / '2026.11'
         self.outbox.mkdir(parents=True)
         self.routes = {'version': 1, 'companies': {COMPANY: {
             'database': 'Baza_SC', 'payers': [OWNER, OTHER], 'symbols': {OWNER: 'Anna', OTHER: 'Jan'},
@@ -63,22 +65,70 @@ class KeduReceiverTests(TestCase):
         with self.assertRaisesRegex(ValueError, 'zgodny NIP'):
             inspect_batch(xml(rca_payer=OTHER), '5.7')
 
-    def test_one_enova_database_routes_two_partners_and_confirms_each_separately(self):
-        (self.outbox / 'a.xml').write_bytes(xml())
-        (self.outbox / 'b.xml').write_bytes(xml(payer=OTHER))
-        (self.outbox / 'unpublished.tmp').write_bytes(xml(revision='02'))
+    def test_one_enova_database_routes_the_partners_and_civil_partnership_separately(self):
+        company = {'id': 1, 'nip': COMPANY, 'status': 'Aktywne', 'forma_dzialalnosci': 's. c.'}
+        payers = payer_nips(company, [{'nip': OWNER}, {'nip': OTHER}])
+        self.routes = build_routes(
+            [company], [{'nip': COMPANY, 'database': 'Baza_SC'}],
+            dict.fromkeys(payers, company['id']), {COMPANY: 'Spółka', OWNER: 'Anna', OTHER: 'Jan'},
+        )
+        self.write_routes()
+        self.month.mkdir(parents=True)
+        (self.month / 'a.xml').write_bytes(xml())
+        (self.month / 'b.xml').write_bytes(xml(payer=OTHER))
+        (self.month / 'c.xml').write_bytes(xml(payer=COMPANY))
+        (self.month / 'unpublished.tmp').write_bytes(xml(revision='02'))
         result = scan(self.share, self.local, '5.7')
-        self.assertEqual([(row['payer'], row['symbol'], row['state']) for row in result],
-                         [(OWNER, 'Anna', 'gotowy'), (OTHER, 'Jan', 'gotowy')])
-        confirm_import(self.share, self.local, '5.7', result[0]['file'])
-        self.assertEqual((self.archive / 'a.xml').read_bytes(), xml())
-        self.assertFalse((self.outbox / 'a.xml').exists())
-        self.assertTrue((self.outbox / 'b.xml').is_file())
-        (self.outbox / 'a.xml').write_bytes(xml(day='2026-12-11'))
-        self.assertEqual([row['state'] for row in scan(self.share, self.local, '5.7')],
-                         ['potwierdzony', 'gotowy'])
-        self.assertFalse((self.outbox / 'a.xml').exists())
-        self.assertEqual((self.archive / 'a.xml').read_bytes(), xml())
+        self.assertEqual({row['payer']: (row['symbol'], row['state']) for row in result},
+                         {OWNER: ('Anna', 'gotowy'), OTHER: ('Jan', 'gotowy'), COMPANY: ('Spółka', 'gotowy')})
+        owner_file = next(row['file'] for row in result if row['payer'] == OWNER)
+        confirm_import(self.share, self.local, '5.7', owner_file)
+        monthly_archive = self.month / 'wprowadzone'
+        self.assertEqual((monthly_archive / 'a.xml').read_bytes(), xml())
+        self.assertFalse((self.month / 'a.xml').exists())
+        self.assertTrue((self.month / 'b.xml').is_file())
+        (self.month / 'a.xml').write_bytes(xml(day='2026-12-11'))
+        self.assertEqual({row['payer']: row['state'] for row in scan(self.share, self.local, '5.7')},
+                         {OWNER: 'potwierdzony', OTHER: 'gotowy', COMPANY: 'gotowy'})
+        self.assertFalse((self.month / 'a.xml').exists())
+        self.assertEqual((monthly_archive / 'a.xml').read_bytes(), xml())
+
+    def test_existing_monthly_root_and_duplicate_legacy_source_are_both_supported(self):
+        root = self.share / '1.DO PŁATNIKA'
+        self.month.mkdir(parents=True)
+        (root / 'routes.json').write_bytes((self.share / 'routes.json').read_bytes())
+        prepared = self.month / 'partner.xml'
+        prepared.write_bytes(xml())
+        archived_only = self.month / 'wprowadzone' / 'already-imported.xml'
+        archived_only.parent.mkdir()
+        archived_only.write_bytes(xml(payer=OTHER))
+        legacy = root / 'outbox' / COMPANY / 'old.xml'
+        legacy.parent.mkdir(parents=True)
+        legacy.write_bytes(xml())
+
+        row, = scan(root, self.local, '5.7')
+        self.assertEqual((row['payer'], row['state']), (OWNER, 'gotowy'))
+        confirm_import(root, self.local, '5.7', row['file'])
+        self.assertEqual((self.month / 'wprowadzone' / prepared.name).read_bytes(), xml())
+        self.assertEqual((root / 'zaimportowane' / COMPANY / legacy.name).read_bytes(), xml())
+        self.assertEqual(archived_only.read_bytes(), xml(payer=OTHER))
+        self.assertFalse(prepared.exists())
+        self.assertFalse(legacy.exists())
+
+    def test_monthly_source_requires_the_dra_month_and_one_confirmed_payer(self):
+        self.month.mkdir(parents=True)
+        december = self.month.with_name('2026.12')
+        december.mkdir()
+        (december / 'wrong-period.xml').write_bytes(xml())
+        (self.month / 'ambiguous.xml').write_bytes(xml())
+        self.routes['companies']['5556667778'] = {
+            'database': 'Baza_2', 'payers': [OWNER], 'symbols': {OWNER: 'Druga kartoteka'},
+        }
+        self.write_routes()
+        rows = scan(self.share, self.local, '5.7')
+        self.assertEqual({row['source']: row['state'] for row in rows},
+                         {'wrong-period.xml': 'do_sprawdzenia', 'ambiguous.xml': 'do_sprawdzenia'})
+        self.assertFalse((self.local / 'do_importu').exists())
 
     def test_share_move_failure_retries_without_making_the_confirmed_file_available_again(self):
         source = self.outbox / 'partner.xml'
@@ -213,7 +263,9 @@ class KeduReceiverTests(TestCase):
         self.assertIn('Płatnika', run.stdout.decode('utf-8'))
 
     def test_command_stages_a_partner_month_then_records_the_confirmed_import(self):
-        (self.outbox / 'partner.xml').write_bytes(xml())
+        self.month.mkdir(parents=True)
+        source = self.month / 'partner.xml'
+        source.write_bytes(xml())
         command = [*receiver_command(), '--share', str(self.share), '--local', str(self.local), '--schema', '5.7']
         subprocess.run(command, capture_output=True, check=True, timeout=30)
         manifest = self.local / 'stan.json'
@@ -235,11 +287,17 @@ class KeduReceiverTests(TestCase):
         confirmed = json.loads(manifest.read_text(encoding='utf-8'))[0]
         self.assertEqual(confirmed['state'], 'potwierdzony')
         self.assertTrue((self.local / 'potwierdzone' / staged['file']).is_file())
-        self.assertEqual((self.archive / 'partner.xml').read_bytes(), xml())
-        self.assertFalse((self.outbox / 'partner.xml').exists())
+        self.assertEqual((self.month / 'wprowadzone' / source.name).read_bytes(), xml())
+        self.assertFalse(source.exists())
 
 
 class KeduRouteTests(TestCase):
+    def test_explicit_monthly_unc_share_is_not_nested_twice(self):
+        explicit = PureWindowsPath(r'\\server\1.do płatnika')
+        parent = PureWindowsPath(r'\\server\KEDU')
+        self.assertEqual(kedu_inbox._monthly_root(explicit), explicit)
+        self.assertEqual(kedu_inbox._monthly_root(parent), parent / '1.DO PŁATNIKA')
+
     def test_import_capture_labels_steps_without_retaining_window_titles(self):
         from app.integrations.platnik.gui_diagnostic_capture import classify_window
 

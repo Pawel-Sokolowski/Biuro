@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from cryptography.fernet import Fernet
 
 from tests.base import DbTestCase
-from app.db.checking_storage import read_snapshot, save_snapshot
+from app.db.checking_storage import read_snapshot, read_snapshots, save_snapshot, save_snapshots
 from app.db.dao_conn import get_conn
 from app.integrations.enova.checking import import_document_year
 from app.integrations.enova.document_counts import run_import
@@ -43,7 +43,9 @@ class EnovaYearImportTests(DbTestCase):
             save_snapshot(conn, 'enova_checking', self.company, '2026-11', previous)
             before = [dict(row) for row in conn.execute('SELECT * FROM statusy_miesieczne WHERE firma_id=%s ORDER BY miesiac', (self.company,))]
         progress = Mock()
-        with patch('app.integrations.enova.checking.fetch_counts', side_effect=fetched) as remote:
+        with patch('app.integrations.enova.checking.fetch_counts', side_effect=fetched) as remote, \
+             patch('app.integrations.enova.checking.read_snapshots', wraps=read_snapshots) as reads, \
+             patch('app.integrations.enova.checking.save_snapshots', wraps=save_snapshots) as writes:
             first = import_document_year(self.config, 2026, actor_id=self.admin, progress=progress)
             # An explicit rerun is independent of daily scheduler markers.
             second = import_document_year(self.config, 2026, actor_id=self.admin)
@@ -52,6 +54,11 @@ class EnovaYearImportTests(DbTestCase):
         self.assertEqual(len(first[0]['counts']), 12)
         self.assertEqual(remote.call_count, 2)
         self.assertEqual(remote.call_args.args[2], [f'2026-{month:02d}' for month in range(1, 13)])
+        self.assertEqual([call.args[1:] for call in reads.call_args_list],
+                         [('enova_checking', self.company, remote.call_args.args[2])] * 2)
+        self.assertEqual([call.kwargs for call in reads.call_args_list], [{'lock': True}] * 2)
+        self.assertEqual([(call.args[1], len(call.args[2])) for call in writes.call_args_list],
+                         [('enova_annual_billing', 12), ('enova_checking', 12)] * 2)
         progress.assert_any_call(0, 1, 'ClientA')
         progress.assert_any_call(1, 1, 'ClientA')
         saved = self.snapshot()

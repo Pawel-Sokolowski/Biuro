@@ -12,6 +12,15 @@ def read_snapshot(conn, source, company_id, period='', *, lock=False):
     return row['payload'] if row else None
 
 
+def read_snapshots(conn, source, company_id, periods, *, lock=False):
+    sql = """SELECT period, payload FROM company_checking_snapshots
+             WHERE source=%s AND company_id=%s AND period=ANY(%s)
+             ORDER BY period"""
+    if lock:
+        sql += ' FOR UPDATE'
+    return {row['period']: row['payload'] for row in conn.execute(sql, (source, company_id, list(periods)))}
+
+
 def save_snapshot(conn, source, company_id, period, payload):
     conn.execute("""
         INSERT INTO company_checking_snapshots(source, company_id, period, payload)

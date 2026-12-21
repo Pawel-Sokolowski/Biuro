@@ -4,6 +4,7 @@ from app.db.dao_calendar import (
     delete_event, get_event, get_event_access, list_events, list_unsynced_events,
     save_event, set_event_access, set_google_event_id, remove_local_duplicates,
 )
+from app.db.dao_conn import get_conn
 from app.kalendarz.google_sync import _from_google
 from tests.base import DbTestCase
 
@@ -55,6 +56,17 @@ class CalendarTests(DbTestCase):
         self.assertEqual(sorted(get_event_access(event_id)), sorted([a, b]))
         set_event_access(event_id, [b])
         self.assertEqual(get_event_access(event_id), [b])
+
+    def test_existing_owner_access_row_does_not_duplicate_calendar_event(self):
+        owner = self.make_employee()
+        event_id = save_event(owner, event())
+        with get_conn() as conn:
+            conn.execute('INSERT INTO wydarzenia_dostep VALUES (%s, %s)', (event_id, owner))
+
+        visible, = list_events(owner, '2026-03-05', '2026-03-06')
+        self.assertEqual(visible['id'], event_id)
+        self.assertFalse(visible['udostepnione'])
+        self.assertTrue(visible['ma_udostepnienia'])
 
     def test_shared_user_cannot_modify_or_delete(self):
         owner = self.make_employee("o@x.pl", "Olga", "Owner")

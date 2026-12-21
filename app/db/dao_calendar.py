@@ -38,19 +38,22 @@ def list_events(pracownik_id: int, start: str, end: str) -> List[Dict[str, Any]]
         cur.execute(
             f"""
             SELECT w.*, {company_label_sql('f')} AS firma_nazwa,
-                   (w.pracownik_id != %s) AS udostepnione,
+                   (w.pracownik_id != %(employee)s) AS udostepnione,
                    EXISTS (SELECT 1 FROM wydarzenia_dostep shared_access WHERE shared_access.wydarzenie_id=w.id) AS ma_udostepnienia,
-                   (SELECT imie || ' ' || nazwisko FROM pracownicy WHERE id = w.pracownik_id)
-                       AS wlasciciel
-            FROM wydarzenia w
+                   p.imie || ' ' || p.nazwisko AS wlasciciel
+            FROM (
+                SELECT owned.* FROM wydarzenia owned WHERE owned.pracownik_id = %(employee)s
+                UNION ALL
+                SELECT shared.* FROM wydarzenia_dostep d
+                JOIN wydarzenia shared ON shared.id = d.wydarzenie_id
+                WHERE d.pracownik_id = %(employee)s AND shared.pracownik_id IS DISTINCT FROM %(employee)s
+            ) w
             LEFT JOIN firmy f ON f.id = w.firma_id
-            WHERE (w.pracownik_id = %s
-                   OR EXISTS (SELECT 1 FROM wydarzenia_dostep d
-                              WHERE d.wydarzenie_id = w.id AND d.pracownik_id = %s))
-              AND w.start < %s AND w.koniec >= %s
+            LEFT JOIN pracownicy p ON p.id = w.pracownik_id
+            WHERE w.start < %(end)s AND w.koniec >= %(start)s
             ORDER BY w.start
             """,
-            (pracownik_id, pracownik_id, pracownik_id, end, start),
+            {"employee": pracownik_id, "end": end, "start": start},
         )
         return [
             dict(r) for r in cur.fetchall()

@@ -100,6 +100,36 @@ class MonthlyStageFilterAndSubstitutionDisplayTests(unittest.TestCase):
 
 
 class MonthlyStatusTests(DbTestCase):
+    def test_document_counts_use_saved_values_and_only_fall_back_to_the_selected_month(self):
+        from app.db.dao_conn import get_conn
+        from app.monthly_view.monthly_view_logic import MonthlyViewLogic
+
+        month = '2026-10'
+        manual, imported, legacy, negative, zero, orphan, empty = [
+            self.make_company(f'Firma {index}') for index in range(7)
+        ]
+        with get_conn() as conn:
+            conn.execute("""
+                INSERT INTO statusy_miesieczne(firma_id, miesiac, ilosc_dok)
+                SELECT id, %s, count FROM unnest(%s::integer[], %s::integer[]) AS saved(id, count)
+            """, (month, [manual, imported, legacy, negative, zero], [0, 0, 9, -3, 0]))
+            conn.execute("INSERT INTO app_settings(klucz, wartosc) VALUES (%s, '1')",
+                         (f'manual_document_count_{manual}_{month}',))
+            conn.execute("""
+                INSERT INTO monthly_document_imports(firma_id, miesiac, source_name)
+                SELECT id, %s, 'synthetic' FROM unnest(%s::integer[]) AS companies(id)
+            """, (month, [imported, orphan]))
+            conn.execute("""
+                INSERT INTO dokumenty(firma_id, data_wyst)
+                SELECT id, day FROM unnest(%s::integer[]) AS companies(id)
+                CROSS JOIN unnest(ARRAY['2026-09-30', '2026-10-01', '2026-10-31', '2026-11-01']::date[]) AS days(day)
+            """, ([manual, imported, legacy, negative, zero, orphan],))
+
+        rows = MonthlyViewLogic(1).get_monthly_rows(month, 0, 'Wszystkie')
+        counts = {row['id']: row['ilosc_dok'] for row in rows}
+        self.assertEqual([counts[company] for company in (manual, imported, legacy, negative, zero, orphan, empty)],
+                         [0, 0, 9, -3, 2, 2, 0])
+
     def test_status_and_delivered_flag_roundtrip(self):
         firma = self.make_company()
         save_month_status(firma, "2026-01", {"etap": "Zaksięgowane", "dokumenty_dostarczone": 1})

@@ -15,7 +15,7 @@ from app.integrations.enova.jpk import STATUSES, filing_timestamp
 from app.utils.months import previous_month, month_bounds
 from app.services.worker_activity import record
 from app.db.import_audit import log_import
-from app.db.checking_storage import read_snapshot, save_snapshot, save_snapshots
+from app.db.checking_storage import read_snapshot, read_snapshots, save_snapshot, save_snapshots
 from app.integrations.enova.query_defaults import ADAPTER_REVISION
 
 DEPARTMENTS = ('accounting', 'payroll')
@@ -92,12 +92,15 @@ def import_document_year(config, year, *, actor_id, progress=None):
                         for count in counts
                     ]
                     save_snapshots(conn, 'enova_annual_billing', billing)
+                    previous = read_snapshots(conn, 'enova_checking', company['id'], months, lock=True)
+                    snapshots = []
                     for count in counts:
-                        snapshot = read_snapshot(conn, 'enova_checking', company['id'], count.month, lock=True) or {}
+                        snapshot = previous.get(count.month) or {}
                         _store_accounting_breakdown(snapshot, count, divisor)
                         snapshot.update(database=database, accounting_imported_at=stamp)
                         snapshot.setdefault('imported_at', stamp)
-                        save_snapshot(conn, 'enova_checking', company['id'], count.month, snapshot)
+                        snapshots.append((company['id'], count.month, snapshot))
+                    save_snapshots(conn, 'enova_checking', snapshots)
                     details = {'year': year, 'company_id': company['id'], 'months': months,
                                'billing_counts': {month: snapshot['total'] for _, month, snapshot in billing},
                                'counts': {count.month: count.total for count in counts}}
@@ -309,12 +312,14 @@ def sync_checking(conn, config, source, company, day, *, divisor, apply, months=
     if apply:
         store_document_type_names(conn, company_id, counts)
         stamp = datetime.now(ZoneInfo('Europe/Warsaw')).isoformat()
+        snapshots = []
         for count in counts:
             value = {'documents': {'payroll': payroll[count.month] if payroll is not None else None},
                      'declarations': declarations[count.month] if declarations is not None else None,
                      'imported_at': stamp, 'database': source['database']}
             _store_accounting_breakdown(value, count, divisor)
-            save_snapshot(conn, 'enova_checking', company_id, count.month, value)
+            snapshots.append((company_id, count.month, value))
+        save_snapshots(conn, 'enova_checking', snapshots)
         if hr_error:
             previous = read_snapshot(conn, 'enova_hr', company_id) or {}
             save_snapshot(conn, 'enova_hr', company_id, '', {**previous, 'last_attempt_failed': True})

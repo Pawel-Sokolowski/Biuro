@@ -23,6 +23,6 @@ public sealed class ScheduleWorker
     public string Install()
     {
         SchedulerInstaller.Install(Session, Parameters.Instance, Parameters.Time);
-        return "Utworzono wyłączony harmonogram Biuro e-ZLA. Skonfiguruj lokalne dane konta usługi, sprawdź podgląd i włącz harmonogram w Opcjach.".Translate();
+        return "Utworzono wyłączony harmonogram Biuro e-ZLA. Skonfiguruj konto usługi i sprawdź podgląd. Następnie włącz harmonogram i użyj akcji Uruchom harmonogramy.".Translate();
     }
 }

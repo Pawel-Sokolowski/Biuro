@@ -46,32 +46,38 @@ Name: "{userprograms}\Biuro KEDU - diagnostyka Płatnika"; Filename: "{app}\prog
 
 [Code]
 var
-  PathsPage: TInputDirWizardPage;
-  OptionsPage: TInputQueryWizardPage;
+  SettingsPage: TInputQueryWizardPage;
+  ProgramIndex: Integer;
+#ifdef KeduEnova
+  AddonsPage: TInputDirWizardPage;
+#endif
 
 procedure InitializeWizard;
+var
+  PreviousPage: Integer;
 begin
-  PathsPage := CreateInputDirPage(wpSelectDir, 'Ścieżki KEDU',
-    'Wskaż katalogi używane do przekazywania plików KEDU.',
-    'Podaj pełną ścieżkę, np. \\serwer\KEDU.', False, '');
-  PathsPage.Add('Udział KEDU:');
-  PathsPage.Values[0] := ExpandConstant('{param:SHARE|}');
-  OptionsPage := CreateInputQueryPage(PathsPage.ID, 'Ustawienia opcjonalne',
-    'Możesz pozostawić te pola puste.', '');
+  PreviousPage := wpSelectDir;
 #ifdef KeduEnova
-  if (PathsPage.Values[0] = '') and not WizardSilent then
-    PathsPage.Values[0] := GetEnv('BIURO_KEDU_SHARE');
-  PathsPage.Add('Katalog dodatków enova365:');
-  PathsPage.Values[1] := ExpandConstant('{param:ADDONSDIR|}');
-  OptionsPage.Add('Nazwa usługi Harmonogramu Zadań:', False);
-  OptionsPage.Values[0] := ExpandConstant('{param:SCHEDULERSERVICE|}');
+  AddonsPage := CreateInputDirPage(PreviousPage, 'Dodatki enova365',
+    'Wybierz katalog dodatków używany przez enova365 i Harmonogram Zadań.',
+    '', False, '');
+  AddonsPage.Add('Katalog dodatków enova365:');
+  AddonsPage.Values[0] := ExpandConstant('{param:ADDONSDIR|}');
+  PreviousPage := AddonsPage.ID;
 #endif
-  OptionsPage.Add('Pełna ścieżka do programu operatora (.exe):', False);
+  { SMB access can be granted to a different Windows account than the installer. }
+  SettingsPage := CreateInputQueryPage(PreviousPage, 'Ustawienia KEDU',
+    'Podaj pełną ścieżkę do wspólnego katalogu KEDU.', '');
+  SettingsPage.Add('Udział KEDU, np. \\serwer\KEDU:', False);
+  SettingsPage.Values[0] := ExpandConstant('{param:SHARE|}');
 #ifdef KeduEnova
-  OptionsPage.Values[1] := ExpandConstant('{param:OPERATORPROGRAM|}');
-#else
-  OptionsPage.Values[0] := ExpandConstant('{param:OPERATORPROGRAM|}');
+  if (SettingsPage.Values[0] = '') and not WizardSilent then
+    SettingsPage.Values[0] := GetEnv('BIURO_KEDU_SHARE');
+  SettingsPage.Add('Nazwa usługi Harmonogramu Zadań (opcjonalnie):', False);
+  SettingsPage.Values[1] := ExpandConstant('{param:SCHEDULERSERVICE|}');
 #endif
+  ProgramIndex := SettingsPage.Add('Ścieżka do programu operatora (.exe, opcjonalnie):', False);
+  SettingsPage.Values[ProgramIndex] := ExpandConstant('{param:OPERATORPROGRAM|}');
 end;
 
 function SafeValue(const Value: String): Boolean;
@@ -110,35 +116,33 @@ end;
 
 function OperatorProgram: String;
 begin
-#ifdef KeduEnova
-  Result := Trim(OptionsPage.Values[1]);
-#else
-  Result := Trim(OptionsPage.Values[0]);
-#endif
+  Result := Trim(SettingsPage.Values[ProgramIndex]);
 end;
 
-function PathsError: String;
+function InstallPathError: String;
 begin
   Result := '';
-  if not FullPath(Trim(PathsPage.Values[0])) then
-    Result := 'Podaj pełną ścieżkę do udziału KEDU, np. \\serwer\KEDU.';
 #ifdef KeduEnova
-  if (Result = '') and
-    (not FullPath(Trim(PathsPage.Values[1])) or not DirExists(Trim(PathsPage.Values[1]))) then
+  if not FullPath(Trim(AddonsPage.Values[0])) or not DirExists(Trim(AddonsPage.Values[0])) then
     Result := 'Wskaż istniejący katalog dodatków używany przez enova365 i Harmonogram Zadań.';
 #else
-  if (Result = '') and not FullPath(WizardDirValue) then
+  if not FullPath(WizardDirValue) then
     Result := 'Wskaż pełną ścieżkę lokalnej skrzynki KEDU.';
 #endif
 end;
 
-function OptionsError: String;
+function SettingsError: String;
 var
   ProgramPath: String;
 begin
   Result := '';
+  if not FullPath(Trim(SettingsPage.Values[0])) then
+  begin
+    Result := 'Podaj pełną ścieżkę do udziału KEDU, np. \\serwer\KEDU.';
+    Exit;
+  end;
 #ifdef KeduEnova
-  if not SafeValue(Trim(OptionsPage.Values[0])) then
+  if not SafeValue(Trim(SettingsPage.Values[1])) then
   begin
     Result := 'Podaj prawidłową nazwę usługi Harmonogramu Zadań.';
     Exit;
@@ -160,10 +164,12 @@ begin
     Exit;
   end;
   Problem := '';
-  if CurPageID = PathsPage.ID then
-    Problem := PathsError;
-  if CurPageID = OptionsPage.ID then
-    Problem := OptionsError;
+#ifdef KeduEnova
+  if CurPageID = AddonsPage.ID then
+    Problem := InstallPathError;
+#endif
+  if CurPageID = SettingsPage.ID then
+    Problem := SettingsError;
   Result := Problem = '';
   if not Result then
     MsgBox(Problem, mbError, MB_OK);
@@ -190,9 +196,9 @@ var
   ExitCode, I: Integer;
   Output: TExecOutput;
 begin
-  Result := PathsError;
+  Result := InstallPathError;
   if Result = '' then
-    Result := OptionsError;
+    Result := SettingsError;
   if Result <> '' then
     Exit;
 
@@ -201,9 +207,9 @@ begin
 #ifdef KeduEnova
   ExtractTemporaryFile('Biuro.Kedu.dll');
   Script := 'Install-EnovaKedu.ps1';
-  Arguments := ' -AddonsDirectory ' + QuotedArgument(Trim(PathsPage.Values[1]));
-  if Trim(OptionsPage.Values[0]) <> '' then
-    Arguments := Arguments + ' -SchedulerService ' + QuotedArgument(Trim(OptionsPage.Values[0]));
+  Arguments := ' -AddonsDirectory ' + QuotedArgument(Trim(AddonsPage.Values[0]));
+  if Trim(SettingsPage.Values[1]) <> '' then
+    Arguments := Arguments + ' -SchedulerService ' + QuotedArgument(Trim(SettingsPage.Values[1]));
 #else
   ExtractTemporaryFile('Biuro-KeduInbox.exe');
   Script := 'Install-PlatnikKedu.ps1';
@@ -212,7 +218,7 @@ begin
   ExtractTemporaryFile(Script);
   Arguments := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' +
     QuotedArgument(ExpandConstant('{tmp}\') + Script) + Arguments +
-    ' -Share ' + QuotedArgument(Trim(PathsPage.Values[0]));
+    ' -Share ' + QuotedArgument(Trim(SettingsPage.Values[0]));
   if OperatorProgram <> '' then
     Arguments := Arguments + ' -OperatorProgram ' + QuotedArgument(OperatorProgram);
 

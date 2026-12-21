@@ -1,10 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Xml.Linq;
 using Soneta.Business;
-using Soneta.Business.App;
-using Soneta.Core;
 using Soneta.Deklaracje;
 using Soneta.Deklaracje.ZUS;
 
@@ -34,27 +31,13 @@ public static class ExportJob
 
     private static void Export(Session owner, Log log)
     {
-        string share = ReadSetting("BIURO_KEDU_SHARE")
-            ?? throw new InvalidOperationException("Ustaw BIURO_KEDU_SHARE dla konta usługi Harmonogramu.");
-        if (!Path.IsPathFullyQualified(share))
-            throw new InvalidOperationException("BIURO_KEDU_SHARE wymaga pełnej ścieżki UNC lub lokalnej.");
-
+        using var routes = KeduRoutes.Read();
         using var session = owner.Login.CreateSession(true, false, "Biuro KEDU — eksport");
-        string companyNip = Nip(session.GetCore().Config.Firma.Pieczątka.NIP);
-        using var routes = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(share, "routes.json")));
-        if (routes.RootElement.GetProperty("version").GetInt32() != 1)
-            throw new InvalidOperationException("Nieobsługiwana wersja mapowania KEDU.");
-
-        if (!routes.RootElement.GetProperty("companies").TryGetProperty(companyNip, out var route))
+        if (!routes.TryGetPayers(session, out string companyNip, out var allowed))
         {
             WriteLog(log, "Bieżąca baza nie ma zatwierdzonego mapowania KEDU.");
             return;
         }
-        if (session.Login.Database is not SqlDatabase database ||
-            !string.Equals(route.GetProperty("database").GetString(), database.DatabaseName,
-                StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Nazwa bieżącej bazy enova różni się od zapisanej w mapowaniu KEDU.");
-        var allowed = route.GetProperty("payers").EnumerateArray().Select(payer => Nip(payer.GetString())).ToHashSet();
         var today = Soneta.Types.Date.Today;
         var month = new DateTime(today.Year, today.Month, 1);
         var first = month.AddMonths(-1);
@@ -63,8 +46,8 @@ public static class ExportJob
         view.Condition = new FieldCondition.GreaterEqual("Okres.To", new Soneta.Types.Date(first.Year, first.Month, first.Day))
             & new FieldCondition.Less("Okres.To", new Soneta.Types.Date(end.Year, end.Month, end.Day));
 
-        var directory = Path.Combine(share, "outbox", companyNip);
-        var archive = Path.Combine(share, "zaimportowane", companyNip);
+        var directory = Path.Combine(routes.Share, "outbox", companyNip);
+        var archive = Path.Combine(routes.Share, "zaimportowane", companyNip);
         Directory.CreateDirectory(directory);
         int published = 0;
         int skipped = 0;
@@ -80,7 +63,7 @@ public static class ExportJob
                 var root = XDocument.Parse(xml).Root;
                 if (root?.Name != KeduNamespace + "KEDU")
                     throw new InvalidDataException("Nieznana wersja dokumentu KEDU.");
-                var payer = Nip(root.Elements(KeduNamespace + "ZUSDRA").Single()
+                var payer = KeduRoutes.Nip(root.Elements(KeduNamespace + "ZUSDRA").Single()
                     .Element(KeduNamespace + "II")?.Element(KeduNamespace + "p1")?.Value);
                 if (!allowed.Contains(payer))
                 {
@@ -133,7 +116,7 @@ public static class ExportJob
             throw new InvalidOperationException("Część zestawów KEDU nie została wyeksportowana. Sprawdź log zadania.");
     }
 
-    private static string? ReadSetting(string name) => Environment.GetEnvironmentVariable(name)
+    internal static string? ReadSetting(string name) => Environment.GetEnvironmentVariable(name)
         ?? (OperatingSystem.IsWindows() ? Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.Machine) : null);
 
     private static void WriteLog(Log log, string message)
@@ -155,13 +138,5 @@ public static class ExportJob
         {
             log.WriteLine($"Nie można zapisać lokalnego logu panelu ({error.GetType().Name}).");
         }
-    }
-
-    private static string Nip(string? value)
-    {
-        string digits = new((value ?? "").Where(char.IsAsciiDigit).ToArray());
-        if (digits.Length != 10)
-            throw new InvalidDataException("Brak dziesięciocyfrowego NIP-u.");
-        return digits;
     }
 }

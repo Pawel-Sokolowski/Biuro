@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from app.companies.identities import payer_nips
 from app.integrations.platnik.kedu_inbox import SCHEMAS, confirm_import, inspect_batch, scan
 from app.integrations.platnik.kedu_routes import build_routes
 from app.integrations.platnik import gui_kedu, kedu_inbox
@@ -63,20 +64,29 @@ class KeduReceiverTests(TestCase):
         with self.assertRaisesRegex(ValueError, 'zgodny NIP'):
             inspect_batch(xml(rca_payer=OTHER), '5.7')
 
-    def test_one_enova_database_routes_two_partners_and_confirms_each_separately(self):
+    def test_one_enova_database_routes_the_partners_and_civil_partnership_separately(self):
+        company = {'id': 1, 'nip': COMPANY, 'status': 'Aktywne', 'forma_dzialalnosci': 's. c.'}
+        payers = payer_nips(company, [{'nip': OWNER}, {'nip': OTHER}])
+        self.routes = build_routes(
+            [company], [{'nip': COMPANY, 'database': 'Baza_SC'}],
+            dict.fromkeys(payers, company['id']), {COMPANY: 'Spółka', OWNER: 'Anna', OTHER: 'Jan'},
+        )
+        self.write_routes()
         (self.outbox / 'a.xml').write_bytes(xml())
         (self.outbox / 'b.xml').write_bytes(xml(payer=OTHER))
+        (self.outbox / 'c.xml').write_bytes(xml(payer=COMPANY))
         (self.outbox / 'unpublished.tmp').write_bytes(xml(revision='02'))
         result = scan(self.share, self.local, '5.7')
-        self.assertEqual([(row['payer'], row['symbol'], row['state']) for row in result],
-                         [(OWNER, 'Anna', 'gotowy'), (OTHER, 'Jan', 'gotowy')])
-        confirm_import(self.share, self.local, '5.7', result[0]['file'])
+        self.assertEqual({row['payer']: (row['symbol'], row['state']) for row in result},
+                         {OWNER: ('Anna', 'gotowy'), OTHER: ('Jan', 'gotowy'), COMPANY: ('Spółka', 'gotowy')})
+        owner_file = next(row['file'] for row in result if row['payer'] == OWNER)
+        confirm_import(self.share, self.local, '5.7', owner_file)
         self.assertEqual((self.archive / 'a.xml').read_bytes(), xml())
         self.assertFalse((self.outbox / 'a.xml').exists())
         self.assertTrue((self.outbox / 'b.xml').is_file())
         (self.outbox / 'a.xml').write_bytes(xml(day='2026-12-11'))
-        self.assertEqual([row['state'] for row in scan(self.share, self.local, '5.7')],
-                         ['potwierdzony', 'gotowy'])
+        self.assertEqual({row['payer']: row['state'] for row in scan(self.share, self.local, '5.7')},
+                         {OWNER: 'potwierdzony', OTHER: 'gotowy', COMPANY: 'gotowy'})
         self.assertFalse((self.outbox / 'a.xml').exists())
         self.assertEqual((self.archive / 'a.xml').read_bytes(), xml())
 

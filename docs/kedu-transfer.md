@@ -45,7 +45,39 @@ pozostaje poza importem, nawet gdy kartoteka spółki istnieje.
 
 Po rozpakowaniu pierwszej paczki uruchom `Install-EnovaKedu.ps1 -AddonsDirectory <katalog> -Share <ścieżka-UNC>` w PowerShell z uprawnieniami administratora. Dodatek wymaga enova365 2512.11.13. Wskaż katalog dodatków ładowany również przez usługę Harmonogramu. Uruchom ponownie procesy enova i Harmonogramu po instalacji, żeby wczytały dodatek i ścieżkę logu.
 
-W każdej rozpoznanej bazie firmy wybierz na liście Pracownicy **Czynności → Biuro → KEDU — zainstaluj harmonogram**, wskaż instancję HZ i godzinę, następnie włącz harmonogram w Opcjach po sprawdzeniu pierwszego uruchomienia. Instalacja dodatku jest wspólna dla VM, definicję zadania zapisuje się w każdej bazie objętej eksportem.
+### Zbiorcze utworzenie harmonogramów
+
+W bazie głównej enova365 otwórz **Opcje → Systemowe → Praca na wielu bazach → Bazy danych**.
+Zaznacz bazy firm, w których możesz konfigurować harmonogramy, a następnie wybierz
+**Czynności → Biuro → KEDU — zainstaluj harmonogram w wybranych bazach**.
+W polach **Instancja HZ** i **Codziennie o godzinie** podaj wspólną instancję
+i godzinę eksportu.
+W konfiguracji tej instancji HZ uwzględnij wszystkie wybrane bazy oraz operatora
+uprawnionego do eksportu w każdej z nich. Instalator dodatku uruchamiasz raz na VM.
+
+Przed uruchomieniem akcji udostępnij `routes.json` na SMB i zapewnij odczyt
+pliku z konta Windows, na którym otwierasz bazę główną. Dodatek sprawdza
+NIP firmy i fizyczną nazwę bazy. W każdej dopasowanej bazie tworzy osobny
+harmonogram ze startem od następnego dnia. Zaznacz **Włącz nowe harmonogramy**,
+aby je aktywować i dodać pierwsze wywołanie do kolejki HZ. Domyślnie opcja
+jest odznaczona.
+
+Raport pokazuje utworzone harmonogramy i ich stan, pominięte bazy oraz błędy.
+Po uzupełnieniu mapowania lub poprawieniu uprawnień możesz powtórzyć akcję.
+Istniejące harmonogramy zachowują zapisane ustawienia, w tym stan włączenia.
+
+Na próbę wybierz dwie dopasowane bazy testowe i uruchom akcję z zaznaczoną
+opcją **Włącz nowe harmonogramy**.
+Sprawdź w obu bazach godzinę, instancję HZ, datę rozpoczęcia oraz pierwsze
+wywołanie w kolejce HZ.
+Powtórz akcję i sprawdź, czy obie bazy zostały pominięte, a ustawienia się zgadzają.
+Po pierwszym zaplanowanym przebiegu sprawdź
+log eksportu oraz pliki w `outbox` dla testowych zatwierdzonych DRA.
+
+Aby skonfigurować jedną bazę, wybierz na liście **Pracownicy** akcję
+**Czynności → Biuro → KEDU — zainstaluj harmonogram**, wskaż instancję HZ i godzinę.
+Akcja tworzy wyłączony harmonogram. Po jego odblokowaniu użyj akcji
+**Uruchom harmonogramy** na definicji zadania i sprawdź kolejkę HZ.
 
 Zadanie odczytuje zatwierdzone DRA z bieżącego i poprzedniego miesiąca oraz załączone raporty. Używa eksportu Sonety w formacie KEDU 5.7. Weryfikuje NIP i fizyczną nazwę bazy enova, następnie zapisuje odrębny plik KEDU dla każdego płatnika i deklaracji. Ten sam zapis zatwierdzonej deklaracji nie tworzy kolejnego pliku przy każdym uruchomieniu.
 

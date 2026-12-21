@@ -71,8 +71,8 @@ class FinancialReportsTests(DbTestCase):
         with get_conn() as conn:
             conn.execute("""
                 INSERT INTO faktury_platnosci(faktura_id, data_zaplaty, kwota, sposob)
-                VALUES (%s, '2026-11-20', 80, 'gotowka')
-            """, (source,))
+                VALUES (%s, '2026-11-20', 70, 'gotowka'), (%s, '2026-12-10', 10, 'bank')
+            """, (source, final))
             conn.execute("""
                 INSERT INTO email_reminder_log(kind, target, scheduled_date, recipient, subject, body, status, sent_at)
                 VALUES ('payments', %s, '2026-12-08', 'test@example.com', '', '', 'sent', '2026-12-08 23:30+00'),

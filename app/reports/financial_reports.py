@@ -57,11 +57,8 @@ OPEN_INVOICE_FILTER = """
           AND final.cancelled_at IS NULL
     )
 """
-OPEN_INVOICE_BALANCE = f"""
-    i.kwota_brutto - COALESCE((
-        SELECT SUM(p.kwota) FROM faktury_platnosci p WHERE {INVOICE_PAYMENT_MATCH}
-    ), 0)
-"""
+INVOICE_PAYMENT_TOTAL = f"SELECT SUM(p.kwota) FROM faktury_platnosci p WHERE {INVOICE_PAYMENT_MATCH}"
+OPEN_INVOICE_BALANCE = f"i.kwota_brutto - COALESCE(({INVOICE_PAYMENT_TOTAL}), 0)"
 
 
 def _aging_bucket(today, due):
@@ -87,7 +84,8 @@ def receivables_report(company_ids: list[int], actor_id: int) -> dict:
         invoices = conn.execute(f"""
             SELECT i.id, i.firma_id, i.kontrahent_id, i.numer, i.termin_platnosci, i.promised_payment_date,
                    COALESCE(NULLIF(i.nabywca_nip, ''), c.nip, k.nip) AS nip,
-                   COALESCE({company_label_sql('c')}, {buyer}) AS buyer, balance.amount AS balance,
+                   COALESCE({company_label_sql('c')}, {buyer}) AS buyer,
+                   i.kwota_brutto - COALESCE(payments.paid, 0) AS balance,
                    (SELECT max(log.sent_at AT TIME ZONE 'Europe/Warsaw')::date
                     FROM email_reminder_log log
                     WHERE log.kind = 'payments' AND log.target = i.id::text AND log.status = 'sent'
@@ -95,8 +93,8 @@ def receivables_report(company_ids: list[int], actor_id: int) -> dict:
             FROM faktury i
             LEFT JOIN firmy c ON c.id = i.firma_id
             LEFT JOIN kontrahenci k ON k.id = i.kontrahent_id
-            CROSS JOIN LATERAL (SELECT {OPEN_INVOICE_BALANCE} AS amount) balance
-            WHERE {OPEN_INVOICE_FILTER} {scope} AND balance.amount > 0
+            CROSS JOIN LATERAL ({INVOICE_PAYMENT_TOTAL}) payments(paid)
+            WHERE {OPEN_INVOICE_FILTER} {scope} AND i.kwota_brutto > COALESCE(payments.paid, 0)
             ORDER BY i.termin_platnosci NULLS LAST, i.id
         """, (company_ids,) if company_ids else ()).fetchall()
         bank = conn.execute('SELECT wartosc FROM app_settings WHERE klucz = %s',

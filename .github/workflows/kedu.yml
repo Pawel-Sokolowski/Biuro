@@ -140,8 +140,16 @@ jobs:
           }
           $task = Get-ScheduledTask -TaskName 'Biuro - skrzynka KEDU Platnik'
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-          if ($task.Actions.Execute -ne $receiver -or $task.Principal.UserId -notin @($identity.Name, $identity.User.Value)) {
-            throw 'Płatnik setup did not register the task under the current Windows user.'
+          $taskUser = $task.Principal.UserId
+          $taskUserSid = if ($taskUser -like 'S-1-*') { $taskUser } else {
+            # Task Scheduler can return an unqualified local username.
+            ([Security.Principal.NTAccount]::new($taskUser)).Translate([Security.Principal.SecurityIdentifier]).Value
+          }
+          if ($taskUserSid -ne $identity.User.Value) {
+            throw "Płatnik setup registered the task for '$taskUser' instead of '$($identity.Name)'."
+          }
+          if ($task.Actions[0].Execute.Trim('"') -ne $receiver) {
+            throw "Płatnik task uses '$($task.Actions[0].Execute)' instead of '$receiver'."
           }
           $inboxMarker = Join-Path $target 'skrzynka\preserve-on-upgrade.txt'
           Set-Content -LiteralPath $inboxMarker -Value 'test'

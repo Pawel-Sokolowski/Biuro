@@ -25,7 +25,9 @@ $inbox = Join-Path $LocalDirectory 'skrzynka'
 [void](New-Item -ItemType Directory -Force -Path $install, $inbox)
 $executable = Join-Path $install 'Biuro-KeduInbox.exe'
 Copy-Item -LiteralPath $receiver -Destination $executable -Force
-$arguments = '--share "{0}" --local "{1}" --schema {2}' -f $Share.TrimEnd('\'), $inbox.TrimEnd('\'), $Schema
+$shareArgument = $Share.TrimEnd('\')
+if ($shareArgument -match '^[A-Za-z]:$') { $shareArgument += '\.' }
+$arguments = '--share "{0}" --local "{1}" --schema {2}' -f $shareArgument, $inbox.TrimEnd('\'), $Schema
 $action = New-ScheduledTaskAction -Execute $executable -Argument $arguments -WorkingDirectory $install
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
     -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)

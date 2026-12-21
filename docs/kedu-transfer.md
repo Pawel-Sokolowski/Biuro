@@ -1,6 +1,11 @@
 # Enova → KEDU → Płatnik
 
-Paczki `Biuro-KEDU-Enova-2512.11.13` i `Biuro-KEDU-Platnik-Inbox` instaluje się osobno na odpowiednich maszynach. Pierwsza uruchamia eksport przez Harmonogram Zadań enova. Druga cyklicznie sprawdza udział SMB i przygotowuje pliki do kreatora importu w Płatniku. Automatyczne wykonanie i potwierdzenie tego kreatora wymaga jeszcze jego przejścia na testowej kartotece i zapisu kontrolek właściwej wersji Płatnika.
+Rozpakuj paczki `Biuro-KEDU-Enova-2512.11.13` i `Biuro-KEDU-Platnik-Inbox`
+z GitHub Actions. Każda zawiera jeden instalator EXE na odpowiednią maszynę.
+Enova eksportuje przez Harmonogram Zadań, a skrzynka Płatnika cyklicznie sprawdza
+udział SMB i przygotowuje pliki do kreatora importu. Automatyczne wykonanie
+i potwierdzenie kreatora wymaga próby na testowej kartotece i zapisu kontrolek
+właściwej wersji Płatnika.
 
 ## Panele na maszynach wirtualnych
 
@@ -19,12 +24,12 @@ i wyświetla lokalny log zadania.
 - **Operator enova365 / Płatnik** otwiera aplikację do logowania. Operatora
   używanego przez Harmonogram Zadań ustaw w konfiguracji HZ w enova. Na VM
   Płatnika administrator lub operator loguje się w samym Płatniku przed użyciem
-  kreatora. Ścieżkę programu można wskazać przez `-OperatorProgram` przy instalacji.
-  Gdy skrót jest niejednoznaczny, panel umożliwia wybór pliku EXE.
+  kreatora. Ścieżkę programu można podać w instalatorze. Gdy skrót jest
+  niejednoznaczny, panel umożliwia wybór pliku EXE.
 - **Odśwież log** pokazuje ostatnie wpisy eksportera lub skrzynki KEDU. Log
   skrzynki jest w katalogu `skrzynka/logi`. Log eksportu jest w
   `%ProgramData%/Biuro/Kedu/Enova/logi`. Jeśli SonetaServer działa jako usługa
-  na osobnym koncie, wskaż jej nazwę przez `-SchedulerService` przy instalacji.
+  na osobnym koncie, wskaż jej nazwę w ustawieniach instalatora Enovy.
   Instalator nada zapis logu temu kontu. Po zmianie konta usługi uruchom instalator
   z nazwą usługi ponownie, żeby zaktualizować prawo zapisu.
 
@@ -43,7 +48,11 @@ pozostaje poza importem, nawet gdy kartoteka spółki istnieje.
 
 ## Enova VM
 
-Po rozpakowaniu pierwszej paczki uruchom `Install-EnovaKedu.ps1 -AddonsDirectory <katalog> -Share <ścieżka-UNC>` w PowerShell z uprawnieniami administratora. Dodatek wymaga enova365 2512.11.13. Wskaż katalog dodatków ładowany również przez usługę Harmonogramu. Uruchom ponownie procesy enova i Harmonogramu po instalacji, żeby wczytały dodatek i ścieżkę logu.
+Uruchom `Biuro-KEDU-Enova-Setup.exe` i zaakceptuj podniesienie uprawnień.
+Dodatek wymaga enova365 2512.11.13. Wpisz ścieżkę UNC udziału SMB i wskaż
+katalog dodatków ładowany przez enova oraz usługę Harmonogramu. Gdy automatyczne
+wykrywanie usługi nie jest jednoznaczne, podaj jej nazwę systemową.
+Uruchom ponownie enova i Harmonogram po instalacji, żeby wczytały dodatek.
 
 ### Zbiorcze utworzenie harmonogramów
 
@@ -83,7 +92,11 @@ Zadanie odczytuje zatwierdzone DRA z bieżącego i poprzedniego miesiąca oraz z
 
 ## Płatnik VM
 
-Na koncie Windows używanym do obsługi Płatnika rozpakuj drugą paczkę i uruchom `Install-PlatnikKedu.ps1 -Share <ścieżka-UNC>`. Zadanie sprawdza pliki co pięć minut, kiedy użytkownik jest zalogowany. W `%LOCALAPPDATA%\BiuroKeduPlatnik\skrzynka\stan.json` zapisuje gotowe i odrzucone pozycje, z NIP-em płatnika, symbolem, miesiącem i numerem zestawu.
+Na koncie Windows używanym do obsługi Płatnika uruchom
+`Biuro-KEDU-Platnik-Setup.exe` i podaj tę samą ścieżkę UNC. Zadanie sprawdza
+pliki co pięć minut, kiedy użytkownik jest zalogowany. W
+`%LOCALAPPDATA%\BiuroKeduPlatnik\skrzynka\stan.json` zapisuje gotowe
+i odrzucone pozycje, z NIP-em płatnika, symbolem, miesiącem i numerem zestawu.
 
 Do próbnego importu wybierz kartotekę wskazaną w `stan.json` i plik z katalogu `do_importu`. Po udanym imporcie uruchom `Biuro-KeduInbox.exe --share <ścieżka-UNC> --local <katalog-skrzynka> --schema 5.7 --confirm-import <nazwa-pliku>`. Skrzynka zachowuje potwierdzenie na tym komputerze. Sprzeczne wersje tego samego numeru trafiają do sprawdzenia. Korekta z własnym numerem jest odrębnym zestawem.
 
@@ -100,7 +113,7 @@ nadal odpowiada dokumentowi na udziale.
 W kroku 3 z 6 kreatora przycisk **Przeglądaj** otwiera okno wyboru pliku. W polu **Nazwa pliku** można wkleić pełną ścieżkę do XML i nacisnąć **Otwórz**. Aby użyć ścieżki z lokalnej skrzynki, otwórz krok 3 w odpowiedniej kartotece z pustą listą plików i uruchom polecenie z opcją `--select-file`:
 
 ```powershell
-& .\dist\Biuro-KeduInbox.exe --share '\\serwer\KEDU' --local "$env:LOCALAPPDATA\BiuroKeduPlatnik\skrzynka" --schema 5.7 --select-file '<nazwa-pliku>'
+& "$env:LOCALAPPDATA\BiuroKeduPlatnik\program\Biuro-KeduInbox.exe" --share '\\serwer\KEDU' --local "$env:LOCALAPPDATA\BiuroKeduPlatnik\skrzynka" --schema 5.7 --select-file '<nazwa-pliku>'
 ```
 
 Program sprawdza aktualny symbol płatnika i wprowadza ścieżkę do jednego pliku. Po wybraniu pliku dalszy import wykonuje operator w kreatorze.
@@ -112,7 +125,8 @@ osobne pliki KEDU. Przy próbie dla spółki cywilnej użyj deklaracji własnych
 składek dwóch wspólników z tej samej bazy Enovy. Sprawdź przed próbą, czy tych
 deklaracji jeszcze nie ma.
 
-1. Z otwartym i zalogowanym Płatnikiem uruchom `dist\PlatnikWizardCapture.exe`.
+1. Z otwartym i zalogowanym Płatnikiem uruchom `PlatnikWizardCapture.exe`
+   z katalogu `program` zainstalowanej skrzynki KEDU.
 2. W Płatniku otwórz **Import dokumentów** z menu. Wczytaj pliki kolejno w tej
    samej sesji bez ręcznej zmiany kartoteki. Zostaw widoczne na kilka sekund
    opcje kreatora oraz raport lub komunikat, który pojawi się po **Zakończ**.

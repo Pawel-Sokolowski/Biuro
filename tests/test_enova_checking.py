@@ -8,7 +8,7 @@ from app.integrations.enova.document_counts import sql_connection_string
 from app.integrations.enova.checking import (history_months, validate_declarations,
     validate_payroll, run_checking_import)
 from app.integrations.enova.accounting import list_accounting
-from app.db.checking_storage import save_snapshot
+from app.db.checking_storage import save_snapshot, save_snapshots
 from app.db.dao_conn import get_conn
 from tests.base import DbTestCase
 
@@ -109,12 +109,18 @@ class CheckingIntegrationTests(DbTestCase):
         def fetch(config, source, months, *, result_kind):
             return [{'nip': NIP, 'miesiac': month, 'dokumenty': 1 if month == '2025-11' else 0,
                      'pozycje_bankowe': 0, 'rodzaje': {'AMO': 1} if month == '2025-11' else {}} for month in months]
-        with patch('app.integrations.enova.checking.fetch_counts', side_effect=fetch) as remote:
+        with patch('app.integrations.enova.checking.fetch_counts', side_effect=fetch) as remote, \
+             patch('app.integrations.enova.checking.save_snapshots', wraps=save_snapshots) as batches:
             first = run_checking_import(config, apply=True, today=date(2026, 11, 12))
             second = run_checking_import(config, apply=True, today=date(2026, 11, 12))
             self.assertTrue(first[0]['ok'], first)
             self.assertEqual(second[0]['mode'], 'skipped')
             remote.assert_called_once()
+            batches.assert_called_once()
+            _, source, snapshots = batches.call_args.args
+            self.assertEqual(source, 'enova_checking')
+            self.assertEqual([(company_id, month) for company_id, month, _ in snapshots],
+                             [(self.company, month) for month in history_months('2026-11') + ['2026-11']])
         with get_conn() as conn:
             self.assertEqual(tuple(conn.execute('SELECT ilosc_dok,etap FROM statusy_miesieczne WHERE firma_id=%s', (self.company,)).fetchone()), (77, 'Brak'))
         from app.integrations.enova.accounting import active_types

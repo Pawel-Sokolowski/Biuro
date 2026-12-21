@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from app.db.company_labels import company_label_sql, short_company_name_sql
 from app.db.dao_conn import get_conn
 from app.utils.months import month_bounds
-from app.db.dao_monthly import (SUBSTITUTION_ROLES, effective_document_count_sql, list_active_substitutions,
+from app.db.dao_monthly import (SUBSTITUTION_ROLES, list_active_substitutions, recorded_document_count_sql,
                                save_month_contracts, save_month_status)
 from app.db.dao_invoices import add_invoice_item_for_service
 from app.db.dao_companies import get_company, save_company
@@ -266,7 +266,7 @@ class MonthlyViewLogic:
         substitutions = list_active_substitutions()
         month_start, month_end = month_bounds(selected_month)
         filters = []
-        params: List[Any] = []
+        params: List[Any] = [selected_month]
         if selected_status != "Wszystkie":
             filters.append("COALESCE(NULLIF(f.status, ''), 'Aktywne') = %s")
             params.append(selected_status)
@@ -278,28 +278,34 @@ class MonthlyViewLogic:
         where = "WHERE " + " AND ".join(filters) if filters else ""
 
         sql = f"""
-            WITH selected_firms AS (SELECT f.id FROM firmy f {where})
+            WITH selected_firms AS (
+                SELECT f.id, sm.etap, sm.etap_kadry, sm.saldeo_ksiegowosc_wykryto, sm.saldeo_kadry_wykryto,
+                       sm.dokumenty_dostarczone, sm.data_dostarczenia,
+                       CASE WHEN {recorded_document_count_sql('sm')} THEN COALESCE(sm.ilosc_dok, 0)
+                            ELSE NULLIF(sm.ilosc_dok, 0) END AS saved_count
+                FROM firmy f
+                LEFT JOIN statusy_miesieczne sm ON sm.firma_id = f.id AND sm.miesiac = %s
+                {where}
+            )
             SELECT f.id, {company_label_sql('f')} AS nazwa, f.numer_klienta,
                    {short_company_name_sql('f')} AS nazwa_podstawowa,
                    f.status, f.uslugi_zawieszone, f.ksiegowa_id, f.kadrowa_id,
                    f.nip, f.data_koniec_zus_start, f.data_koniec_zus_pref, f.data_koniec_maly_zus,
                    f.vat_status, f.vat_sprawdzono, f.vat_sprawdzil,
                    f.vat_ue_status, f.vat_ue_sprawdzono, f.vat_ue_sprawdzil,
-                   COALESCE(sm.etap, 'Brak') AS etap,
-                   COALESCE(sm.etap_kadry, 'Brak') AS etap_kadry,
-                   sm.saldeo_ksiegowosc_wykryto::text AS saldeo_ksiegowosc_wykryto,
-                   sm.saldeo_kadry_wykryto::text AS saldeo_kadry_wykryto,
-                   COALESCE(sm.dokumenty_dostarczone, 0) AS dokumenty_dostarczone,
-                   sm.data_dostarczenia AS data_dostarczenia,
-                   COALESCE({effective_document_count_sql('doc.ilosc_dok')}, 0) AS ilosc_dok,
+                   COALESCE(sf.etap, 'Brak') AS etap,
+                   COALESCE(sf.etap_kadry, 'Brak') AS etap_kadry,
+                   sf.saldeo_ksiegowosc_wykryto::text AS saldeo_ksiegowosc_wykryto,
+                   sf.saldeo_kadry_wykryto::text AS saldeo_kadry_wykryto,
+                   COALESCE(sf.dokumenty_dostarczone, 0) AS dokumenty_dostarczone,
+                   sf.data_dostarczenia,
+                   COALESCE(sf.saved_count, doc.ilosc_dok, 0) AS ilosc_dok,
                    COALESCE(timer_sum.sekundy_ksiegowosc, 0) AS sekundy_ksiegowosc,
                    COALESCE(timer_sum.sekundy_kadry, 0) AS sekundy_kadry,
                    COALESCE(k.uop_ilosc, f.uop_ilosc, 0) AS uop,
                    COALESCE(k.uz_ilosc, f.uz_ilosc, 0) AS uz,
                    COALESCE(k.uod_ilosc, f.uod_ilosc, 0) AS uod
             FROM selected_firms sf JOIN firmy f ON f.id = sf.id
-            LEFT JOIN statusy_miesieczne sm
-                ON sm.firma_id = f.id AND sm.miesiac = %s
             LEFT JOIN (
                 SELECT firma_id,
                        COALESCE(SUM(sekundy) FILTER (WHERE typ = 'ksiegowosc'), 0)
@@ -318,15 +324,14 @@ class MonthlyViewLogic:
                 WHERE firma_id = f.id AND miesiac <= %s
                 ORDER BY miesiac DESC LIMIT 1
             ) k ON TRUE
-            LEFT JOIN (
-                SELECT firma_id, COUNT(*) AS ilosc_dok
+            LEFT JOIN LATERAL (
+                SELECT COUNT(*) AS ilosc_dok
                 FROM dokumenty
-                WHERE data_wyst >= %s AND data_wyst < %s
-                  AND firma_id IN (SELECT id FROM selected_firms)
-                GROUP BY firma_id
-            ) doc ON doc.firma_id = f.id
+                WHERE sf.saved_count IS NULL AND firma_id = f.id
+                  AND data_wyst >= %s AND data_wyst < %s
+            ) doc ON TRUE
         """
-        params.extend((selected_month, selected_month, selected_month, month_start, month_end))
+        params.extend((selected_month, selected_month, month_start, month_end))
         from app.companies.monthly_insurance import read_codes
         with get_conn() as conn:
             rows = [dict(r) for r in conn.execute(sql, params).fetchall()]

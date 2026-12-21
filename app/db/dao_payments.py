@@ -9,6 +9,7 @@ import re
 import unicodedata
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
+from operator import index
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -1327,6 +1328,9 @@ def list_settlements(
     """Rozliczenia faktur (od najnowszych) z danymi faktury i przelewu."""
     if not _allowed(actor_id):
         raise PermissionError("Brak uprawnień do przeglądania rozliczeń.")
+    # Dostęp do faktur obowiązuje dla całej zakładki, także dla kontrahentów bez firmy.
+    if not can_access_invoice(actor_id, None):
+        return []
     conn = get_conn()
     try:
         params: list[Any] = []
@@ -1357,10 +1361,9 @@ def list_settlements(
             LEFT JOIN pracownicy w ON w.id = p.pracownik_id
             WHERE 1 = 1 {where}
             ORDER BY p.data_zaplaty DESC, p.id DESC LIMIT %s
-            """, (*params, int(limit) * 3),
+            """, (*params, index(limit)),
         ).fetchall()
-        result = [dict(row) for row in rows if can_access_invoice(actor_id, row["firma_id"])]
-        return result[:limit]
+        return [dict(row) for row in rows]
     finally:
         conn.close()
 

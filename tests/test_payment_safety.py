@@ -6,10 +6,13 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 import uuid
 
 from app.db.dao_conn import get_conn
-from app.db.dao_invoices import create_or_update_invoice, mark_exported
+from app.db.dao_global_settings import add_role, assign_role, set_role_tabs
+from app.db.dao_invoices import can_access_invoice, create_manual_invoice, create_or_update_invoice, mark_exported
+from app.db.dao_kontrahenci import save_kontrahent
 from app.db.dao_payments import (
     PaymentError, _money, confirm_bank_payment, get_invoice_payment_summary,
     import_mt940_file, list_company_choices, list_invoice_choices, list_settlements, list_unsettled_transfers,
@@ -254,6 +257,39 @@ class PaymentSafetyTests(DbTestCase):
             revert_settlement(bank_row["id"], 1)
         with self.assertRaises(PermissionError):
             revert_settlement(rows[0]["id"], self.make_employee())
+
+    def test_settlements_limit_and_invoice_module_access(self):
+        employee = self.make_employee()
+        role = add_role("Rozliczenia", can_view_finances=True)
+        assign_role(employee, role)
+        set_role_tabs(role, ["Pulpit"])
+        contractor = save_kontrahent({"typ": "osoba_fizyczna", "nazwa": "Testowy Kontrahent"})
+        invoice = create_manual_invoice(
+            "kontrahent", contractor, [{"nazwa": "Usługa", "ilosc": 1, "cena_netto": 100, "vat": 23}],
+            "2026-09-01", "2026-09-01", "2026-09-15", actor_id=1,
+        )
+        mark_exported([invoice], 1)
+        record_cash_payment(invoice, "2026-09-08", "1.00", 1)
+        record_cash_payment(invoice, "2026-09-10", "2.00", 1)
+        record_cash_payment(invoice, "2026-09-10", "3.00", 1)
+
+        with patch("app.db.dao_payments.get_conn") as connect:
+            self.assertEqual(list_settlements(employee), [])
+            connect.assert_not_called()
+
+        set_role_tabs(role, ["Faktury"])
+        connection = Mock(wraps=get_conn())
+        with (
+            patch("app.db.dao_payments.get_conn", return_value=connection),
+            patch("app.db.dao_payments.can_access_invoice", wraps=can_access_invoice) as check_access,
+        ):
+            rows = list_settlements(employee, search="Kontrahent", limit=2, kontrahent_id=contractor)
+        self.assertEqual([row["faktura_id"] for row in rows], [invoice, invoice])
+        self.assertEqual([row["firma_id"] for row in rows], [None, None])
+        self.assertEqual([row["kwota"] for row in rows], [Decimal("3.00"), Decimal("2.00")])
+        check_access.assert_called_once_with(employee, None)
+        self.assertEqual(connection.execute.call_count, 1)
+        self.assertEqual(connection.execute.call_args.args[1][-1], 2)
 
     def test_company_choices_include_firms_without_open_invoices(self):
         company = self.make_company()

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
@@ -10,6 +11,7 @@ namespace Biuro.Kedu;
 public static class ExportJob
 {
     private static readonly XNamespace KeduNamespace = "http://www.zus.pl/2026/KEDU_5_7";
+    private const string TransferFolder = "1.DO PŁATNIKA";
 
     private static readonly object LogLock = new();
 
@@ -46,9 +48,10 @@ public static class ExportJob
         view.Condition = new FieldCondition.GreaterEqual("Okres.To", new Soneta.Types.Date(first.Year, first.Month, first.Day))
             & new FieldCondition.Less("Okres.To", new Soneta.Types.Date(end.Year, end.Month, end.Day));
 
-        var directory = Path.Combine(routes.Share, "outbox", companyNip);
-        var archive = Path.Combine(routes.Share, "zaimportowane", companyNip);
-        Directory.CreateDirectory(directory);
+        string share = Path.GetFullPath(routes.Share);
+        string transferRoot = TransferRoot(share);
+        string legacyPending = Path.Combine(share, "outbox", companyNip);
+        string legacyImported = Path.Combine(share, "zaimportowane", companyNip);
         int published = 0;
         int skipped = 0;
         int unchanged = 0;
@@ -63,13 +66,17 @@ public static class ExportJob
                 var root = XDocument.Parse(xml).Root;
                 if (root?.Name != KeduNamespace + "KEDU")
                     throw new InvalidDataException("Nieznana wersja dokumentu KEDU.");
-                var payer = KeduRoutes.Nip(root.Elements(KeduNamespace + "ZUSDRA").Single()
-                    .Element(KeduNamespace + "II")?.Element(KeduNamespace + "p1")?.Value);
+                var dra = root.Elements(KeduNamespace + "ZUSDRA").Single();
+                var payer = KeduRoutes.Nip(dra.Element(KeduNamespace + "II")?.Element(KeduNamespace + "p1")?.Value);
                 if (!allowed.Contains(payer))
                 {
                     skipped++;
                     continue;
                 }
+
+                var period = SettlementMonth(dra);
+                string directory = Path.Combine(transferRoot, period.ToString("yyyy", CultureInfo.InvariantCulture),
+                    period.ToString("yyyy.MM", CultureInfo.InvariantCulture));
 
                 // Soneta changes the creation date in the envelope on every export.
                 // Key the file by document content so reruns publish the same file once.
@@ -78,17 +85,24 @@ public static class ExportJob
                 var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
                 string filename = hash + ".xml";
                 string destination = Path.Combine(directory, filename);
-                string imported = Path.Combine(archive, filename);
-                if (File.Exists(destination) || File.Exists(imported))
+                string[] duplicates =
+                [
+                    destination,
+                    Path.Combine(directory, "wprowadzone", filename),
+                    Path.Combine(legacyPending, filename),
+                    Path.Combine(legacyImported, filename)
+                ];
+                if (duplicates.Any(File.Exists))
                 {
                     unchanged++;
                     continue;
                 }
+                Directory.CreateDirectory(directory);
                 string temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".tmp");
                 try
                 {
                     File.WriteAllText(temporary, xml, new UTF8Encoding(false));
-                    if (File.Exists(imported))
+                    if (duplicates.Any(File.Exists))
                     {
                         unchanged++;
                         continue;
@@ -98,7 +112,7 @@ public static class ExportJob
                         File.Move(temporary, destination);
                         published++;
                     }
-                    catch (IOException) when (File.Exists(destination)) { unchanged++; }
+                    catch (IOException) when (duplicates.Any(File.Exists)) { unchanged++; }
                 }
                 finally { File.Delete(temporary); }
             }
@@ -114,6 +128,27 @@ public static class ExportJob
         WriteLog(log, $"KEDU: zapisano {published}, już w udziale {unchanged}, bez dopasowania {skipped}, błędy {failed}.");
         if (failed > 0)
             throw new InvalidOperationException("Część zestawów KEDU nie została wyeksportowana. Sprawdź log zadania.");
+    }
+
+    private static string TransferRoot(string share)
+    {
+        char[] separators = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
+        string trimmed = share.TrimEnd(separators);
+        // GetFileName returns an empty string for a UNC share root.
+        string name = trimmed[(trimmed.LastIndexOfAny(separators) + 1)..];
+        return string.Equals(name, TransferFolder, StringComparison.OrdinalIgnoreCase)
+            ? share : Path.Combine(share, TransferFolder);
+    }
+
+    private static DateOnly SettlementMonth(XElement dra)
+    {
+        var field = dra.Elements(KeduNamespace + "I").Elements(KeduNamespace + "p2")
+            .Elements(KeduNamespace + "p2").Single();
+        string value = field.Value.Trim();
+        if (field.HasElements || value.Length != 6 || !value.All(char.IsAsciiDigit)
+            || !DateOnly.TryParseExact(value, "MMyyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var period))
+            throw new InvalidDataException("Nieprawidłowy miesiąc rozliczeniowy w deklaracji DRA.");
+        return period;
     }
 
     internal static string? ReadSetting(string name) => Environment.GetEnvironmentVariable(name)

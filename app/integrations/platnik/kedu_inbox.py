@@ -23,6 +23,7 @@ REPORTS = ('ZUSDRA', 'ZUSRCA', 'ZUSRSA', 'ZUSRPA')
 MAX_BYTES = 16 * 1024 * 1024
 NIP_PATTERN = re.compile(r'[0-9]{10}')
 BATCH_FILENAME = re.compile(r'(?P<payer>[0-9]{10})-(?P<period>[0-9]{4}-[0-9]{2})-(?P<declaration>[0-9]{2})\.xml')
+MONTHLY_FOLDER = '1.DO PŁATNIKA'
 
 
 @dataclass(frozen=True)
@@ -116,8 +117,36 @@ def _published_files(directory):
         # glob suppresses directory enumeration errors on current Python.
         return sorted(path for path in directory.iterdir() if path.suffix.casefold() == '.xml')
     except FileNotFoundError:
-        # Enova creates the company directory on its first export.
+        # Enova creates the directory on its first export.
         return []
+
+
+def _directories(directory):
+    try:
+        entries = scandir(directory)
+    except FileNotFoundError:
+        return []
+    with entries:
+        return sorted(Path(entry.path) for entry in entries if entry.is_dir())
+
+
+def _monthly_root(share):
+    # A UNC share itself has a drive name but no final Path.name.
+    name = share.name or share.drive.rsplit('\\', 1)[-1]
+    return share if name.casefold() == MONTHLY_FOLDER.casefold() else share / MONTHLY_FOLDER
+
+
+def _source_directories(share, companies):
+    for folder in _directories(share / 'outbox'):
+        if folder.name in companies:
+            yield folder, share / 'zaimportowane' / folder.name, folder.name, None
+
+    for year in _directories(_monthly_root(share)):
+        if not re.fullmatch(r'[0-9]{4}', year.name):
+            continue
+        for month in _directories(year):
+            if re.fullmatch(rf'{year.name}\.(0[1-9]|1[0-2])', month.name):
+                yield month, month / 'wprowadzone', None, month.name.replace('.', '-')
 
 
 def _archive_source(source, target, batch, version):
@@ -132,11 +161,7 @@ def _archive_source(source, target, batch, version):
         source.rename(target)
 
 
-def _confirmed_history(directory, routes, documents):
-    destinations = defaultdict(list)
-    for owner, route in routes.items():
-        for payer, symbol in route['symbols'].items():
-            destinations[payer].append((owner, symbol))
+def _confirmed_history(directory, destinations, documents):
     try:
         entries = scandir(directory)
     except FileNotFoundError:
@@ -158,6 +183,17 @@ def scan(share, local, version):
     routes = json.loads(snapshot.decode('utf-8-sig'))
     if routes.get('version') != 1 or not isinstance(routes.get('companies'), dict):
         raise ValueError('Nieznana wersja mapowania KEDU.')
+    companies = routes['companies']
+    destinations = defaultdict(list)
+    for owner, route in companies.items():
+        if not NIP_PATTERN.fullmatch(owner):
+            raise ValueError('Nieprawidłowy NIP bazy enova w mapowaniu.')
+        symbols = route['symbols']
+        if set(route['payers']) != set(symbols):
+            raise ValueError('Mapowanie KEDU nie zawiera symboli wszystkich płatników.')
+        for payer, symbol in symbols.items():
+            destinations[payer].append((owner, symbol))
+
     manifest = []
     documents = defaultdict(list)
     inspected = {}
@@ -169,29 +205,30 @@ def scan(share, local, version):
             inspected[digest] = inspect_batch(data, version)
         return inspected[digest]
 
-    for owner, route in routes['companies'].items():
-        if not NIP_PATTERN.fullmatch(owner):
-            raise ValueError('Nieprawidłowy NIP bazy enova w mapowaniu.')
-        symbols = route['symbols']
-        if set(route['payers']) != set(symbols):
-            raise ValueError('Mapowanie KEDU nie zawiera symboli wszystkich płatników.')
-        for path in _published_files(share / 'outbox' / owner):
+    for directory, archive, scoped_owner, period in _source_directories(share, companies):
+        for path in _published_files(directory):
             try:
                 batch = inspect(load_xml(path))
-                if batch.payer not in symbols:
-                    raise ValueError('Brak przypisania NIP-u płatnika do tej bazy enova.')
+                if period is not None and batch.period != period:
+                    raise ValueError('Miesiąc rozliczenia KEDU różni się od miesiąca katalogu SMB.')
+                matches = destinations.get(batch.payer, ())
+                if scoped_owner is not None:
+                    matches = [match for match in matches if match[0] == scoped_owner]
+                if len(matches) != 1:
+                    raise ValueError('Brak jednoznacznego przypisania NIP-u płatnika do bazy enova.')
+                (owner, symbol), = matches
             except (ValueError, ET.ParseError) as exc:
                 manifest.append({'source': path.name, 'state': 'do_sprawdzenia',
                                  'reason': str(exc) if isinstance(exc, ValueError) else type(exc).__name__})
                 continue
-            documents[batch.filename].append((owner, path, batch, symbols[batch.payer]))
+            documents[batch.filename].append((owner, path, batch, symbol, archive / path.name))
 
     if mapping.read_bytes() != snapshot:
         raise ValueError('Mapowanie KEDU zmieniło się podczas odczytu. Ponów sprawdzenie.')
     ready = local / 'do_importu'
     for filename, candidates in sorted(documents.items()):
-        company, source, batch, symbol = candidates[0]
-        variants = {(owner, entry.digest) for owner, _, entry, _ in candidates}
+        company, source, batch, symbol, _ = candidates[0]
+        variants = {(owner, entry.digest) for owner, _, entry, _, _ in candidates}
         staged = ready / filename
         archived = local / 'potwierdzone' / filename
         row = {'file': filename, 'owner': company, 'payer': batch.payer, 'symbol': symbol,
@@ -218,13 +255,13 @@ def scan(share, local, version):
     for row in manifest:
         if row['state'] != 'potwierdzony':
             continue
-        for owner, source, batch, _ in documents[row['file']]:
+        for _, source, batch, _, destination in documents[row['file']]:
             try:
-                _archive_source(source, share / 'zaimportowane' / owner / source.name, batch, version)
+                _archive_source(source, destination, batch, version)
             except (OSError, ValueError, ET.ParseError) as error:
                 row['oczekuje_na_archiwum_smb'] = True
                 row['blad_archiwum_smb'] = str(error) if isinstance(error, ValueError) else type(error).__name__
-    manifest.extend(_confirmed_history(local / 'potwierdzone', routes['companies'], documents))
+    manifest.extend(_confirmed_history(local / 'potwierdzone', destinations, documents))
     manifest.sort(key=lambda row: row.get('file', ''))
     valid_files = {row['file'] for row in manifest if row['state'] == 'gotowy'}
     for path in ready.glob('*.xml'):

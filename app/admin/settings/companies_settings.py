@@ -69,7 +69,6 @@ class RegistryEnrichmentWorker(QThread):
         try:
             result = enrich_all_companies(
                 progress=self.progress.emit,
-                should_cancel=self.isInterruptionRequested,
             )
             self.finished_with_result.emit(result)
         except Exception as exc:

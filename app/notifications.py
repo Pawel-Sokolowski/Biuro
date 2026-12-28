@@ -1,15 +1,53 @@
 """Personal assignment inbox, with local seen state and permission-checked links."""
 from app.remote.boundary import endpoint as office_endpoint
+from datetime import date, datetime
 import logging
+from zoneinfo import ZoneInfo
 from PyQt6.QtCore import QObject, QRunnable, QSettings, QThreadPool, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QMenu, QPushButton
+from app.db.company_labels import short_company_name_sql
 from app.db.dao_conn import get_conn
 from app.db.dao_tasks import list_tasks
 from app.email.email_storage import _SAME_MESSAGE
 from app.security.authorization import allowed_tabs
+from app.utils.tooltips import plain_tooltip
 
 logger = logging.getLogger(__name__)
 POLL_INTERVAL_MS = 30000
+
+
+def _ezla_notifications(actor_id):
+    """Resolve the current payroll assignee on each poll, without reading any XML."""
+    from app.integrations.ezla.sync import NOTIFICATION_SOURCE, REPORT_WINDOW
+
+    today = datetime.now(ZoneInfo('Europe/Warsaw')).date()
+    with get_conn() as conn:
+        rows = conn.execute(f"""
+            SELECT f.id, {short_company_name_sql('f')} AS company, n.generated, n.month
+            FROM company_checking_snapshots s
+            JOIN firmy f ON f.id = s.company_id
+            JOIN pracownicy p ON p.id = f.kadrowa_id
+            CROSS JOIN LATERAL jsonb_each_text(
+                CASE WHEN jsonb_typeof(s.payload) = 'object' THEN s.payload ELSE '{{}}'::jsonb END
+            ) AS n(generated, month)
+            WHERE s.source = %s AND s.period = '' AND f.kadrowa_id = %s AND p.aktywny = 1
+              AND f.status IS DISTINCT FROM 'Archiwalne' AND n.generated BETWEEN %s AND %s
+            ORDER BY n.generated DESC, f.id LIMIT 100
+        """, (NOTIFICATION_SOURCE, actor_id, (today - REPORT_WINDOW).isoformat(), today.isoformat())).fetchall()
+    entries = []
+    for row in rows:
+        try:
+            day = date.fromisoformat(row['generated'])
+            month = date.fromisoformat(f"{row['month']}-01").isoformat()[:7]
+        except ValueError:
+            continue
+        company = row['company'] or f"Firma {row['id']}"
+        entries.append({
+            'key': f"ezla:{row['id']}:{day.isoformat()}", 'kind': 'ezla',
+            'title': f"Ezla - {company} - {day:%d.%m.%Y}",
+            'target': {'kind': 'ezla', 'company_id': row['id'], 'month': month, 'company': company},
+        })
+    return entries
 
 
 @office_endpoint('app.notifications.list_user_notifications')
@@ -17,6 +55,8 @@ def list_user_notifications(actor_id):
     """Only current assignments accessible to this employee; no historic backfill."""
     tabs = set(allowed_tabs(actor_id))
     notifications = []
+    if 'Sprawdzanie' in tabs:
+        notifications.extend(_ezla_notifications(actor_id))
     if 'E-mail' in tabs:
         conn = get_conn()
         try:
@@ -96,6 +136,7 @@ class NotificationCenter(QPushButton):
         self.entries = []
         self._worker = None
         self._menu = QMenu(self)
+        self._more = QMenu(self._menu)
         self.setMenu(self._menu)
         self._menu.aboutToShow.connect(self._menu_opening)
         self._rebuild_menu()
@@ -116,10 +157,13 @@ class NotificationCenter(QPushButton):
     def _loaded(self, entries, error):
         self._worker = None
         if error:
+            # Do not keep showing payroll notices when assignment cannot be verified.
+            self.entries = [entry for entry in self.entries if entry['kind'] != 'ezla']
+            self._rebuild_menu()
             self.setToolTip('Nie można odświeżyć powiadomień. Ponowna próba co 30 sekund.')
             return
         self.entries = entries
-        self.setToolTip('Przypisane e-maile i otwarte zadania · odświeżanie co 30 sekund')
+        self.setToolTip('Twoje powiadomienia · odświeżanie co 30 sekund')
         self._rebuild_menu()
 
     def _menu_opening(self):
@@ -128,22 +172,27 @@ class NotificationCenter(QPushButton):
 
     def _rebuild_menu(self):
         self._menu.clear()
+        self._more.clear()
         seen = set(self._seen)
         unread = sum(entry['key'] not in seen for entry in self.entries)
         self.setText(f'Powiadomienia ({unread})' if unread else 'Powiadomienia')
         entries = sorted(self.entries, key=lambda entry: entry['key'] in seen)
-        for entry in entries[:40]:
-            text = str(entry['title']).replace('\n', ' ').replace('\r', ' ')
+        menu = self._menu
+        for index, entry in enumerate(entries):
+            if index == 40:
+                self._more.setTitle(f'Pozostałe powiadomienia ({len(entries)-40})')
+                self._menu.addMenu(self._more)
+                menu = self._more
+            text = str(entry['title']).replace('\n', ' ').replace('\r', ' ').replace('\t', ' ')
             if len(text) > 110:
-                text = text[:107]+'…'
+                suffix = text[-13:] if entry['kind'] == 'ezla' else ''
+                text = text[:109-len(suffix)] + '…' + suffix
             prefix = '• ' if entry['key'] not in seen else '✓ '
-            action = self._menu.addAction((prefix+text).replace('&','&&'))
-            action.setToolTip(entry['title'])
+            action = menu.addAction((prefix+text).replace('&','&&'))
+            action.setToolTip(plain_tooltip(entry['title']))
             action.triggered.connect(lambda checked=False, item=entry: self._open(item))
         if not entries:
-            self._menu.addAction('Brak przypisanych e-maili i otwartych zadań.').setEnabled(False)
-        if len(entries) > 40:
-            self._menu.addAction(f'Pozostałe: {len(entries)-40} · pełne listy w E-mail i Zadania').setEnabled(False)
+            self._menu.addAction('Brak powiadomień.').setEnabled(False)
         self._menu.addSeparator()
         mark_all = self._menu.addAction('Oznacz wszystkie powiadomienia jako przeczytane')
         mark_all.setEnabled(bool(unread))

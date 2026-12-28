@@ -8,21 +8,9 @@ using Soneta.Tools;
 
 namespace Biuro.Ezla;
 
-/// <summary>Entry point shared by UI and the enova task scheduler. No UI dependencies.</summary>
+/// <summary>Preview or import with the options supplied by the operator in enova.</summary>
 public static class EzlaJob
 {
-    public static IReadOnlyList<ImportLine> Run(Session owner)
-    {
-        // HZ credentials are local to the service identity, never serialized into the enova database.
-        string address = Required("BIURO_EZLA_URL");
-        string email = Required("BIURO_EZLA_EMAIL");
-        string password = Required("BIURO_EZLA_PASSWORD");
-        string definition = Environment.GetEnvironmentVariable("BIURO_EZLA_DEFINITION") ?? "Zwolnienie chorobowe";
-        var businessDate = Soneta.Types.Date.Today;
-        var today = new DateTime(businessDate.Year, businessDate.Month, businessDate.Day);
-        return Run(owner, address, email, password, today.AddMonths(-2), today, definition, false);
-    }
-
     public static IReadOnlyList<ImportLine> Run(Session owner, string address, string email, string password,
         DateTime from, DateTime to, string definition, bool preview)
     {
@@ -32,7 +20,7 @@ public static class EzlaJob
         using var session = owner.Login.CreateSession(false, false, "Biuro e-ZLA");
         string nip = new string(session.GetCore().Config.Firma.Pieczątka.NIP.Where(char.IsDigit).ToArray());
         if (nip.Length != 10) throw new InvalidOperationException("Bieżąca firma enova musi mieć NIP.".Translate());
-        // Single HZ service instance per company; the OS mutex also serializes manual jobs on that host.
+        // Serialize concurrent imports for the same company on this host.
         using var mutex = new Mutex(false, "BiuroEzla_" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(nip))));
         bool acquired;
         try { acquired = mutex.WaitOne(0); } catch (AbandonedMutexException) { acquired = true; }
@@ -78,6 +66,4 @@ public static class EzlaJob
         }
         finally { mutex.ReleaseMutex(); }
     }
-    private static string Required(string name) => Environment.GetEnvironmentVariable(name)
-        ?? throw new InvalidOperationException("Brak lokalnego ustawienia usługi: {0}.".TranslateFormat(name));
 }

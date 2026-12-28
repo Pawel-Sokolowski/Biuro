@@ -122,7 +122,8 @@ pobierania danych, bez wysyłania wiadomości ani zapisu do Enovy. Uprawnienia d
 modułu i wybranych firm są sprawdzane przy zleceniu oraz ponownie przy wykonaniu.
 Ponowne kliknięcie tego samego oczekującego żądania nie tworzy duplikatu. Zajęte
 źródło jest sprawdzane ponownie w kolejnym przebiegu. „Odśwież” nadal jedynie
-pokazuje dane już zapisane w Biuro. Import e-ZLA do Enovy pozostaje niepodłączony.
+pokazuje dane już zapisane w Biuro. Import e-ZLA do Enovy uruchamiasz ręcznie
+w [dodatku Enovy](../addons/enova/README.md).
 
 Otwarcie **Biuro Worker** nie uruchamia drugiego procesu. Panel odczytuje heartbeat
 workera tej bazy i pokazuje jego host, PID, identyfikator wersji, czas uruchomienia,

@@ -595,7 +595,8 @@ RCA i inne deklaracje nadal wymagają skonfigurowanego źródła danych; sam wyb
 raportu nie uruchamia nowego konektora Płatnika. e-ZLA zestawia raporty pobrane
 z oficjalnej usługi ZUS przez worker i lokalnie wczytane XML. Dane pobrane przez
 worker są zaszyfrowane w PostgreSQL, dostępne także na innych komputerach.
-Konfiguracja w [ZUS — e-ZLA](../ezla-service.md). Import do Enovy nie jest wykonywany.
+Konfiguracja w [ZUS — e-ZLA](../ezla-service.md). Import raportów pobranych przez
+worker uruchamiasz ręcznie w [dodatku Enovy](../../addons/enova/README.md).
 
 ### Główny przycisk stopera
 

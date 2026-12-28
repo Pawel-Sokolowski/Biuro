@@ -5,7 +5,7 @@
 - Płatnik ma bazę Microsoft SQL Server.
 - Podpisy CenCert i Certum na USB/kartach; podpisywanie odbywa się na stanowisku użytkownika.
 - Poprzedni Płatnik Manager obsługiwał okna programu, a nie tylko bazę SQL.
-- e-ZLA: raporty XML generowane na PUE/eZUS, ręcznie pobierane i przekazywane do opcji importu e-ZLA w Enovie.
+- Worker pobiera raporty e-ZLA z ZUS do Biuro. Import do Enovy uruchamia operator.
 - Docelowo Kadry → Sprawdzanie pokazuje firmę, pracownika, stan wysyłki/potwierdzenia oraz wynik importu zwolnień.
 
 ## Stan implementacji
@@ -13,9 +13,8 @@
 Aktualna implementacja Sprawdzania obsługuje odczyt statusów i UPO z
 konfigurowalnego, zweryfikowanego zapytania. Pokazuje pracowników osobno i ma
 filtry deklaracji do wysłania / wysłanych / przyjętych. Nie zawiera jeszcze
-sterowania Płatnikiem ani importu XML do Enovy. Automatyczne pobieranie raportów
-z oficjalnej usługi ZUS jest już obsługiwane przez worker; konfiguracja w
-[Ustawienia → ZUS — e-ZLA](ezla-service.md).
+sterowania Płatnikiem. Automatyczne pobieranie raportów z oficjalnej usługi ZUS
+skonfigurujesz w [Ustawienia → ZUS — e-ZLA](ezla-service.md).
 Etykieta źródła `platnik` nie uruchamia osobnego połączenia z bazą Płatnika.
 Dodano lokalny podgląd raportu e-ZLA XML opisany poniżej.
 
@@ -31,13 +30,11 @@ nie jest równoznaczne z przyjęciem przez ZUS. Worker odświeża potwierdzenia.
 Lokalna obsługa okien wymaga aktywnej sesji Windows; nie jest zadaniem usługi
 serwerowej bez interaktywnego pulpitu.
 
-**e-ZLA:** pobranie gotowego raportu XML z konta eZUS z właściwymi uprawnieniami,
-rozpoznanie firmy i pracownika, wskazanie przypisanej bazy Enovy i uruchomienie
-istniejącego importera Enovy. Dziennik powinien rozróżniać pobranie, kolejkę,
-ukończony import oraz brak dopasowania/błąd. Ponowne pobranie nie może tworzyć
-duplikatów. Sposób traktowania korekt i anulowań musi odpowiadać formatowi raportu
-i zachowaniu importera. Samo uruchomienie importu nie potwierdza dodania nieobecności.
-Nie należy zastępować importera bezpośrednim zapisem do tabel Enovy.
+**e-ZLA.** W otwartej bazie firmy w Enovie uruchom ręcznie
+[dodatek Biuro e-ZLA](../addons/enova/README.md). Sprawdź podgląd i powtórz
+czynność z wyłączoną opcją **Tylko podgląd**, aby zapisać nieobecności.
+Wyniki sprawdzisz w **Kadry → Sprawdzanie → e-ZLA** w kolumnie **Import w enova**.
+Korekty i anulowania wymagają osobnego sprawdzenia.
 
 ## Potrzebne do działającego adaptera
 

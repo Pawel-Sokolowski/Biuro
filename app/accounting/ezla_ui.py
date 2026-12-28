@@ -44,9 +44,10 @@ class EzlaPreviewPanel(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         layout.addWidget(self.table)
         note = QLabel('Zestawienie raportów pobranych przez worker ZUS oraz lokalnie wczytanych XML. '
-                      'Raporty z ZUS są zapisane w bazie w postaci zaszyfrowanej; lokalne XML nie są zapisywane. '
-                      'Import wykonuje dodatek Biuro e-ZLA w enova, ręcznie lub przez Harmonogram Zadań. '
-                      'Potwierdzenie pojawia się po zapisaniu lub sprawdzeniu nieobecności przez dodatek. '
+                      'Biuro szyfruje raporty z ZUS w bazie. Lokalne pliki XML służą tylko do podglądu. '
+                      'Import uruchamiasz ręcznie na liście pracowników w Enovie przez '
+                      'Czynności → Biuro → e-ZLA — pobierz i sprawdź. '
+                      'Dodatek wysyła potwierdzenia po imporcie z wyłączoną opcją „Tylko podgląd”. '
                       'Anulowania i korekty wymagają odrębnej obsługi.')
         note.setWordWrap(True)
         layout.addWidget(note)

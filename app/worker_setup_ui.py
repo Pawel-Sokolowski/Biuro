@@ -183,7 +183,7 @@ class WorkerSetupWindow(QMainWindow):
                              '2. W zakładce Zadania wybierz usługi, odstępy i włącz worker.\n'
                              '3. Sprawdź konfigurację i zainstaluj autostart.\n'
                              'Ustawienia usług są wspólne z programem na komputerach pracowników. '
-                             'Import e-ZLA do Enovy nie jest jeszcze podłączony.')
+                             'Worker pobiera e-ZLA z ZUS do Biuro. Import do Enovy uruchamiasz ręcznie w dodatku Biuro e-ZLA.')
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)

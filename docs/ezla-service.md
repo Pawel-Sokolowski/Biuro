@@ -55,13 +55,29 @@ nie usuwa wcześniejszych raportów. W zestawieniu widać błąd i ostatnie popr
 sprawdzenie. Kod 101 dotyczy loginu/hasła usługi/NIP, a błąd odczytu ZIP może
 wskazywać inne hasło szyfrowania. Brak raportów nie potwierdza braku zwolnień.
 
+## Powiadomienia dla kadrowej
+
+Po zapisaniu nowego raportu zawierającego zwolnienia w menu **Powiadomienia**
+pojawia się wpis, np. `Ezla - Alfa - 02.12.2026`. Data oznacza dzień wygenerowania
+raportu przez ZUS. Raporty tej samej firmy z jednego dnia mają wspólny wpis.
+Lista obejmuje do 100 najnowszych wpisów z ostatnich 30 dni.
+
+Wpis widzi tylko aktywna osoba przypisana w polu **Kadrowa** w kartotece firmy,
+jeśli ma dostęp do **Sprawdzania**. Uprawnienia administratora nie wystarczą.
+Po zmianie przypisania lista aktualizuje się przy kolejnym odświeżeniu.
+Kliknięcie otwiera **Kadry → Sprawdzanie → e-ZLA** dla właściwej firmy i miesiąca.
+Otwarcie powiadomienia nie zapisuje nieobecności w Enovie.
+
 ## Import do Enovy
 
-Worker Biuro pobiera i zapisuje raporty. Dodatek Enovy pobiera je z serwera
-Biuro przez HTTPS, dopasowuje pracowników według PESEL-u i zapisuje nieobecności
-w bazie firmy. Po zapisie wysyła potwierdzenie do Biuro. Kolumna **Import w enova**
-w **Kadry → Sprawdzanie → e-ZLA** pokazuje wynik dla dokumentu.
-[Instalacja dodatku i Harmonogram Zadań Enovy](../addons/enova/README.md)
+Worker Biuro automatycznie pobiera raporty z ZUS i zapisuje je w Biuro.
+**Import do Enovy uruchamiasz ręcznie.** Na liście pracowników wybierz
+**Czynności → Biuro → e-ZLA — pobierz i sprawdź**. Dodatek pobierze raporty przez
+HTTPS i dopasuje pracowników według PESEL-u. Domyślnie działa w trybie podglądu.
+Aby zapisać nieobecności, powtórz czynność z wyłączoną opcją **Tylko podgląd**.
+Po zapisie dodatek wysyła potwierdzenia do Biuro. Wynik dla dokumentu znajdziesz
+w kolumnie **Import w enova** w **Kadry → Sprawdzanie → e-ZLA**.
+[Instalacja dodatku i wyłączenie starszych harmonogramów](../addons/enova/README.md)
 
 Nie wykonano rzeczywistego połączenia do ZUS z danymi biura podczas prac nad kodem.
 Przewidziano test z poziomu ustawień aplikacji. Testy transportu, ZIP/AES, zapisu,

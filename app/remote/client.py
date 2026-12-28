@@ -28,7 +28,9 @@ def normalize_server(value):
     parsed = urlsplit(value)
     if parsed.scheme not in ('https','http') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise ValueError('Podaj adres serwera biura, bez loginu i hasła.')
-    return value
+    # Keep paths and hostnames intact, but use the parser's lower-case scheme
+    # for transport selection, the HTTP opt-in check and session lookup.
+    return parsed.geturl()
 
 
 def allow_plain_http():

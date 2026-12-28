@@ -9,6 +9,15 @@ class PlainHttpSwitchTests(unittest.TestCase):
     def test_https_remains_the_default_for_a_bare_address(self):
         self.assertEqual(normalize_server('serwer.biura:8443'), 'https://serwer.biura:8443')
 
+    def test_transport_checks_use_a_canonical_scheme_and_preserve_the_path(self):
+        with self.assertRaises(ValueError):
+            OfficeClient('HtTp://biuro.example:8443', plain_http=False)
+        allowed = OfficeClient('HtTp://biuro.example:8443', plain_http=True)
+        self.assertEqual(allowed.server, 'http://biuro.example:8443')
+        secure = OfficeClient('HTTPS://biuro.example:8443/Office/', plain_http=False)
+        self.assertEqual(secure.server, 'https://biuro.example:8443/Office')
+        self.assertTrue(secure.verify)
+
     def test_http_address_is_rejected_without_the_switch(self):
         with mock.patch.dict('os.environ', {'BIO_ALLOW_PLAIN_HTTP': ''}):
             with self.assertRaises(ValueError):

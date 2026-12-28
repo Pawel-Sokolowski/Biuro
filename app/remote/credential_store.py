@@ -4,6 +4,8 @@ from ctypes import wintypes
 import hashlib
 import os
 
+ERROR_NOT_FOUND = 1168
+
 
 class Credential(ctypes.Structure):
     _fields_ = [('Flags',wintypes.DWORD),('Type',wintypes.DWORD),('TargetName',wintypes.LPWSTR),
@@ -29,7 +31,7 @@ def read_named(name):
     api.CredReadW.argtypes = [wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD,ctypes.POINTER(ctypes.POINTER(Credential))]
     api.CredReadW.restype = wintypes.BOOL
     if not api.CredReadW(name,1,0,ctypes.byref(pointer)):
-        if ctypes.get_last_error() == 1168:
+        if ctypes.get_last_error() == ERROR_NOT_FOUND:
             return None
         raise ctypes.WinError(ctypes.get_last_error())
     try:
@@ -66,4 +68,8 @@ def delete_named(name):
     if os.name == 'nt':
         api = ctypes.WinDLL('advapi32',use_last_error=True)
         api.CredDeleteW.argtypes = [wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD]
-        api.CredDeleteW(name,1,0)
+        api.CredDeleteW.restype = wintypes.BOOL
+        if not api.CredDeleteW(name, 1, 0):
+            error = ctypes.get_last_error()
+            if error != ERROR_NOT_FOUND:
+                raise ctypes.WinError(error)

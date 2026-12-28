@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import QApplication
 
 from app.companies.company_names import company_display_name
 from app.db.dao_companies import get_companies_filtered, list_companies, save_partner
+from app.db.dao_conn import get_conn
 from app.db.dao_invoices import create_manual_invoice, get_invoice_by_id
 from app.db.dao_tasks import list_tasks, list_tasks_for_timer, save_task
 from tests.base import DbTestCase
@@ -26,6 +27,15 @@ class CompanyDisplayNamesTests(DbTestCase):
         self.assertEqual((rows[0]['nazwa'], rows[0]['nazwa_skrocona']), (self.full, self.short))
         self.assertIn(self.company_id, {r['id'] for r in get_companies_filtered('Kowalski Jan', 'Wszystkie', None, 1)})
         self.assertEqual(company_display_name({'nazwa': 'Full', 'nazwa_skrocona': '  '}), 'Full')
+
+    def test_pasted_nip_matches_across_formats_and_keeps_the_status_filter(self):
+        company = self.make_company("Przykład", nip="1234563218")
+        for query in ("PL 123-456-32-18", "123 456 32 18", "123456"):
+            self.assertEqual([row["id"] for row in get_companies_filtered(query, "Aktywne", None, 1)], [company])
+        self.assertEqual(get_companies_filtered("PL 123-456-32-18", "Archiwalne", None, 1), [])
+        with get_conn() as conn:
+            conn.execute("UPDATE firmy SET nip='PL 123-456-32-18' WHERE id=%s", (company,))
+        self.assertEqual([row["id"] for row in get_companies_filtered("1234563218", "Wszystkie", None, 1)], [company])
 
     def test_task_picker_and_task_timer_labels_use_short_name(self):
         from app.tasks.tasks_ui import TaskDialog
@@ -57,7 +67,6 @@ class CompanyDisplayNamesTests(DbTestCase):
         self.assertEqual(dialog.company.itemText(dialog.company.findData(self.company_id)), self.short)
 
     def test_year_end_rows_use_the_current_short_name_for_an_existing_snapshot(self):
-        from app.db.dao_conn import get_conn
         from app.db.dao_year_end import list_year_end
 
         list_year_end(2025)

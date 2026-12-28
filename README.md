@@ -2,7 +2,7 @@
 
 Biuro to aplikacja Windows dla biura rachunkowego. Pracownicy obsługują klientów, rozliczenia, kadry, faktury i pocztę w jednym oknie. Wspólna usługa Biuro łączy stanowiska przez HTTPS z PostgreSQL i uruchamia zadania integracyjne w tle.
 
-[Instalacja i aktualizacja](#instalacja-i-aktualizacja) · [Integracje](#integracje-i-automatyzacja) · [Transfer KEDU](#transfer-kedu) · [Instrukcja modułów](docs/user-guide.md)
+[Instalacja i aktualizacja](#instalacja-i-aktualizacja) · [Integracje](#integracje-i-automatyzacja) · [Import e-ZLA do Enovy](#import-e-zla-do-enovy) · [Instrukcja modułów](docs/user-guide.md)
 
 ## Widok miesięczny
 
@@ -36,20 +36,12 @@ Zrzuty pochodzą z Biuro uruchomionego na fikcyjnych danych. Kliknij obraz, żeb
 - **Płatnik i e-ZLA.** Sprawdzanie obsługuje m.in. DRA, RCA, zgłoszenia i roczne IWA oraz ZSWA. Administrator może zatwierdzić powiązania kartotek, a zakres roczny ustawić dla firmy i jej wspólników. [Płatnik](docs/platnik/README.md) · [e-ZLA](docs/ezla-service.md) · [Deklaracje roczne](docs/annual-declarations.md)
 - **Poczta i przypomnienia.** Biuro synchronizuje skrzynki i przypisania wiadomości. Dokumenty do dostarczenia oraz nierozliczone faktury można objąć przypomnieniami, a czynności planować w zadaniach i kalendarzu. [Poczta i powiadomienia](docs/user-guide.md#poczta-i-powiadomienia) · [Automatyczne przypomnienia](docs/automatic-email-reminders.md)
 
-### Transfer KEDU
+### Import e-ZLA do Enovy
 
-1. Na VM Enovy uruchom `Biuro-KEDU-Enova-Setup.exe` dla enova365 2512.11.13. Na VM Płatnika uruchom `Biuro-KEDU-Platnik-Setup.exe` na koncie Windows operatora. [Instalatory KEDU z GitHub Actions](https://github.com/Pawel-Sokolowski/Biuro/actions/workflows/kedu.yml)
-2. W obu instalatorach podaj tę samą ścieżkę UNC udziału SMB i ustaw ją na workerze Biuro w `BIO_KEDU_ROUTE_SHARE`. Worker zapisuje na udziale mapowanie `routes.json`. [Konfiguracja udziału](docs/kedu-transfer.md#wspólny-udział-i-rozpoznawanie-płatników)
-3. W bazie głównej Enovy otwórz **Opcje → Systemowe → Praca na wielu bazach → Bazy danych**. Zaznacz bazy firm i wybierz **Czynności → Biuro → KEDU — zainstaluj harmonogram w wybranych bazach**. Podaj instancję HZ i godzinę. Opcja **Włącz nowe harmonogramy** planuje pierwszy eksport na następny dzień. [Konfiguracja Harmonogramu Zadań](docs/kedu-transfer.md#zbiorcze-utworzenie-harmonogramów)
+Worker Biuro pobiera raporty e-ZLA z ZUS i przechowuje je w bazie Biuro. Dodatek dla enova365 2512.11.13 pobiera raporty danej firmy przez HTTPS z serwera Biuro i zapisuje nieobecności w Enovie. Wynik wraca do kolumny **Import w enova** w **Kadry → Sprawdzanie → e-ZLA**.
 
-Enova eksportuje zatwierdzone zestawy w formacie KEDU 5.7. Skrzynka wskazuje kartotekę według NIP-u z DRA. Przy spółce cywilnej zestawy wspólników i samej spółki mogą pochodzić z jednej bazy Enovy i trafić do odrębnych kartotek Płatnika. [Instrukcja importu i potwierdzania](docs/kedu-transfer.md#płatnik-vm)
-
-| Zestaw za listopad 2026 | Katalog na udziale SMB |
-| --- | --- |
-| Oczekuje na import | `1.DO PŁATNIKA/2026/2026.11/` |
-| Operator potwierdził import do Płatnika | `1.DO PŁATNIKA/2026/2026.11/wprowadzone/` |
-
-Rok i miesiąc katalogu wynikają z okresu deklaracji. Przy aktualizacji najpierw zaktualizuj skrzynkę Płatnika, a potem dodatek Enovy. [Pełna instrukcja transferu KEDU](docs/kedu-transfer.md)
+1. W Biuro skonfiguruj **Ustawienia → ZUS — e-ZLA** i włącz zadanie pobierania raportów. [Konfiguracja pobierania raportów](docs/ezla-service.md#konfiguracja-w-biuro)
+2. Na VM Enovy wgraj `Biuro.Ezla.dll` i `Biuro.Ezla.UI.dll` do katalogu dodatków. Na liście pracowników wybierz **Czynności → Biuro → e-ZLA — pobierz i sprawdź**. Import można uruchamiać także przez Harmonogram Zadań Enovy. [Paczka dodatku](https://github.com/Pawel-Sokolowski/Biuro/actions/workflows/enova-addon.yml) · [Instrukcja instalacji i harmonogramu](addons/enova/README.md)
 
 ### Rozliczanie faktur z wyciągiem MT940
 

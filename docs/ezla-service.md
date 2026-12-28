@@ -17,7 +17,8 @@ raporty; ich generowanie i zakres muszą być wcześniej ustawione w ZUS.
    komputera, uwzględnia bieżące pola i nie zapisuje pobranych raportów.
    Jeżeli ZUS nie zwróci żadnego raportu, test potwierdza połączenie, ale nie hasło ZIP.
 6. W **Worker w tle** włącza zadania i pozycję **Pobieranie raportów e-ZLA z ZUS**.
-   Domyślny odstęp to godzina; można ustawić własny, w tym 86400 s dla raz na dobę.
+   Worker rozpoczyna tygodniowy przebieg w poniedziałek o ustawionej godzinie
+   i ponawia zgłoszone błędy przy kolejnych sprawdzeniach.
    **Pobierz teraz** na stronie e-ZLA uruchamia zapisany zakres firm bez oczekiwania
    na worker. Nie używa niezapisanych pól formularza.
 7. **Kadry → Sprawdzanie → Raport: e-ZLA → Odśwież** pokazuje raporty na każdym
@@ -54,12 +55,13 @@ nie usuwa wcześniejszych raportów. W zestawieniu widać błąd i ostatnie popr
 sprawdzenie. Kod 101 dotyczy loginu/hasła usługi/NIP, a błąd odczytu ZIP może
 wskazywać inne hasło szyfrowania. Brak raportów nie potwierdza braku zwolnień.
 
-## Zakres
+## Import do Enovy
 
-To automatyczne pobieranie i wspólne zestawienie. Nie zapisuje nieobecności do
-Enovy, nie dopasowuje pracowników do jej kartoteki i nie wysyła dokumentów ZUS.
-Podłączenie importera Enovy i sterowanie podpisywaniem w Płatniku są osobnymi
-adapterami wymagającymi dopasowania faktycznych okien lub obsługiwanego interfejsu.
+Worker Biuro pobiera i zapisuje raporty. Dodatek Enovy pobiera je z serwera
+Biuro przez HTTPS, dopasowuje pracowników według PESEL-u i zapisuje nieobecności
+w bazie firmy. Po zapisie wysyła potwierdzenie do Biuro. Kolumna **Import w enova**
+w **Kadry → Sprawdzanie → e-ZLA** pokazuje wynik dla dokumentu.
+[Instalacja dodatku i Harmonogram Zadań Enovy](../addons/enova/README.md)
 
 Nie wykonano rzeczywistego połączenia do ZUS z danymi biura podczas prac nad kodem.
 Przewidziano test z poziomu ustawień aplikacji. Testy transportu, ZIP/AES, zapisu,
@@ -124,4 +126,3 @@ powiązania z dokumentem pierwotnym. Nie tworzymy z nich zwykłych nieobecności
 Jeśli ZUS zwraca tylko liczbę ZLA/K bez szczegółów, raport wymaga sprawdzenia;
 w raporcie cyklicznym PUE/eZUS trzeba włączyć dołączanie ZLA/K w formie XML.
 Oryginalny raport jest nadal zachowywany w postaci zaszyfrowanej, bez modyfikacji.
-Import do Enovy pozostaje niepodłączony.

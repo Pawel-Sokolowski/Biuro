@@ -211,14 +211,6 @@ def platnik_job(stop=None):
             results[name] = job()
         except Exception as error:
             failed.append(name + ': ' + (str(error) if isinstance(error, (PlatnikSqlError, ValueError)) else 'Odczyt nie powiódł się'))
-    if (share := os.getenv('BIO_KEDU_ROUTE_SHARE')) and (stop is None or not stop.is_set()):
-        from app.integrations.platnik.kedu_routes import publish
-
-        try:
-            results['kedu_routes'] = publish(Path(share))
-        except (OSError, ValueError, PlatnikSqlError) as error:
-            logger.warning('kedu_route_publish_failed error_type=%s', type(error).__name__)
-            failed.append('KEDU: nie udało się odświeżyć mapowania.')
     if failed:
         raise RuntimeError('Nieukończone odczyty Płatnika: ' + ', '.join(failed))
     if any(run.get('insurance_registry_errors') or run.get('declaration_link_errors')

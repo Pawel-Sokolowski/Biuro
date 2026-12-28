@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<DataForm xmlns="http://www.enova.pl/schema/form.xsd" DataType="Biuro.Kedu.BulkScheduleParameters,Biuro.Kedu" Priority="0">
-  <Page Name="BiuroKeduBulkSchedule" CaptionHtml="Harmonogram eksportu KEDU dla wybranych baz" DataContext="{DataSource}">
-    <Field CaptionHtml="Instancja HZ" EditValue="{Instance}" Width="35" />
-    <Field CaptionHtml="Codziennie o godzinie" EditValue="{Time}" />
-    <Field CaptionHtml="Włącz nowe harmonogramy" EditValue="{EnableOnCreate}" />
-  </Page>
-</DataForm>

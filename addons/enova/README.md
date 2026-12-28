@@ -2,7 +2,7 @@
 
 Dodatek pobiera e-ZLA zapisane przez worker Biuro i tworzy nieobecności przez oficjalny model biznesowy Sonety. Biblioteki są przypięte do **2512.11.13 / .NET 8**. Paczka z GitHub Actions zawiera wyłącznie `Biuro.Ezla.dll`, `Biuro.Ezla.UI.dll` i tę instrukcję. Nie zawiera bibliotek uruchomieniowych Sonety, schematów klientów, konfiguracji ani kluczy.
 
-Wymaga serwera HTTPS Biuro z endpointem `/api/v1/enova/ezla` (zmiany usługi serwerowej z PR #102 i dodatek z tego PR), skonfigurowanego pobierania e-ZLA w workerze Biuro i konta Biuro z dostępem do Sprawdzania oraz prawem eksportu danych. Klucz szyfrujący, dane ZUS i dane SQL pozostają na serwerze Biuro. Dodatek otrzymuje wyłącznie uwierzytelnioną, czasową sesję oraz raporty wskazanej firmy.
+Wymaga serwera HTTPS Biuro z endpointem `/api/v1/enova/ezla`, skonfigurowanego pobierania e-ZLA w workerze Biuro i konta Biuro z dostępem do Sprawdzania oraz prawem eksportu danych. Klucz szyfrujący, dane ZUS i dane SQL pozostają na serwerze Biuro. Dodatek otrzymuje wyłącznie uwierzytelnioną, czasową sesję oraz raporty wskazanej firmy.
 
 ## Instalacja i podgląd
 
@@ -19,7 +19,7 @@ Licencja HZ i działająca usługa SonetaServer pozwalają uruchamiać import be
 
 1. Na komputerze usługi HZ skonfiguruj lokalne zmienne środowiska dla jej tożsamości: `BIURO_EZLA_URL`, `BIURO_EZLA_EMAIL`, `BIURO_EZLA_PASSWORD`; opcjonalnie `BIURO_EZLA_DEFINITION` (domyślnie `Zwolnienie chorobowe`). Użyj osobnego, ograniczonego konta Biuro. Nie wpisuj hasła do definicji zadania, repozytorium ani skryptu przesyłanego pocztą. Zmiana/dezaktywacja konta odbiera dostęp. Zrestartuj usługę po zmianie jej środowiska. Administrator systemu tego hosta może odczytać jego lokalne poświadczenia.
 2. Jako administrator enova wybierz **Czynności → Biuro → e-ZLA — zainstaluj harmonogram**. Wskaż nazwę **jednej istniejącej instancji HZ** i godzinę, np. 06:00. Instalator tworzy zadanie globalne z `[AutoAction]` i dzienny harmonogram od następnego dnia, początkowo wyłączony. Nie zmienia istniejącego zadania przy ponownym uruchomieniu instalatora.
-3. Po udanym podglądzie włącz utworzony harmonogram w Opcjach enova. Usługa i jej operator muszą mieć uprawnienia do odczytu pracowników oraz dodawania nieobecności. Jedna wskazana instancja HZ zapobiega zbędnym równoległym pobraniom. Blokada systemowa obejmuje jeden host; stałe GUID-y nieobecności dają dodatkową ochronę przed równoczesnym dodaniem tego samego odcinka z dwóch hostów (konflikt zapisu wymaga ponowienia).
+3. Po udanym podglądzie włącz harmonogram w Opcjach enova i użyj **Uruchom harmonogramy** na definicji zadania. Sprawdź pierwsze wywołanie w kolejce HZ. Usługa i jej operator muszą mieć uprawnienia do odczytu pracowników oraz dodawania nieobecności. Jedna wskazana instancja HZ zapobiega zbędnym równoległym pobraniom. Blokada systemowa obejmuje jeden host; stałe GUID-y nieobecności dają dodatkową ochronę przed równoczesnym dodaniem tego samego odcinka z dwóch hostów (konflikt zapisu wymaga ponowienia).
 4. Ustaw pobieranie raportów workera Biuro wcześniej niż import HZ. HZ przetwarza bieżący i dwa poprzednie miesiące oraz raporty wymagające wyjaśnienia. Dla starszych zaległości użyj importu ręcznego. Raporty są stronicowane, sumy SHA-256 weryfikowane, całość jest pobierana przed zmianami w enova.
 
 Po zapisaniu nieobecności dodatek przekazuje potwierdzenia do **Kadry → Sprawdzanie → e-ZLA**.
@@ -40,6 +40,6 @@ Punkt wejścia dla własnej istniejącej definicji HZ: `Biuro.Ezla.EzlaJob.Run(S
 
 ## Weryfikacja
 
-Build oraz testy parsera/reguł są uruchamiane **wyłącznie w GitHub Actions**. Testy używają syntetycznych raportów; nie używają prywatnych schematów ani bazy klienta. Dodatkowe testy usługi Biuro sprawdzają uwierzytelnienie, uprawnienia, izolację firm, integralność raportów i statusy anulowania. Operacje na rzeczywistej bazie, konfiguracja definicji zwolnień i wykonanie HZ wymagają odbioru na instalacji enova 2512.11.13.
+GitHub Actions buduje dodatek i uruchamia testy parsera oraz reguł importu na syntetycznych raportach. Testy usługi Biuro sprawdzają uwierzytelnienie, uprawnienia, izolację firm, integralność raportów i statusy anulowania. Operacje na rzeczywistej bazie, konfiguracja definicji zwolnień i wykonanie HZ wymagają odbioru na instalacji enova 2512.11.13.
 
 Źródła: [oficjalne wskazówki programistyczne Soneta](https://github.com/soneta/soneta-erp-skills/blob/main/skills/programming/SKILL.md), [bezpieczny kod](https://github.com/soneta/soneta-erp-skills/blob/main/skills/programming/references/safe-code.md), [harmonogram](https://github.com/soneta/soneta-erp-skills/blob/main/skills/programming/references/domeny/workflow/WORKFLOW09-automatyzacja.md), [biblioteki 2512.11.13](https://www.nuget.org/packages/Soneta.Products.Modules/2512.11.13).

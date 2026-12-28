@@ -30,6 +30,7 @@ from app.db.dao_companies import list_companies
 from app.db.dao_employees import list_employees
 from app.db.dao_tasks import TASK_STATUSES, delete_tasks, list_tasks, save_task, set_tasks_status
 from app.utils.background import TaskRunner
+from app.utils.tooltips import plain_tooltip
 from app.utils.table_sorting import SortableItem, apply_header_sort, enable_header_sort
 
 logger = logging.getLogger(__name__)
@@ -230,10 +231,10 @@ class TasksPage(QWidget):
         self._task_scope = status, employee_id
         self._render_tasks(rows)
 
-    def _refresh_tasks_async(self):
+    def _refresh_tasks_async(self, focus_id=None):
         scope = self.status_filter.currentData(), self.assignee_filter.currentData()
         actor = self.pracownik_id
-        if scope != self._task_scope:
+        if scope != self._task_scope or focus_id is not None:
             self._task_scope = scope
             self._task_rows = None
             self.table.setRowCount(0)
@@ -245,9 +246,15 @@ class TasksPage(QWidget):
             self._load_status.show()
             logger.warning("Nie można wczytać zadań: %s", exc)
 
+        def loaded(rows):
+            self._render_tasks(rows)
+            if focus_id is not None and not self._select_task(focus_id):
+                self._load_status.setText("Zadania nie ma już na liście Twoich otwartych zadań.")
+                self._load_status.show()
+
         self._task_reads.submit(
             lambda: list_tasks(status=scope[0], pracownik_id=scope[1], viewer_id=actor),
-            self._render_tasks, failed, key=scope,
+            loaded, failed, key=scope,
         )
 
     def _render_tasks(self, rows):
@@ -268,19 +275,33 @@ class TasksPage(QWidget):
             ]
             for col, value in enumerate(values):
                 item = SortableItem(str(value))
-                item.setToolTip(str(value))
+                item.setToolTip(plain_tooltip(str(value)))
                 if col == 0:
                     item.setData(Qt.ItemDataRole.UserRole, task["id"])
                 self.table.setItem(row, col, item)
         apply_header_sort(self.table)
         self.table.resizeRowsToContents()
 
-    def show_assignment_notification(self, task_id):
+    def _set_my_filters(self, status):
         with QSignalBlocker(self.tabs), QSignalBlocker(self.status_filter), QSignalBlocker(self.assignee_filter):
             self.tabs.setCurrentIndex(0)
-            self.status_filter.setCurrentIndex(self.status_filter.findData(None))
+            self.status_filter.setCurrentIndex(self.status_filter.findData(status))
             self.assignee_filter.setCurrentIndex(max(0, self.assignee_filter.findData(self.pracownik_id)))
+
+    def show_my_open_tasks(self, task_id=None):
+        self._set_my_filters(("Nowe", "W toku"))
+        self._refresh_tasks_async(task_id)
+        self._load_reference_data_async()
+
+    def show_assignment_notification(self, task_id):
+        self._set_my_filters(None)
         self._refresh()
+        if self._select_task(task_id):
+            return True
+        QMessageBox.information(self, "Powiadomienie", "Zadanie nie jest już Tobie przypisane lub zostało usunięte.")
+        return False
+
+    def _select_task(self, task_id):
         for row in range(self.table.rowCount()):
             item = self.table.item(row, 0)
             if item and item.data(Qt.ItemDataRole.UserRole) == task_id:
@@ -289,7 +310,6 @@ class TasksPage(QWidget):
                 self.table.scrollToItem(self.table.item(row, 0))
                 self.table.setFocus()
                 return True
-        QMessageBox.information(self, "Powiadomienie", "Zadanie nie jest już Tobie przypisane lub zostało usunięte.")
         return False
 
     def _selected_id(self) -> Optional[int]:

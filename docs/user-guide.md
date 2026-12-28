@@ -2,6 +2,27 @@
 
 Aktualne wymagania, instalację stanowiska i konfigurację serwera opisuje [README](../README.md).
 
+## Pulpit i szybkie wyszukiwanie
+
+Na ekranie logowania przytrzymaj **Pokaż**, aby sprawdzić wpisane hasło.
+Po zwolnieniu przycisku hasło znów będzie ukryte.
+
+Na **Pulpicie** kliknij **Aktywne firmy**, **Nieprzeczytane e-maile** lub
+**Moje otwarte zadania**, aby przejść do odpowiedniego modułu. Licznik poczty
+uwzględnia te same widoczne foldery co karta **E-mail**.
+
+Kliknij dwukrotnie zadanie, wydarzenie lub firmę na liście albo zaznacz
+pozycję i naciśnij **Enter**. Wybranie firmy z listy **Firmy bez dokumentów**
+otwiera **Księgowość → Widok miesięczny** z filtrem brakujących dokumentów
+za miesiąc widoczny na pulpicie. Skróty działają w ramach Twoich uprawnień.
+
+W module **Klienci → Firmy** naciśnij **Ctrl+F** i wpisz nazwę firmy lub NIP.
+Pełny NIP możesz wkleić ze spacjami, łącznikami lub prefiksem PL.
+Wyniki pojawią się po krótkiej przerwie w pisaniu. **Enter** uruchamia
+wyszukiwanie od razu. Naciśnij **↓**, aby zaznaczyć pierwszy wynik, a potem
+**Enter**, aby otworzyć kartę firmy. **Wyczyść filtry** usuwa tekst
+wyszukiwania i przywraca wszystkie statusy.
+
 ## Kopie zapasowe
 
 Program czyta logi kopii z pliku lub z konta systemowego. W poczcie rozpoznaje log Cobian w treści i w załącznikach tekstowych. Worker zapisuje daty udanych kopii po synchronizacji konta. Datę bazy odczytuje z nazwy pliku, np. `Firma_20261021.BAK`.
@@ -52,6 +73,8 @@ i płatnościach w **Ustawienia → Automatyczne e-maile**. Szczegóły:
 
 Przycisk **Powiadomienia** w nagłówku pokazuje przypisane e-maile i otwarte
 zadania. Kliknięcie przenosi do wiadomości lub zaznacza zadanie na liście.
+Tylko kadrowa przypisana do firmy z dostępem do **Sprawdzania** otrzymuje też
+[powiadomienia o nowych raportach e-ZLA](ezla-service.md#powiadomienia-dla-kadrowej).
 Stan odczytania powiadomień jest zapisywany dla użytkownika na tym komputerze;
 oznaczenie powiadomienia jako odczytane nie kończy zadania ani nie oznacza
 wiadomości e-mail jako przeczytanej.

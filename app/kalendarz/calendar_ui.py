@@ -23,6 +23,7 @@ from app.kalendarz.caldav_identity import split_remote_key
 from app.utils.background import CommandRunner,TaskRunner
 from app.utils.view_state import preserve_view_state, reconcile_list
 
+EVENT_UNAVAILABLE = "Nie widać wydarzenia. Sprawdź filtry lub odśwież kalendarz."
 DT_FORMAT = "yyyy-MM-ddTHH:mm"
 
 
@@ -272,6 +273,7 @@ class CalendarPage(QWidget):
         self._snapshot_reads = TaskRunner(self)
         self._snapshot_key = None
         self._pending_snapshot_key = None
+        self._pending_event = None
         self._snapshot_events = []
         self._source_entries = [('Lokalne (import ICS)','lokalne')]
         self.anchor = date.today()
@@ -468,6 +470,14 @@ class CalendarPage(QWidget):
     def _go_today(self):
         self._goto(date.today())
 
+    def show_event(self, event_id: int, start: str):
+        """Select after the day has loaded, without opening an editor or changing filters."""
+        day = date.fromisoformat(start[:10])
+        self.tree.setCurrentItem(None)
+        self._pending_event = (day, event_id)
+        self._snapshot_key = None
+        self._goto(day)
+
     def _goto(self, d: date):
         self.anchor = d
         self.calendar.blockSignals(True)
@@ -551,9 +561,10 @@ class CalendarPage(QWidget):
             self._snapshot_events = snapshot['events']
             self._source_entries = snapshot['sources']
             self._fill_calendar_list(entries=self._source_entries)
-            self._render_calendar()
             self.status.setText('')
+            self._render_calendar()
         def failed(error):
+            self._pending_event = None
             self._pending_snapshot_key = None
             from app.remote.secrets import safe_error
             import logging
@@ -582,6 +593,17 @@ class CalendarPage(QWidget):
         if weeks:
             self._fill_grid(first, weeks, self._events)
         self._mark_days()
+        if self.status.text() == EVENT_UNAVAILABLE:
+            self.status.clear()
+        if self._pending_event is not None:
+            day, event_id = self._pending_event
+            self._pending_event = None
+            if day == a:
+                if not self._select_event({"id": event_id}):
+                    self.tree.setCurrentItem(None)
+                    self.status.setText(EVENT_UNAVAILABLE)
+                else:
+                    self.tree.setFocus()
 
     @staticmethod
     def _day_events(events: list, day: date) -> list:
@@ -706,12 +728,13 @@ class CalendarPage(QWidget):
         self._cell_clicked(d)
         self._add()
 
-    def _select_event(self, ev: Dict[str, Any]):
+    def _select_event(self, ev: Dict[str, Any]) -> bool:
         for i in range(self.tree.topLevelItemCount()):
             item = self.tree.topLevelItem(i)
             if item.data(0, Qt.ItemDataRole.UserRole)["id"] == ev["id"]:
                 self.tree.setCurrentItem(item)
-                return
+                return True
+        return False
 
     def _mark_days(self, *_):
         fmt = QTextCharFormat()

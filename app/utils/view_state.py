@@ -79,13 +79,14 @@ def preserve_view_state(view, key):
 def reconcile_list(view, records, key, render):
     """Reuse list items, restoring selection and the top record after changes."""
     desired = [key(record) for record in records]
-    if None in desired or len(set(desired)) != len(desired):
+    desired_ids = set(desired)
+    if None in desired_ids or len(desired_ids) != len(desired):
         raise ValueError("List records require unique identities")
     role = Qt.ItemDataRole.UserRole
     with preserve_view_state(view, lambda index: index.data(role)):
         existing = {view.item(i).data(role): view.item(i) for i in range(view.count())}
         for row in range(view.count() - 1, -1, -1):
-            if view.item(row).data(role) not in desired:
+            if view.item(row).data(role) not in desired_ids:
                 view.takeItem(row)
         for position, (record_id, record) in enumerate(zip(desired, records)):
             item = existing.get(record_id)

@@ -1,20 +1,25 @@
 from __future__ import annotations
 
-from PyQt6.QtCore import QThread, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor
+from datetime import date, datetime, timedelta
+import logging
+
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QFontMetrics, QPalette
 from PyQt6.QtWidgets import (
-    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QPushButton,
-    QVBoxLayout, QWidget,
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+    QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
 )
 
 from app.remote.state import client
 from app.security.authorization import allowed_tabs, is_administrator
+from app.utils.tooltips import plain_tooltip
 from app.utils.backup_mail import refresh_backup_log_from_mail
 from app.utils.backup_status import get_backup_status
 from app.db.dao_dashboard import format_duration, format_event_time, get_dashboard_data
-from app.utils.background import TaskRunner
+from app.utils.background import CommandRunner, TaskRunner
+from app.utils.month_names import MONTHS_PL
 from app.utils.view_state import reconcile_list
-import logging
+from app.widgets.navigation_icons import navigation_icon
 
 logger = logging.getLogger(__name__)
 
@@ -22,137 +27,295 @@ REFRESH_INTERVAL_MS = 60_000
 BACKUP_MAIL_INTERVAL_MS = 15 * 60_000
 
 
-class BackupMailWorker(QThread):
-    """Pobiera log kopii z maila poza wątkiem interfejsu."""
+class _AgendaDelegate(QStyledItemDelegate):
+    """Keep the title and date readable without creating widgets per row."""
 
-    done = pyqtSignal(dict)
+    def paint(self, painter, option, index):
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        title, _, detail = str(index.data()).partition("\n")
+        if not detail:
+            return super().paint(painter, option, index)
+        opt.text = ""
+        view = opt.widget
+        view.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, view)
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        font = opt.font
+        rect = opt.rect.adjusted(8, 0, -8, 0)
+        height = opt.fontMetrics.height()
+        rect.setTop(rect.center().y() - height - 1)
+        rect.setHeight(height)
+        # Stylesheets can replace the view's placeholder color with translucent text.
+        for text, color, bold in ((title, opt.palette.text(), True), (detail, QApplication.palette().placeholderText(), False)):
+            font.setBold(bold)
+            painter.setFont(font)
+            painter.setPen((opt.palette.highlightedText() if selected else color).color())
+            elided = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, rect.width())
+            painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided)
+            rect.translate(0, height + 3)
+        painter.restore()
 
-    def __init__(self, parent, *, force=False):
-        super().__init__(parent)
-        self.force = force
 
-    def run(self):
-        try:
-            result = refresh_backup_log_from_mail(force=self.force)
-        except Exception:
-            logger.warning("Nie udało się odczytać logu kopii z poczty.", exc_info=True)
-            result = {"ok": False, "komunikat": "Nie udało się odczytać logu kopii z poczty."}
-        self.done.emit(result)
-
-CARDS = (
-    ("firmy_aktywne", "Aktywne firmy"),
-    ("maile_nieprzeczytane", "Nieprzeczytane e-maile"),
-    ("zadania_otwarte", "Moje zadania"),
-    ("dokumenty_brak", "Brak dokumentów"),
-    ("wyslane_wyniki", "Wysłane wyniki"),
-    ("dokumenty_dostarczone", "Komplet dokumentów"),
+SHORTCUTS = (
+    ("firmy_aktywne", "Aktywne firmy", "Klienci", "Pokaż aktywne firmy"),
+    ("maile_nieprzeczytane", "Nieprzeczytane e-maile", "E-mail", "Otwórz pocztę"),
+    ("zadania_otwarte", "Moje otwarte zadania", "Zadania", "Pokaż moje nowe zadania i zadania w toku"),
 )
 
-CARD_HINTS = {
-    "firmy_aktywne": "Firmy o statusie Aktywne.",
-    "maile_nieprzeczytane": "Nieprzeczytane wiadomości w skrzynkach.",
-    "zadania_otwarte": "Twoje zadania w statusie Nowe lub W toku.",
-    "dokumenty_brak": "Aktywne firmy bez dokumentów za rozliczany miesiąc.",
-    "wyslane_wyniki": "Firmy, którym wysłano już wyniki za rozliczany miesiąc.",
-    "dokumenty_dostarczone": "Aktywne firmy z zaznaczonym kompletem dokumentów w księgowości.",
-}
+
+def _panel():
+    frame = QFrame()
+    frame.setObjectName("dashboardPanel")
+    return frame
+
+
+def _heading(text):
+    label = QLabel(text)
+    label.setObjectName("sectionTitle")
+    return label
 
 
 class DashboardPage(QWidget):
-    """Strona główna: liczniki, zadania, wydarzenia i postęp bieżącego miesiąca."""
+    """Strona główna: liczniki, zadania, wydarzenia i postęp rozliczeń."""
+
+    navigate = pyqtSignal(str, object)
 
     def __init__(self, pracownik_id: int, parent=None, *, defer_load=False):
         super().__init__(parent)
         self.pracownik_id = pracownik_id
         self.cards: dict[str, QLabel] = {}
+        self.shortcuts = {}
+        self._tabs = set()
+        self._month = None
         self._refresh_jobs = TaskRunner(self)
         self._backup_reads = TaskRunner(self)
+        self._backup_commands = CommandRunner(self)
+        self._displayed_entries = {}
         self._backup_mail_notice = ""
-
-        layout = QVBoxLayout(self)
-        header = QHBoxLayout()
-        self.title = QLabel("Pulpit")
-        self.title.setStyleSheet("font-size: 20px; font-weight: bold;")
-        refresh = QPushButton("Odśwież")
-        refresh.clicked.connect(self.refresh_async)
-        header.addWidget(self.title)
-        header.addStretch()
-        self.month_close = QPushButton("Wyjątki miesiąca…")
-        self.month_close.clicked.connect(self._open_month_close)
-        self.month_close.setVisible(bool(set(allowed_tabs(pracownik_id)) & {'Widok miesięczny', 'Sprawdzanie', 'Faktury'}))
-        header.addWidget(self.month_close)
-        header.addWidget(refresh)
-        layout.addLayout(header)
-        self.load_status = QLabel()
-        self.load_status.setWordWrap(True)
-        self.load_status.hide()
-        layout.addWidget(self.load_status)
-
-        grid = QGridLayout()
-        layout.addLayout(grid)
-        for index, (key, caption) in enumerate(CARDS):
-            box = QGroupBox(caption)
-            box_layout = QVBoxLayout(box)
-            value = QLabel("—")
-            value.setStyleSheet("font-size: 26px; font-weight: bold;")
-            value.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            box_layout.addWidget(value)
-            hint = QLabel(CARD_HINTS.get(key, ""))
-            hint.setWordWrap(True)
-            hint.setStyleSheet("color: gray; font-size: 11px;")
-            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            box_layout.addWidget(hint)
-            box.setToolTip(CARD_HINTS.get(key, ""))
-            self.cards[key] = value
-            grid.addWidget(box, index // 3, index % 3)
-
+        self._refreshing = False
+        self._last_update = None
         self.is_admin = is_administrator(pracownik_id)
-        self.backup_box = QGroupBox("Kopie zapasowe baz")
-        backup_layout = QVBoxLayout(self.backup_box)
-        self.backup_label = QLabel()
-        self.backup_label.setWordWrap(True)
-        self.backup_list = QListWidget()
-        self.backup_list.setMaximumHeight(140)
-        self.backup_refresh_btn = QPushButton("Odśwież kopie z maila")
-        self.backup_refresh_btn.clicked.connect(lambda: self.refresh_backup_from_mail(force=True))
-        backup_layout.addWidget(self.backup_label)
-        backup_layout.addWidget(self.backup_list)
-        backup_layout.addWidget(self.backup_refresh_btn)
-        self._backup_worker = None
-        self._mail_checked_once = False
-        self.backup_box.setVisible(self.is_admin)
-        layout.addWidget(self.backup_box)
 
-        self.time_label = QLabel()
-        self.stages_label = QLabel()
-        summary = QHBoxLayout()
-        summary.addWidget(self.time_label)
-        summary.addStretch()
-        summary.addWidget(self.stages_label)
-        layout.addLayout(summary)
-
-        self.tasks = QListWidget()
-        self.events = QListWidget()
-        self.missing = QListWidget()
-        lists = QHBoxLayout()
-        for caption, widget in (
-            ("Najbliższe zadania", self.tasks),
-            ("Wydarzenia (7 dni)", self.events),
-            ("Firmy bez dostarczonych dokumentów", self.missing),
-        ):
-            box = QGroupBox(caption)
-            QVBoxLayout(box).addWidget(widget)
-            lists.addWidget(box)
-        layout.addLayout(lists, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        container = QWidget()
+        scroll.setWidget(container)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(18, 14, 18, 16)
+        layout.setSpacing(14)
+        layout.addLayout(self._build_header())
+        layout.addLayout(self._build_shortcuts())
+        layout.addWidget(self._build_summary())
+        layout.addLayout(self._build_lists(), 1)
+        self.hint = QLabel("Kliknij dwukrotnie pozycję na liście lub naciśnij Enter, aby ją otworzyć.")
+        self.hint.setObjectName("secondaryText")
+        self.hint.hide()
+        layout.addWidget(self.hint)
+        layout.addWidget(self._build_backup())
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(lambda: self.refresh_async() if self.isVisible() else None)
         self._timer.start(REFRESH_INTERVAL_MS)
         self._mail_timer = QTimer(self)
         self._mail_timer.timeout.connect(self.refresh_backup_from_mail)
-        self._mail_timer.start(BACKUP_MAIL_INTERVAL_MS)
+        if self.is_admin:
+            self._mail_timer.start(BACKUP_MAIL_INTERVAL_MS)
         if not defer_load:
+            self.set_available_tabs(allowed_tabs(pracownik_id))
             self.refresh_async() if client() is not None else self.refresh()
+
+    def _build_header(self):
+        header = QHBoxLayout()
+        self.title = QLabel("Pulpit")
+        self.title.setStyleSheet("font-size: 24px; font-weight: 700;")
+        self.time_label = QLabel()
+        self.time_label.setObjectName("secondaryText")
+        self.load_status = QLabel()
+        self.load_status.setObjectName("secondaryText")
+        self.load_status.setWordWrap(True)
+        self.refresh_btn = QPushButton(navigation_icon("Odśwież"), " Odśwież")
+        self.refresh_btn.setObjectName("secondaryButton")
+        self.refresh_btn.clicked.connect(self.refresh_async)
+        header.addWidget(self.title)
+        header.addSpacing(8)
+        header.addWidget(self.time_label)
+        header.addWidget(self.load_status, 1)
+        self.load_status.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+        header.addSpacing(6)
+        self.month_close = QPushButton("Wyjątki miesiąca…")
+        self.month_close.setObjectName("secondaryButton")
+        self.month_close.clicked.connect(self._open_month_close)
+        self.month_close.hide()
+        header.addWidget(self.month_close)
+        header.addWidget(self.refresh_btn)
+        return header
+
+    def _build_shortcuts(self):
+        shortcuts = QHBoxLayout()
+        shortcuts.setSpacing(14)
+        for key, caption, tab, hint in SHORTCUTS:
+            button = QPushButton()
+            button.setObjectName("dashboardShortcut")
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            button.setToolTip(hint)
+            button.setAccessibleName(caption)
+            button.setEnabled(False)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _, name=tab: self.navigate.emit(name, None))
+            row = QGridLayout(button)
+            row.setContentsMargins(16, 12, 16, 12)
+            row.setHorizontalSpacing(10)
+            row.setVerticalSpacing(3)
+            icon = QLabel()
+            icon.setPixmap(navigation_icon(tab, QPalette.ColorRole.HighlightedText).pixmap(24, 24))
+            icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            icon.setObjectName("shortcutIcon")
+            icon.setFixedSize(44, 44)
+            label = QLabel(caption)
+            label.setWordWrap(True)
+            label.setObjectName("secondaryText")
+            value = QLabel("—")
+            value.setStyleSheet("font-size: 24px; font-weight: 700;")
+            row.addWidget(icon, 0, 0, 2, 1)
+            row.addWidget(label, 0, 1, 1, 2)
+            arrow = QLabel("›")
+            arrow.setObjectName("shortcutArrow")
+            row.addWidget(arrow, 0, 3, 2, 1)
+            row.addWidget(value, 1, 1)
+            row.setColumnStretch(1, 1)
+            if tab == "Zadania":
+                self.overdue = QLabel()
+                self.overdue.setObjectName("warningText")
+                row.addWidget(self.overdue, 1, 2)
+            for child in button.findChildren(QLabel):
+                child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.cards[key] = value
+            self.shortcuts[tab] = button
+            shortcuts.addWidget(button, 1)
+        return shortcuts
+
+    def _build_lists(self):
+        lists = QHBoxLayout()
+        lists.setSpacing(14)
+        self.tasks = QListWidget()
+        self.events = QListWidget()
+        self.missing = QListWidget()
+        for view in (self.tasks, self.events):
+            view.setItemDelegate(_AgendaDelegate(view))
+        self._lists = {"Zadania": self.tasks, "Kalendarz": self.events, "Widok miesięczny": self.missing}
+        for tab, caption in (("Zadania", "Najbliższe zadania"), ("Kalendarz", "Wydarzenia · 7 dni"),
+                             ("Widok miesięczny", "Firmy bez dokumentów")):
+            box = _panel()
+            column = QVBoxLayout(box)
+            column.setContentsMargins(8, 12, 8, 8)
+            heading = _heading(caption)
+            heading.setContentsMargins(6, 0, 6, 5)
+            heading.setWordWrap(True)
+            column.addWidget(heading)
+            widget = self._lists[tab]
+            widget.setObjectName("dashboardList")
+            widget.setAccessibleName(caption)
+            widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            widget.setMinimumHeight(98)
+            widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+            widget.itemActivated.connect(lambda item, name=tab: self._activate(name, item))
+            column.addWidget(widget, 1)
+            lists.addWidget(box, 1)
+        return lists
+
+    def _build_backup(self):
+        self.backup_box = _panel()
+        backup_layout = QVBoxLayout(self.backup_box)
+        backup_layout.setContentsMargins(14, 10, 14, 10)
+        backup_header = QHBoxLayout()
+        backup_header.setSpacing(14)
+        backup_header.addWidget(_heading("Kopie zapasowe baz"))
+        self.backup_label = QLabel()
+        self.backup_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.backup_label.setWordWrap(True)
+        self.backup_list = QListWidget()
+        self.backup_list.setAccessibleName("Stan kopii zapasowych")
+        self.backup_list.setMaximumHeight(108)
+        self.backup_list.hide()
+        self.backup_refresh_btn = QPushButton("Odśwież kopie z maila")
+        self.backup_refresh_btn.setObjectName("secondaryButton")
+        self.backup_refresh_btn.clicked.connect(lambda: self.refresh_backup_from_mail(force=True))
+        backup_header.addWidget(self.backup_label, 1)
+        backup_header.addWidget(self.backup_refresh_btn)
+        backup_layout.addLayout(backup_header)
+        backup_layout.addWidget(self.backup_list)
+        self._mail_checked_once = False
+        self.backup_box.setVisible(self.is_admin)
+        return self.backup_box
+
+    def _build_summary(self):
+        panel = _panel()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
+        top = QHBoxLayout()
+        self.period = _heading("Rozliczenie miesiąca")
+        self.stages_label = QLabel()
+        self.stages_label.setObjectName("secondaryText")
+        self.stages_label.setWordWrap(True)
+        self.stages_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+        self.stages_label.setToolTip("Firma może być na różnych etapach w księgowości i kadrach.")
+        top.addWidget(self.period)
+        top.addWidget(self.stages_label, 1)
+        layout.addLayout(top)
+        self.progress = QProgressBar()
+        self.progress.setObjectName("deliveryProgress")
+        self.progress.setAccessibleName("Firmy z kompletem dokumentów")
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(8)
+        layout.addWidget(self.progress)
+        counts = QHBoxLayout()
+        for key, caption in (("dokumenty_dostarczone", "Komplet dokumentów"),
+                             ("dokumenty_brak", "Brak dokumentów"), ("wyslane_wyniki", "Wysłane wyniki")):
+            if counts.count():
+                counts.addStretch()
+            value = _heading("—")
+            self.cards[key] = value
+            counts.addWidget(QLabel(caption))
+            counts.addWidget(value)
+            if key == "dokumenty_dostarczone":
+                self.delivery_total = QLabel()
+                self.delivery_total.setObjectName("secondaryText")
+                counts.addWidget(self.delivery_total)
+        layout.addLayout(counts)
+        return panel
+
+    def set_available_tabs(self, tabs):
+        self._tabs = set(tabs)
+        self.month_close.setVisible(bool(self._tabs.intersection({"Widok miesięczny", "Sprawdzanie", "Faktury"})))
+        for tab, button in self.shortcuts.items():
+            button.setEnabled(tab in self._tabs)
+            button.findChild(QLabel, "shortcutArrow").setVisible(tab in self._tabs)
+        for tab, widget in self._lists.items():
+            widget.setToolTip(f"Otwórz w module: {tab}" if tab in self._tabs else "")
+        self.hint.setVisible(bool(self._tabs.intersection(self._lists)))
+
+    def set_unread_count(self, count):
+        # The mail tab already knows which local folders have been hidden.
+        self.cards["maile_nieprzeczytane"].setText(str(count))
+        self.shortcuts["E-mail"].setAccessibleDescription(str(count))
+
+    def _activate(self, tab, item):
+        key = item.data(Qt.ItemDataRole.UserRole)
+        if tab not in self._tabs or key in (None, "empty"):
+            return
+        if tab == "Widok miesięczny":
+            target = (self._month, key)
+        elif tab == "Kalendarz":
+            target = (key, item.data(Qt.ItemDataRole.UserRole + 1))
+        else:
+            target = key
+        self.navigate.emit(tab, target)
 
     def _open_month_close(self):
         from app.dashboard.month_close_ui import MonthCloseDialog
@@ -167,32 +330,38 @@ class DashboardPage(QWidget):
             self.refresh_backup_from_mail()
 
     def refresh_backup_from_mail(self, *, force=False):
-        if not self.is_admin or (self._backup_worker and self._backup_worker.isRunning()):
+        if not self.is_admin or not self.backup_refresh_btn.isEnabled():
             return
         self.backup_refresh_btn.setEnabled(False)
-        self._backup_worker = BackupMailWorker(self, force=force)
-        self._backup_worker.done.connect(self._backup_mail_done)
-        self._backup_worker.start()
+        self.backup_refresh_btn.setText("Sprawdzanie poczty…")
+        self._backup_reads.invalidate()
+        self._backup_commands.submit(
+            lambda: refresh_backup_log_from_mail(force=force),
+            lambda result: self._backup_mail_done(result, force), self._backup_failed,
+        )
 
-    def _backup_mail_done(self, result):
+    def _backup_mail_done(self, result, manual):
+        self.backup_refresh_btn.setText("Odśwież kopie z maila")
         self.backup_refresh_btn.setEnabled(True)
-        manual = self._backup_worker is not None and self._backup_worker.force
-        self._backup_mail_notice = result.get('komunikat', '') if manual or not result.get('ok') else ''
+        self._backup_mail_notice = result.get("komunikat", "") if manual or not result.get("ok") else ""
         self._refresh_backup()
 
-    def _refresh_backup(self):
-        if not self.is_admin:
-            return
-        if client() is not None:
-            self._backup_reads.submit(get_backup_status,self._render_backup,
-                lambda exc: logger.warning('Nie można odświeżyć statusu kopii: %s',exc),key='backup-status')
-            return
-        self._render_backup(get_backup_status())
+    def _backup_failed(self, error):
+        logger.warning("Nie można odświeżyć statusu kopii: %s", error)
+        self.backup_refresh_btn.setText("Odśwież kopie z maila")
+        self.backup_refresh_btn.setEnabled(True)
+        self.backup_label.setStyleSheet("")
+        self.backup_label.setText("Nie udało się odświeżyć kopii. Spróbuj ponownie.")
 
-    def _render_backup(self,status):
+    def _refresh_backup(self):
+        if not self.is_admin or not self.backup_refresh_btn.isEnabled():
+            return
+        self._backup_reads.submit(get_backup_status, self._render_backup, self._backup_failed, key="backup-status")
+
+    def _render_backup(self, status):
         colors = {"ok": "#1e8449", "nieaktualna": "#c0392b", "blad": "#c0392b"}
         self.backup_label.setText("\n".join(filter(None, (status["komunikat"], self._backup_mail_notice))))
-        self.backup_label.setStyleSheet(f"font-weight: bold; color: {colors.get(status['stan'], '#7f8c8d')};")
+        self.backup_label.setStyleSheet(f"color: {colors.get(status['stan'], 'palette(text)')};")
         entries = []
         for db in status["bazy"]:
             when = db["ostatnia_kopia"]
@@ -205,6 +374,7 @@ class DashboardPage(QWidget):
         def render_backup(item, entry):
             item.setText(entry[1])
             item.setForeground(QColor("#c0392b") if entry[2] != "ok" else self.backup_list.palette().text())
+        self.backup_list.setVisible(bool(entries))
         reconcile_list(self.backup_list, entries, lambda entry: entry[0], render_backup)
 
     def refresh(self):
@@ -216,50 +386,86 @@ class DashboardPage(QWidget):
         self._render_data(data)
 
     def refresh_async(self):
+        if self._refreshing:
+            return
+        self._refreshing = True
+        self.refresh_btn.setEnabled(False)
+        self.load_status.setText("Odświeżanie…")
         actor_id = self.pracownik_id
-        self._refresh_jobs.submit(lambda: get_dashboard_data(actor_id), self._render_data, self._load_failed,
-                                  key='dashboard')
+        self._refresh_jobs.submit(lambda: get_dashboard_data(actor_id), self._render_data, self._load_failed, key="dashboard")
 
     def _load_failed(self, error):
-        logger.warning("Nie można odświeżyć pulpitu: %s", error)
+        self._refreshing = False
+        self.refresh_btn.setEnabled(True)
+        previous = f" Dane z {self._last_update}." if self._last_update else ""
         connection = client()
-        detail = (' Zaktualizuj usługę Biuro na serwerze i zaloguj się ponownie.'
-                  if connection is not None and 'dashboard_date_counts' not in connection.server_features else '')
-        self.load_status.setText('Nie udało się odczytać danych Pulpitu.' + detail)
-        self.load_status.show()
+        if connection is not None and 'dashboard_date_counts' not in connection.server_features:
+            self.load_status.setText("Zaktualizuj usługę Biuro na serwerze i zaloguj się ponownie.")
+        else:
+            self.load_status.setText(f"Nie udało się odświeżyć.{previous} Spróbuj ponownie.")
+        logger.warning("Nie można odświeżyć pulpitu: %s", error)
 
     def _render_data(self, data):
-        self.load_status.hide()
-        self.title.setText(f"Pulpit — rozliczany miesiąc {data['miesiac']}")
+        self._refreshing = False
+        self.refresh_btn.setEnabled(True)
+        self._last_update = datetime.now().strftime("%H:%M")
+        self.load_status.setText(f"Odświeżono o {self._last_update}")
+        self._month = data["miesiac"]
+        year, month = self._month.split("-")
+        self.period.setText(f"Rozliczenie · {MONTHS_PL[int(month) - 1]} {year}")
         for key, label in self.cards.items():
-            label.setText(str(data.get(key, 0)))
-        self.cards["dokumenty_brak"].setStyleSheet(
-            "font-size: 26px; font-weight: bold;"
-            + (" color: #c0392b;" if data.get("dokumenty_brak") else "")
-        )
-        self.time_label.setText(f"Mój czas pracy w tym miesiącu: {format_duration(data['sekundy_miesiac'])}")
-        self.stages_label.setText(
-            f"Etapy miesiąca {data['miesiac']}: " + ", ".join(f"{k}: {v}" for k, v in data["etapy"].items())
-        )
-
+            if key != "maile_nieprzeczytane":
+                label.setText(str(data.get(key, 0)))
+        for key, _, tab, _ in SHORTCUTS:
+            self.shortcuts[tab].setAccessibleDescription(self.cards[key].text())
+        overdue = data.get("zadania_zalegle", 0)
+        self.overdue.setText(f"Po terminie: {overdue}" if overdue else "")
+        self.overdue.setVisible(bool(overdue))
+        total = data["firmy_aktywne"]
+        delivered = data["dokumenty_dostarczone"]
+        self.delivery_total.setText(f"z {total}")
+        self.progress.setRange(0, max(1, total))
+        self.progress.setValue(delivered)
+        self.progress.setToolTip(f"Komplet dokumentów w księgowości: {delivered} z {total} aktywnych firm")
+        self.time_label.setText(f"Mój czas w tym miesiącu: {format_duration(data['sekundy_miesiac'])}")
+        self.stages_label.setText("   ·   ".join(
+            f"{'Bez etapu' if k == 'Brak' else k}: {v}" for k, v in data["etapy"].items() if k != "Wysłane wyniki"
+        ))
         self._refresh_backup()
 
-        entries = []
+        tasks = []
+        today = date.today()
+        tomorrow = today + timedelta(days=1)
         for task in data["zadania"]:
-            text = f"{task['tytul']}"
-            if task.get("firma"):
-                text += f" [{task['firma']}]"
-            if task.get("termin"):
-                text += f" — termin {task['termin'][:10]}"
-            entries.append((task["id"], text))
-        if not data["zadania"]:
-            entries.append(("empty", "Brak otwartych zadań"))
-        reconcile_list(self.tasks, entries, lambda entry: entry[0], lambda item, entry: item.setText(entry[1]))
+            due = (task.get("termin") or "")[:10]
+            detail = task.get("firma") or ""
+            if due:
+                try:
+                    deadline = date.fromisoformat(due)
+                    due = {today: "Dzisiaj", tomorrow: "Jutro"}.get(deadline, deadline.strftime("%d.%m.%Y"))
+                    if deadline < today:
+                        due = f"Po terminie · {due}"
+                except ValueError:
+                    pass
+                detail = due + (f"  ·  {detail}" if detail else "")
+            tasks.append((task["id"], task["tytul"] + (f"\n{detail}" if detail else "")))
+        self._update_list(self.tasks, tasks, "Brak otwartych zadań")
+        events = [(ev["id"], f"{ev['tytul']}\n{format_event_time(ev)}", ev["start"]) for ev in data["wydarzenia"]]
+        self._update_list(self.events, events, "Brak wydarzeń w najbliższych 7 dniach")
+        missing = [(company["id"], company["nazwa"] or "") for company in data["brak_dokumentow"]]
+        self._update_list(self.missing, missing, "Wszystkie dokumenty dostarczone")
 
-        entries = [(ev["id"], f"{format_event_time(ev)}  {ev['tytul']}") for ev in data["wydarzenia"]]
-        reconcile_list(self.events, entries or [("empty", "Brak wydarzeń w najbliższych 7 dniach")],
-                       lambda entry: entry[0], lambda item, entry: item.setText(entry[1]))
+    def _update_list(self, view, entries, empty):
+        if self._displayed_entries.get(view) == entries:
+            return
 
-        entries = [(company["id"], company["nazwa"] or "") for company in data["brak_dokumentow"]]
-        reconcile_list(self.missing, entries or [("empty", "Wszystkie dokumenty dostarczone")],
-                       lambda entry: entry[0], lambda item, entry: item.setText(entry[1]))
+        def render(item, entry):
+            item.setText(entry[1])
+            item.setToolTip(plain_tooltip(entry[1]))
+            if len(entry) > 2:
+                item.setData(Qt.ItemDataRole.UserRole + 1, entry[2])
+            if entry[0] == "empty":
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+
+        reconcile_list(view, entries or [("empty", empty)], lambda entry: entry[0], render)
+        self._displayed_entries[view] = entries

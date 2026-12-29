@@ -21,12 +21,11 @@ DEFAULT_PORTS = {
 
 
 def normalize_security(value: Any) -> str:
-    text = str(value or "").strip().lower()
-    if text in ("ssl", "ssl/tls", "tls", "1", "true", "yes"):
-        return SECURITY_SSL
+    # Missing settings must not opt an account into unencrypted login.
+    text = "" if value is None else str(value).strip().lower()
     if text == "starttls":
         return SECURITY_STARTTLS
-    if text in ("brak", "none", "0", "false", "no", ""):
+    if text in ("brak", "none", "0", "false", "no"):
         return SECURITY_NONE
     return SECURITY_SSL
 
@@ -39,11 +38,15 @@ def open_imap(host: str, port: int, security: Any, login: str, password: str, ti
         conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(host, port, ssl_context=context, timeout=timeout)
     else:
         conn = imaplib.IMAP4(host, port, timeout=timeout)
+    try:
         if mode == SECURITY_STARTTLS:
             conn.starttls(ssl_context=context)
-    try:
         conn.login(login, password)
-        conn.capability()
+        # Older imaplib versions do not refresh this cache at login. MOVE
+        # and UIDPLUS may only be advertised after authentication.
+        match conn.capability():
+            case ("OK", [*_, bytes() as advertised]) if advertised.strip() and advertised.isascii():
+                conn.capabilities = tuple(advertised.decode("ascii").upper().split())
     except Exception:
         try:
             conn.logout()
@@ -78,26 +81,49 @@ def open_smtp(host: str, port: int, security: Any, login: str, password: str, ti
 
 
 def describe_error(exc: Exception) -> str:
-    """Czytelny komunikat zamiast surowego wyjątku imaplib/smtplib."""
-    if isinstance(exc, smtplib.SMTPAuthenticationError):
-        return (f"SMTP {exc.smtp_code} odrzucił logowanie konta nadawczego. "
-                "Sprawdź połączenie SMTP dla tego konta w ustawieniach Biuro, "
-                "w tym możliwość logowania z serwera Biuro.")
+    """Keep server replies, credentials and local paths out of UI and delivery records."""
+    if isinstance(exc, smtplib.SMTPResponseException):
+        code = exc.smtp_code
+        server = f"SMTP {code}" if isinstance(code, int) and 100 <= code <= 599 else "SMTP"
+        if isinstance(exc, smtplib.SMTPAuthenticationError):
+            return (f"{server} odrzucił logowanie konta nadawczego. "
+                    "Sprawdź połączenie SMTP dla tego konta w ustawieniach Biuro, "
+                    "w tym możliwość logowania z serwera Biuro.")
+        if isinstance(exc, smtplib.SMTPSenderRefused):
+            return f"{server} odrzucił adres nadawcy. Sprawdź konto nadawcze."
+        return f"{server} odrzucił żądanie. Sprawdź ustawienia serwera poczty."
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return "SMTP odrzucił wszystkich odbiorców. Sprawdź adresy e-mail."
     if isinstance(exc, imaplib.IMAP4.error):
-        args = getattr(exc, "smtp_error", None) or (exc.args[0] if exc.args else exc)
-        text = args.decode("utf-8", "replace") if isinstance(args, (bytes, bytearray)) else str(args)
-        return f"Logowanie odrzucone przez serwer: {text}"
+        return "Serwer IMAP odrzucił żądanie. Sprawdź ustawienia konta i dostęp do skrzynki."
     if isinstance(exc, ssl.SSLError):
-        return f"Błąd szyfrowania (sprawdź ustawienie SSL/TLS i port): {exc}"
-    if isinstance(exc, (TimeoutError, OSError)):
-        return f"Nie można połączyć się z serwerem (adres, port lub sieć): {exc}"
-    return str(exc)
+        return "Błąd szyfrowania. Sprawdź certyfikat serwera, rodzaj szyfrowania i port."
+    if isinstance(exc, OSError):
+        return "Błąd połączenia z serwerem poczty. Sprawdź adres, port i dostęp do sieci."
+    return "Nie udało się wykonać operacji. Sprawdź ustawienia konta pocztowego."
+
+
+class MailConnectionChanged(ValueError):
+    """A stored login may only be reused for the original mail servers."""
+
+
+def check_saved_login(previous, email, imap, imap_port, ssl_imap, smtp, smtp_port, ssl_smtp):
+    fields = ("email", "serwer_imap", "port_imap", "ssl_imap", "serwer_smtp", "port_smtp", "ssl_smtp")
+    proposed = (email, imap, imap_port, ssl_imap, smtp, smtp_port, ssl_smtp)
+    if not previous or any(str(previous.get(key)) != str(value) for key, value in zip(fields, proposed)):
+        raise MailConnectionChanged("Po zmianie loginu, serwera, portu lub szyfrowania wpisz ponownie hasło poczty.")
 
 
 def _password(account: Dict[str, Any]) -> str:
     if account.get("haslo"):
         return account["haslo"]
-    return decrypt_password(account.get("haslo_enc")) if account.get("haslo_enc") else ""
+    if not account.get("haslo_enc"):
+        return ""
+    from app.email.email_storage import get_account_info
+    saved = get_account_info(account["id"]) if account.get("id") else None
+    check_saved_login(saved, account.get("email"), account.get("serwer_imap"), account.get("port_imap"),
+                      account.get("ssl_imap"), account.get("serwer_smtp"), account.get("port_smtp"), account.get("ssl_smtp"))
+    return decrypt_password(saved["haslo_enc"]) if saved.get("haslo_enc") else ""
 
 
 @office_endpoint('app.email.email_connection.check_imap')
@@ -107,6 +133,8 @@ def check_imap(account: Dict[str, Any], timeout: int = 15) -> Tuple[bool, str]:
             account.get("serwer_imap"), account.get("port_imap"), account.get("ssl_imap"),
             account.get("email"), _password(account), timeout,
         )
+    except MailConnectionChanged as exc:
+        return False, str(exc)
     except Exception as exc:
         return False, describe_error(exc)
     try:
@@ -125,14 +153,19 @@ def check_imap(account: Dict[str, Any], timeout: int = 15) -> Tuple[bool, str]:
 @office_endpoint('app.email.email_connection.check_smtp')
 def check_smtp(account: Dict[str, Any], timeout: int = 15) -> Tuple[bool, str]:
     try:
+        password = _password(account)
         conn = open_smtp(
             account.get("serwer_smtp"), account.get("port_smtp"), account.get("ssl_smtp"),
-            account.get("email"), _password(account), timeout,
+            account.get("email"), password, timeout,
         )
+    except MailConnectionChanged as exc:
+        return False, str(exc)
     except Exception as exc:
         return False, describe_error(exc)
     try:
         conn.quit()
     except Exception:
         pass
+    if not password:
+        return True, "Połączono z SMTP bez logowania. Nie sprawdzono uwierzytelniania."
     return True, "Połączono z SMTP i zalogowano."

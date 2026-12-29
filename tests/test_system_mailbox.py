@@ -48,9 +48,15 @@ class SystemMailboxTests(DbTestCase):
     def test_update_keeps_password_when_blank_and_single_row(self):
         first = self.save()
         old = get_system_account()["haslo_enc"]
-        second = save_system_account("nowy@x.pl", "", "imap.x.pl", "smtp.x.pl")
+        second = self.save("")
         self.assertEqual(first, second)
         self.assertEqual(get_system_account()["haslo_enc"], old)
+        with self.assertRaisesRegex(ValueError, "ponownie hasło"):
+            save_system_account("nowy@x.pl", "", "imap.x.pl", "smtp.x.pl")
+        with self.assertRaisesRegex(ValueError, "ponownie hasło"):
+            save_system_account("system@x.pl", "", "imap.x.pl", "smtp.other.invalid")
+        self.assertEqual(get_system_account()["email"], "system@x.pl")
+        self.assertEqual(first, save_system_account("nowy@x.pl", "new", "imap.x.pl", "smtp.x.pl"))
         self.assertEqual(get_system_account()["email"], "nowy@x.pl")
 
     def test_requires_password_on_first_save(self):

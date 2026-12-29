@@ -5,7 +5,6 @@ import email
 import base64
 import re
 import mimetypes
-import traceback
 from copy import deepcopy
 from smtplib import SMTPDataError, SMTPRecipientsRefused, SMTPSenderRefused
 
@@ -218,9 +217,9 @@ def send_email_smtp_outcome(
         )
 
         if require_attachments and len(list(msg.iter_attachments())) != len(attachments or []):
-            raise ValueError("Nie udało się dołączyć wszystkich wymaganych załączników. Wiadomość nie została wysłana.")
-    except Exception as exc:
-        return 'failed_before_send', f"{describe_error(exc)}\n{traceback.format_exc()}"
+            return 'failed_before_send', "Nie udało się dołączyć wszystkich wymaganych załączników. Wiadomość nie została wysłana."
+    except Exception:
+        return 'failed_before_send', "Nie udało się przygotować wiadomości. Sprawdź konto nadawcze i załączniki."
 
     recipients = (
         list(to_addrs or [])
@@ -246,7 +245,7 @@ def _send_smtp_message(konto_id, cfg, msg, recipients, subject, *, timeout=30,
         # Wiadomość bez odbiorców nie może zostać uznana za wysłaną: SMTP przyjmie
         # kopię, a do nikogo ona nie dotrze. Ten błąd jest wyłapywany przed wysyłką.
         if not [address for address in recipients if str(address or '').strip()]:
-            raise ValueError('Brak odbiorcy wiadomości. Nie wysłano.')
+            return 'failed_before_send', 'Brak odbiorcy wiadomości. Nie wysłano.'
         if save_copy:
             reservation = stage_copy(konto_id, _archive_message(msg, bcc))
         with open_smtp(
@@ -283,8 +282,9 @@ def _send_smtp_message(konto_id, cfg, msg, recipients, subject, *, timeout=30,
                     log.exception("Nie można wycofać rezerwacji kopii wiadomości")
             elif reservation is not None:
                 log.warning("sent_copy_awaiting_smtp_confirmation copy_id=%s", reservation)
-            status = 'failed_before_send' if failed_before_send else 'uncertain'
-            return status, f"{describe_error(exc)}\n{traceback.format_exc()}"
+            if failed_before_send:
+                return 'failed_before_send', describe_error(exc)
+            return 'uncertain', 'Nie potwierdzono wysyłki SMTP. Przed ponowieniem sprawdź, czy wiadomość dotarła.'
         # SMTP already confirmed DATA. A failed QUIT does not undo that confirmation.
         log.warning("SMTP zakończył połączenie po przyjęciu wiadomości", exc_info=True)
 

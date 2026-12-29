@@ -393,6 +393,9 @@ def update_email_account_connection(
         before = conn.execute("SELECT * FROM konta_email WHERE id=%s FOR UPDATE", (acc_id,)).fetchone()
         if before is None:
             return
+        if before["haslo_enc"] and (haslo_enc is None or haslo_enc == before["haslo_enc"]):
+            from app.email.email_connection import check_saved_login
+            check_saved_login(before, email, imap, imap_port, ssl_imap, smtp, smtp_port, ssl_smtp)
         identity_changed = (before["email"], before["serwer_imap"], before["port_imap"], before["ssl_imap"]) != (email, imap, imap_port, ssl_imap)
         conn.execute("""UPDATE konta_email SET email=%s, serwer_imap=%s, port_imap=%s,
             serwer_smtp=%s, port_smtp=%s, ssl_imap=%s, ssl_smtp=%s,

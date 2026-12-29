@@ -19,8 +19,22 @@ logger = logging.getLogger(__name__)
 
 from app.admin.global_settings_logic import GlobalSettingsLogic
 from app.email.email_connection import (
-    DEFAULT_PORTS, SECURITY_CHOICES, check_imap, check_smtp, normalize_security,
+    DEFAULT_PORTS, SECURITY_CHOICES, SECURITY_NONE, check_imap, check_smtp, normalize_security,
 )
+
+
+def mail_security_warning(parent, imap_mode, smtp_mode):
+    warning = QLabel("Uwaga! Przy ustawieniu „Brak” hasło i treść wiadomości mogą być przesyłane "
+                     "bez szyfrowania. Wybierz SSL/TLS lub STARTTLS.", parent)
+    warning.setWordWrap(True)
+
+    def refresh():
+        warning.setVisible(SECURITY_NONE in (imap_mode.currentText(), smtp_mode.currentText()))
+
+    imap_mode.currentTextChanged.connect(refresh)
+    smtp_mode.currentTextChanged.connect(refresh)
+    refresh()
+    return warning
 
 
 def _run_test(parent, account: dict) -> None:
@@ -87,6 +101,8 @@ class AccountDialog(QDialog):
         form.addRow("Serwer:", self.e_smtp)
         form.addRow("Port:", self.e_smtp_port)
         form.addRow("Zabezpieczenia połączenia:", self.cb_smtp)
+        self.security_warning = mail_security_warning(self, self.cb_imap, self.cb_smtp)
+        form.addRow(self.security_warning)
 
         hint = QLabel(
             "Gmail, Outlook i część innych dostawców wymagają hasła aplikacji, "

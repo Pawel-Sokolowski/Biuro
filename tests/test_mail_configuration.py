@@ -24,6 +24,31 @@ class MailConfigurationTests(MailboxFixture):
         settings.update_email_account_connection(1, 'new@example.com', 'new.invalid', 993,
                                                  'smtp.invalid', 465, 'SSL/TLS', 'SSL/TLS')
 
+    def test_saved_password_cannot_follow_edited_server_or_security_settings(self):
+        from app.email import email_connection
+        settings.update_email_account_password(1, 'saved-ciphertext')
+        saved = storage.get_account_info(1)
+        with (mock.patch.object(email_connection, 'open_imap') as imap,
+              mock.patch.object(email_connection, 'open_smtp') as smtp,
+              mock.patch.object(email_connection, 'decrypt_password', return_value='synthetic') as decrypt):
+            for check, edit in ((email_connection.check_imap, {'serwer_imap': 'new.invalid'}),
+                                (email_connection.check_smtp, {'ssl_smtp': 'Brak'})):
+                ok, text = check(dict(saved, **edit))
+                self.assertFalse(ok)
+                self.assertIn('ponownie hasło', text)
+            imap.assert_not_called()
+            smtp.assert_not_called()
+            decrypt.assert_not_called()
+            self.assertTrue(email_connection.check_smtp(saved)[0])
+            decrypt.assert_called_once_with('saved-ciphertext')
+        with self.assertRaisesRegex(ValueError, 'ponownie hasło'):
+            self.change_endpoint()
+        self.assertEqual(storage.get_account_info(1)['serwer_imap'], 'old.invalid')
+        self.assertEqual(storage.get_message_row_id(1, self.folder, '1'), self.row_id)
+        settings.update_email_account_connection(1, 'new@example.com', 'new.invalid', 993,
+                                                 'smtp.invalid', 465, 'SSL/TLS', 'SSL/TLS', haslo_enc='new-ciphertext')
+        self.assertEqual(storage.get_account_info(1)['serwer_imap'], 'new.invalid')
+
     def test_cached_session_is_replaced_after_configuration_change(self):
         first, second = mock.Mock(), mock.Mock()
         with mock.patch.object(sync, '_connect_imap', side_effect=[first, second]) as connect:

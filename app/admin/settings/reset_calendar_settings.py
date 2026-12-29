@@ -7,11 +7,11 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtGui import QFont
 
+from app.admin.settings.email_settings import mail_security_warning
 from app.db.dao_companies import get_employees_list
+from app.email.email_connection import SECURITY_CHOICES, normalize_security
 from app.kalendarz import caldav_sync, google_sync
 from app.utils.system_mailbox import get_system_account, save_system_account
-
-SSL_MODES = ("SSL/TLS", "STARTTLS", "Brak")
 
 
 class CalendarAndResetSettings(QWidget):
@@ -49,6 +49,7 @@ class CalendarAndResetSettings(QWidget):
         form.addRow("Serwer SMTP (wysyłka):", self.smtp_server)
         form.addRow("Port SMTP:", self.smtp_port)
         form.addRow("Szyfrowanie SMTP:", self.smtp_ssl)
+        form.addRow(mail_security_warning(self, self.imap_ssl, self.smtp_ssl))
         layout.addLayout(form)
         layout.addWidget(QLabel(
             "To konto nie jest widoczne w module poczty. Wysyła nowe hasła, a na jego\n"
@@ -267,8 +268,8 @@ class CalendarAndResetSettings(QWidget):
     @staticmethod
     def _ssl(current):
         box = QComboBox()
-        box.addItems(SSL_MODES)
-        box.setCurrentIndex(max(box.findText(current or "SSL/TLS"), 0))
+        box.addItems(SECURITY_CHOICES)
+        box.setCurrentText(normalize_security(current))
         return box
 
     def _save_account(self):

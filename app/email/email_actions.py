@@ -31,6 +31,11 @@ from app.email.email_sync import fetch_message_from_imap
 from app.utils.crypto import decrypt_password
 
 
+class _SignatureImageTooLarge(ValueError):
+    def __init__(self):
+        super().__init__("Obraz stopki jest zbyt duży (maks. 2 MB).")
+
+
 def get_smtp_config_for_account(
     konto_id: int,
 ) -> Dict[str, Any]:
@@ -99,7 +104,7 @@ def prepare_message(
             if source not in related:
                 data = base64.b64decode(match[4], validate=True)
                 if len(data) > 2 * 1024 * 1024:
-                    raise ValueError("Obraz stopki jest zbyt duży (maks. 2 MB).")
+                    raise _SignatureImageTooLarge()
                 related[source] = (make_msgid(), match[3].lower(), data)
             return match[1] + 'cid:' + related[source][0][1:-1] + match[5]
         html_body = re.sub(r"(src\s*=\s*['\"])(data:image/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+))(['\"])", inline_image, html_body, flags=re.I)
@@ -218,6 +223,8 @@ def send_email_smtp_outcome(
 
         if require_attachments and len(list(msg.iter_attachments())) != len(attachments or []):
             return 'failed_before_send', "Nie udało się dołączyć wszystkich wymaganych załączników. Wiadomość nie została wysłana."
+    except _SignatureImageTooLarge as exc:
+        return 'failed_before_send', str(exc)
     except Exception:
         return 'failed_before_send', "Nie udało się przygotować wiadomości. Sprawdź konto nadawcze i załączniki."
 

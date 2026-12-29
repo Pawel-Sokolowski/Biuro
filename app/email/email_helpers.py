@@ -79,6 +79,8 @@ def encode_mailbox_utf7(text: str) -> str:
 
 def quote_mailbox(name: str) -> str:
     """Zwraca nazwę skrzynki w cudzysłowie, gotową do wysłania w komendzie IMAP."""
+    if any(char in (name or "") for char in ("\r", "\n", "\x00")):
+        raise ValueError("Nieprawidłowa nazwa folderu IMAP.")
     return '"' + (name or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 

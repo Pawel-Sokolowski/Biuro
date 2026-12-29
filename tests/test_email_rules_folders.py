@@ -28,6 +28,57 @@ TB_FILTERS = {
 }
 
 
+class FilterRunTests(unittest.TestCase):
+    rules = [{"temat_zawiera": name, "target": name} for name in ("First", "Second")]
+    headers = [{"uid": str(uid), "subject": subject}
+               for uid, subject in enumerate(("First", "Second", "First", "Other"), 1)]
+
+    def test_partial_run_attempts_later_targets_and_warns_locally_and_remotely(self):
+        from app.email import email_rules, mail_actions
+        from app.remote.client import OfficeRequestRejected
+        from app.remote.secrets import safe_error
+
+        rows = [dict(id=int(h["uid"]), uid=h["uid"], nadawca="", odbiorca="", temat=h["subject"], przeczytana=0)
+                for h in self.headers]
+        with mock.patch.object(email_rules, "get_conn") as connect, \
+                mock.patch.object(email_rules, "_active_rules", return_value=self.rules), \
+                mock.patch("app.email.email_sync.move_emails", side_effect=[RuntimeError("private"), None]) as move, \
+                self.assertLogs(email_rules.logger, "WARNING"), self.assertRaises(ValueError) as failure:
+            connect.return_value.execute.return_value.fetchall.return_value = rows
+            email_rules.apply_rules_to_folder(1, "INBOX")
+        self.assertEqual(move.call_args_list, [
+            mock.call(1, "INBOX", ["1", "3"], "First", expected_rows={"1": 1, "3": 3}),
+            mock.call(1, "INBOX", ["2"], "Second", expected_rows={"2": 2}),
+        ])
+        self.assertNotIn("private", str(failure.exception))
+        remote_error = OfficeRequestRejected(safe_error(failure.exception))
+        for error in (failure.exception, remote_error, ValueError("private"), RuntimeError("private")):
+            with self.subTest(error=type(error)), mock.patch.object(mail_actions, "QMessageBox") as dialog:
+                page = mail_actions.MailActionsMixin()
+                page.current_account = {"id": 1}
+                page.current_folder_local = "INBOX"
+                page._run_async = lambda work, done: done(None, error)
+                page._after_change = mock.Mock()
+                page.on_apply_filters()
+                dialog.information.assert_not_called()
+                dialog.warning.assert_called_once()
+                message = dialog.warning.call_args.args[2]
+                self.assertNotIn("private", message)
+                self.assertIn("zsynchronizuj", message)
+                if error in (failure.exception, remote_error):
+                    self.assertIn("Przeniesiono wiadomości: 1", message)
+                    self.assertIn("Niepotwierdzone przeniesienia: 2", message)
+                page._after_change.assert_called_once()
+
+    def test_automatic_filters_still_return_the_successful_count(self):
+        from app.email import email_rules
+
+        with mock.patch.object(email_rules, "_active_rules", return_value=self.rules), \
+                mock.patch("app.email.email_sync.move_emails", side_effect=[RuntimeError(), None]), \
+                self.assertLogs(email_rules.logger, "WARNING"):
+            self.assertEqual(email_rules.apply_rules(1, "INBOX", self.headers), 1)
+
+
 class RulesTests(DbTestCase):
     def setUp(self):
         super().setUp()

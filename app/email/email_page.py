@@ -118,8 +118,8 @@ class EmailPage(MailShellMixin, MailArea, MailSyncMixin, MailActionsMixin, QWidg
             self.sync_status.setText('Brak przypisanego konta e-mail')
             self.sync_status.setToolTip('Administrator może przypisać konto w Ustawienia → Konta e-mail → Dostęp pracowników.')
 
-        self._timer = self._make_timer(AUTO_SYNC_INTERVAL_MS, self.start_background_sync)
-        self._assignment_timer = self._make_timer(15000, self._refresh_chips)
+        self._timer = self._make_timer(AUTO_SYNC_INTERVAL_MS, self.start_background_sync, repeat=True)
+        self._assignment_timer = self._make_timer(15_000, self._refresh_chips, repeat=True)
 
     def _email_accounts_for_employee(self):
         """Konta poczty pracownika, przez `app.email.email_ui`, gdy strona jest tam
@@ -134,10 +134,10 @@ class EmailPage(MailShellMixin, MailArea, MailSyncMixin, MailActionsMixin, QWidg
         from app.utils.background import CommandRunner, TaskRunner
         return (CommandRunner if name == 'CommandRunner' else TaskRunner)(self)
 
-    def _make_timer(self, interval: int, slot, *, start: bool = True):
+    def _make_timer(self, interval: int, slot, *, start: bool = True, repeat: bool = False):
         from PyQt6.QtCore import QTimer
         timer = QTimer(self)
-        timer.setSingleShot(True)
+        timer.setSingleShot(not repeat)
         timer.setInterval(interval)
         timer.timeout.connect(slot)
         if start:

@@ -35,6 +35,17 @@ Statusy rozliczeń i dostarczenia dokumentów pochodzą z zalogowanej strony Sal
 
 ## Poczta i powiadomienia
 
+W ustawieniach konta wybierz **SSL/TLS** lub **STARTTLS** dla IMAP i SMTP.
+Opcja **Brak** może ujawnić hasło i treść poczty podczas przesyłania.
+Po zmianie loginu, serwera, portu albo szyfrowania wpisz ponownie hasło.
+
+Przeniesienie wiadomości do innego folderu na tym samym koncie zmienia jej
+położenie na serwerze IMAP. Dotyczy to również przenoszenia przez filtry.
+Przypisanie pracownika i oznaczenie **Zrobione** zmieniają tylko stan w Biuro.
+Jeśli Biuro nie potwierdzi przeniesienia, przed ponowieniem sprawdź oba foldery
+w poczcie WWW. Na starszych serwerach oryginał może pozostać oznaczony jako
+usunięty do czasu oczyszczenia folderu.
+
 Pełne pobieranie uruchamia się **wyłącznie ręcznie** w **Ustawienia → Moje
 ustawienia → Synchronizacja poczty**. Wybierz jedno konto albo **Wszystkie
 dostępne konta** i użyj **Pobierz pełne wiadomości z 2 lat**. Każdy użytkownik

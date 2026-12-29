@@ -147,7 +147,8 @@ class ManualRuleIdentityTests(MailboxFixture):
                 mock.patch.object(email_sync, '_shared_session') as shared, \
                 self.assertLogs(email_rules.logger, 'WARNING'):
             shared.return_value.__enter__.return_value = session
-            self.assertEqual(email_rules.apply_rules_to_folder(1, 'INBOX'), 0)
+            with self.assertRaisesRegex(ValueError, 'Niepotwierdzone przeniesienia: 1'):
+                email_rules.apply_rules_to_folder(1, 'INBOX')
         conn.uid.assert_not_called()
         self.assertIsNotNone(storage.get_message_by_uid(1, '1', self.folder))
 

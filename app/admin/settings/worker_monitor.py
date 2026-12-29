@@ -119,9 +119,11 @@ class WorkerMonitor(QWidget):
         self.tabs.addTab(ezla_page, 'e-ZLA')
         import_page = QWidget()
         import_layout = QVBoxLayout(import_page)
-        import_note = QLabel('Import e-ZLA do Enovy nie jest jeszcze podłączony. '
-                            'Pobranie raportu z ZUS nie oznacza zaimportowania go do Enovy. '
-                            'Status importu wymaga potwierdzenia z zadania importującego w Enovie.')
+        import_note = QLabel('Worker pobiera raporty e-ZLA z ZUS do Biuro. '
+                             'Import uruchamiasz ręcznie na liście pracowników w Enovie. '
+                             'Wybierz Czynności → Biuro → e-ZLA — pobierz i sprawdź. '
+                             'Po sprawdzeniu podglądu powtórz czynność z wyłączoną opcją „Tylko podgląd”. '
+                             'Wyniki znajdziesz w Biuro w Kadry → Sprawdzanie → e-ZLA → Import w enova.')
         import_note.setWordWrap(True)
         import_layout.addWidget(import_note)
         import_layout.addStretch()

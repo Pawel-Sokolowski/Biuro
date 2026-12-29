@@ -2,7 +2,7 @@ from __future__ import annotations
 from app.remote.boundary import endpoint as office_endpoint
 
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from app.db import dao_calendar
 from app.db.company_labels import company_label_sql
@@ -58,10 +58,17 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
         }
         data["wyslane_wyniki"] = sent
         data["do_zaksiegowania"] = approved
+        # Klient korzysta z licznika poczty (uwzględnia także lokalnie ukryte
+        # foldery). Dla starszych klientów zwracamy tylko przypisane skrzynki.
         data["maile_nieprzeczytane"] = _scalar(
             conn,
-            "SELECT COUNT(*) FROM wiadomosci_email "
-            "WHERE COALESCE(przeczytana, 0) = 0 AND COALESCE(usunieta, 0) = 0",
+            """SELECT COUNT(*) FROM wiadomosci_email w
+               JOIN konta_email k ON k.id = w.konto_id
+               JOIN pracownik_konto_email p ON p.konto_id = k.id
+               WHERE p.pracownik_id = %s AND COALESCE(k.aktywne, 1) = 1
+                 AND COALESCE(k.systemowe, 0) = 0 AND COALESCE(w.przeczytana, 0) = 0
+                 AND COALESCE(w.usunieta, 0) = 0""",
+            (pracownik_id,),
         )
         task_counts = conn.execute(
             "SELECT COUNT(*), COUNT(*) FILTER (WHERE termin != '' AND substr(termin, 1, 10) < %s) "
@@ -87,7 +94,7 @@ def get_dashboard_data(pracownik_id: int, today: date | None = None) -> Dict[str
                 f"{company_label_sql('f')} AS firma "
                 "FROM zadania z LEFT JOIN firmy f ON f.id = z.firma_id "
                 f"WHERE z.pracownik_id = %s AND z.status IN ({placeholders}) "
-                "ORDER BY (z.termin IS NULL OR z.termin = ''), z.termin LIMIT 8",
+                "ORDER BY (z.termin IS NULL OR z.termin = ''), z.termin, z.id LIMIT 8",
                 (pracownik_id, *OPEN_TASK_STATUSES),
             )
         ]

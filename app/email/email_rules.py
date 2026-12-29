@@ -228,12 +228,18 @@ def _active_rules(konto_id: int) -> List[Dict[str, Any]]:
 
 
 def apply_rules(konto_id: int, folder: str, headers: List[Dict[str, Any]], *, expected_rows=None) -> int:
-    """Przenosi pasujÄ…ce wiadomoĹ›ci do folderĂłw z reguĹ‚ (pierwsza pasujÄ…ca reguĹ‚a wygrywa)."""
+    """Podczas synchronizacji zwraca liczbę potwierdzonych przeniesień."""
+    moved, _ = _apply_rules(konto_id, folder, headers, expected_rows=expected_rows)
+    return moved
+
+
+def _apply_rules(konto_id: int, folder: str, headers: List[Dict[str, Any]], *, expected_rows) -> tuple[int, int]:
+    """Zlicza potwierdzone i niepotwierdzone przeniesienia we wszystkich folderach."""
     from app.email.email_sync import mark_read_remote, move_emails
 
     rules = _active_rules(konto_id)
     if not rules or not headers:
-        return 0
+        return 0, 0
     moves: Dict[str, List[str]] = {}
     for header in headers:
         uid = str(header["uid"])
@@ -245,20 +251,25 @@ def apply_rules(konto_id: int, folder: str, headers: List[Dict[str, Any]], *, ex
                 options = {} if expected_rows is None else {"expected_row_id": expected_rows[uid]}
                 mark_read_remote(konto_id, folder, header["uid"], **options)
             moves.setdefault(rule["target"], []).append(uid)
-    moved = 0
+    moved = unconfirmed = 0
     for target, uids in moves.items():
         try:
             options = {} if expected_rows is None else {"expected_rows": {uid: expected_rows[uid] for uid in uids}}
             move_emails(konto_id, folder, uids, target, **options)
             moved += len(uids)
         except Exception:
-            logger.warning("Nie udaĹ‚o siÄ™ przenieĹ›Ä‡ wiadomoĹ›ci do %s", target, exc_info=True)
-    return moved
+            # IMAP may have copied the messages before failing to remove the source.
+            unconfirmed += len(uids)
+            logger.warning("Nie udało się przenieść wiadomości do %s", target, exc_info=True)
+    return moved, unconfirmed
+
+
+FILTER_MOVE_WARNING = "Przeniesiono wiadomości: {}\nNiepotwierdzone przeniesienia: {}"
 
 
 @office_endpoint('app.email.email_rules.apply_rules_to_folder')
 def apply_rules_to_folder(konto_id: int, folder: str) -> int:
-    """Stosuje reguĹ‚y do wszystkich wiadomoĹ›ci folderu zapisanych lokalnie."""
+    """Stosuje filtry ręcznie i zgłasza niepełny wynik po sprawdzeniu wszystkich folderów."""
     conn = get_conn()
     try:
         rows = conn.execute(
@@ -276,4 +287,9 @@ def apply_rules_to_folder(konto_id: int, folder: str) -> int:
          "subject": r["temat"], "is_seen": bool(r["przeczytana"])}
         for r in rows
     ]
-    return apply_rules(konto_id, folder, headers, expected_rows={str(r["uid"]): r["id"] for r in rows})
+    moved, unconfirmed = _apply_rules(
+        konto_id, folder, headers, expected_rows={str(r["uid"]): r["id"] for r in rows}
+    )
+    if unconfirmed:
+        raise ValueError(FILTER_MOVE_WARNING.format(moved, unconfirmed))
+    return moved

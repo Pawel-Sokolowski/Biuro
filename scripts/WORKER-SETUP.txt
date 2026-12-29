@@ -32,8 +32,8 @@ Haslo Windows trafia do Harmonogramu Windows, nie do pliku konfiguracji.
 Nie uruchamiaj drugiego workera dla tej samej bazy. Stare zadania migracyjne
 wylacz dopiero po potwierdzeniu dzialania nowej instalacji.
 
-Import e-ZLA DO ENOVY NIE JEST JESZCZE PODLACZONY.
-Pobranie z ZUS do Biuro jest oddzielna operacja od importu do Enovy.
+Worker pobiera raporty e-ZLA z ZUS do Biuro.
+Import do Enovy uruchamiasz recznie w dodatku Biuro e-ZLA.
 Nie ma tez jeszcze konektora SQL Platnika ani automatycznego podpisywania.
 Deklaracje/UPO/kadry z Enovy wymagaja dopasowanych zapytan SQL.
 

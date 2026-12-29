@@ -1,7 +1,7 @@
 import os
 
-from PyQt6.QtWidgets import QApplication, QCheckBox, QFileDialog, QSystemTrayIcon
-from PyQt6.QtCore import QSettings
+from PyQt6.QtWidgets import QApplication, QCheckBox, QFileDialog, QSizePolicy, QSystemTrayIcon
+from PyQt6.QtCore import QSettings, QSignalBlocker
 
 from app.email.email_storage import get_visible_unread_counts, mail_notification_snapshot
 from app.utils.ui_imports import *
@@ -22,6 +22,8 @@ from app.notifications import NotificationCenter
 from app.kalendarz.calendar_ui import CalendarPage
 from app.dashboard.dashboard_ui import DashboardPage
 from app.utils.workspace_tabs import WorkspaceTabs
+from app.utils.tooltips import plain_tooltip
+from app.widgets.navigation_icons import navigation_icon
 
 from PyQt6.QtCore import QTimer, QSize
 from typing import Optional
@@ -381,37 +383,29 @@ class OfficeManagerApp(QMainWindow):
         header = QWidget()
         header.setObjectName("appHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(20, 12, 20, 12)
+        header_layout.setContentsMargins(16, 10, 16, 10)
+        header_layout.setSpacing(8)
 
         emp = get_employee_info(self.pracownik_id)
         name = f"{emp['imie']} {emp['nazwisko']}" if emp else "Nieznany"
-        lbl_user = QLabel(f"<b>Zalogowany:</b> {name}")
-        lbl_user.setStyleSheet("font-size: 16px;")
-        header_layout.addWidget(lbl_user)
+        lbl_user = QLabel(name)
+        lbl_user.setTextFormat(Qt.TextFormat.PlainText)
+        lbl_user.setToolTip(plain_tooltip(f"Zalogowano jako {name}"))
+        lbl_user.setStyleSheet("font-size: 15px; font-weight: 600;")
+        lbl_user.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        header_layout.addWidget(lbl_user, 2)
 
-        # Wszystkie informacje o aktywnym stoperze i przyciski nagłówka
-        # są zakotwiczone po prawej stronie.
-        header_layout.addStretch(1)
-
-        live_container = QWidget()
-        live_layout = QHBoxLayout(live_container)
-        live_layout.setContentsMargins(0, 0, 0, 0)
-        live_layout.setSpacing(8)
-
-        # tytuł
-        lbl_live_title = QLabel(name)
-        lbl_live_title.setStyleSheet("font-weight: bold;")
-        live_layout.addWidget(lbl_live_title)
-
-        self.lbl_live_task = QLabel("Zadanie")
-        self.lbl_live_context = QLabel("Firma")
+        self.lbl_live_task = QLabel()
+        self.lbl_live_context = QLabel()
         self.lbl_live_timer = QLabel("00:00:00")
-        for label in (self.lbl_live_task, self.lbl_live_context, self.lbl_live_timer):
+        for label in (self.lbl_live_task, self.lbl_live_context):
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            label.setStyleSheet("font-size: 12px;")
-            live_layout.addWidget(label)
-
-        header_layout.addWidget(live_container)
+            label.setObjectName("secondaryText")
+            header_layout.addWidget(label, 2)
+        self.lbl_live_timer.setStyleSheet("font-weight: 600;")
+        header_layout.addWidget(self.lbl_live_timer)
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
@@ -422,7 +416,8 @@ class OfficeManagerApp(QMainWindow):
         self.notification_center = NotificationCenter(self.pracownik_id, self._open_assignment_notification, header)
         actions.addWidget(self.notification_center)
 
-        self.btn_general_timer = QPushButton("▶ Start stopera")
+        self.btn_general_timer = QPushButton("Start stopera")
+        self.btn_general_timer.setObjectName("timerAction")
         self.btn_general_timer.setToolTip("Uruchom stoper dla zadań ogólnych (bez firmy)")
         self.btn_general_timer.clicked.connect(self._toggle_general_timer)
         actions.addWidget(self.btn_general_timer)
@@ -441,6 +436,8 @@ class OfficeManagerApp(QMainWindow):
         content_layout.addWidget(header)
 
         self.workspace_tabs = WorkspaceTabs(MODULES, content)
+        for index, title in enumerate(MODULES):
+            self.workspace_tabs.setTabIcon(index, navigation_icon(title))
         self.workspace_tabs.view_selected.connect(self._select_workspace_view)
         content_layout.addWidget(self.workspace_tabs)
         self.pages = ShrinkableStack()
@@ -452,6 +449,8 @@ class OfficeManagerApp(QMainWindow):
         self.page_ksiegowosc = DepartmentPage(self.pracownik_id, 'accounting', self.page_monthly)
         self.page_kadry = DepartmentPage(self.pracownik_id, 'payroll', self.page_monthly)
         self.page_dashboard = DashboardPage(self.pracownik_id, defer_load=True)
+        self.page_dashboard.navigate.connect(self._open_dashboard_target)
+        self.page_dashboard.refresh_btn.clicked.connect(self.refresh_email_badge_async)
         # These pages own background monitoring and must start before tab visits.
         self.page_email = EmailPage(self.pracownik_id)
         self.page_email.folder_visibility_changed.connect(self.refresh_email_badge_async)
@@ -483,6 +482,7 @@ class OfficeManagerApp(QMainWindow):
         self._header_timer.setInterval(1000)
         self._header_timer.timeout.connect(self._update_header_timer)
         self._header_timer.start()
+        self._update_header_timer_labels()
 
         self._email_badge_timer = QTimer(self)
         # Odpytywanie poczty w tle nie może zajmować serwera co kilka sekund:
@@ -649,15 +649,48 @@ class OfficeManagerApp(QMainWindow):
 
         try:
             from app.accounting.department_ui import navigation_tabs
-            allowed = navigation_tabs(allowed_tabs(self.pracownik_id))
+            tabs = allowed_tabs(self.pracownik_id)
+            allowed = navigation_tabs(tabs)
         except Exception:
             logger.warning("Nie udało się odczytać uprawnień do zakładek", exc_info=True)
-            allowed = ()
+            tabs = allowed = ()
         self.workspace_tabs.set_allowed(allowed)
+        self.page_dashboard.set_available_tabs(tabs)
+
+    def _open_dashboard_target(self, tab, target):
+        from app.security.authorization import allowed_tabs
+
+        label = "Księgowość" if tab == "Widok miesięczny" else tab
+        try:
+            if tab not in allowed_tabs(self.pracownik_id):
+                raise PermissionError
+            if tab == "E-mail":
+                self.workspace_tabs.select_view(label)
+                return
+            # The shortcut applies its own filters. Avoid a second, unfiltered read.
+            with QSignalBlocker(self.pages):
+                if not self.workspace_tabs.select_view(label):
+                    return
+            if tab == "Widok miesięczny":
+                if not self.page_ksiegowosc.show_missing_documents(*target):
+                    raise PermissionError
+            elif tab == "Kalendarz":
+                self.page_calendar.show_event(*target)
+            elif tab == "Zadania":
+                self.page_tasks.show_my_open_tasks(target)
+            elif tab == "Klienci":
+                self.page_companies.show_companies("Aktywne")
+        except PermissionError:
+            QMessageBox.warning(self, "Pulpit", "Nie masz dostępu do tego modułu.")
+        except Exception:
+            logger.exception("Nie można otworzyć pozycji pulpitu")
+            QMessageBox.warning(self, "Pulpit", "Nie udało się otworzyć pozycji. Odśwież pulpit i spróbuj ponownie.")
 
     def _open_assignment_notification(self, target):
         from app.security.authorization import allowed_tabs
         kind = target.get("kind")
+        if kind == "ezla":
+            return self._open_ezla_notification(target)
         tab_name = {"email": "E-mail", "task": "Zadania"}.get(kind)
         if not tab_name or tab_name not in allowed_tabs(self.pracownik_id):
             QMessageBox.warning(self, "Powiadomienie", "Nie masz dostępu do tego modułu.")
@@ -668,11 +701,34 @@ class OfficeManagerApp(QMainWindow):
             return self.page_email.open_assignment_notification(target)
         return self.page_tasks.show_assignment_notification(target["task_id"])
 
+    def _open_ezla_notification(self, target):
+        from app.security.authorization import allowed_tabs
+
+        try:
+            if "Sprawdzanie" not in allowed_tabs(self.pracownik_id):
+                raise PermissionError
+            # An assignment may have changed since the inbox was last polled.
+            company = get_company(target["company_id"])
+            if not company or company.get("kadrowa_id") != self.pracownik_id or company.get("status") == "Archiwalne":
+                raise PermissionError
+            with QSignalBlocker(self.pages):
+                if not self.workspace_tabs.select_view("Kadry"):
+                    return False
+            return self.page_kadry.show_ezla(target["month"], company)
+        except PermissionError:
+            QMessageBox.warning(self, "Powiadomienie", "Powiadomienie e-ZLA nie jest już dostępne.")
+        except Exception:
+            logger.exception("Nie można otworzyć powiadomienia e-ZLA")
+            QMessageBox.warning(self, "Powiadomienie", "Nie udało się otworzyć raportu e-ZLA. Spróbuj ponownie.")
+        return False
+
     def _set_chat_badge(self, count: int):
         self._set_badge("Czat", count)
 
     def _set_badge(self, tab_name: str, count: int):
         self.workspace_tabs.set_badge(tab_name, count)
+        if tab_name == "E-mail":
+            self.page_dashboard.set_unread_count(count)
 
     def _update_email_badge(self):
         try:
@@ -740,10 +796,13 @@ class OfficeManagerApp(QMainWindow):
         try:
             self.page_monthly.logic.stop_all_timers()
             connection.logout()
-            credential_store.delete(connection.server)
         except Exception as exc:
             QMessageBox.warning(self,'Wylogowanie',str(exc))
             return
+        try:
+            credential_store.delete(connection.server)
+        except OSError:
+            QMessageBox.warning(self, "Wylogowanie", "Wylogowano z serwera. Nie udało się usunąć zapisanej sesji z systemu Windows.")
         self.close()
 
     def _open_employee_timers(self):
@@ -782,43 +841,27 @@ class OfficeManagerApp(QMainWindow):
         if hasattr(self, "btn_general_timer") and logic:
             company_running = logic.is_company_timer_running()
             self.btn_general_timer.setText(
-                "■ Stop stopera firmy" if company_running else
-                ("■ Stop stopera" if logic.is_general_timer_running() else "▶ Start stopera"))
+                "Zatrzymaj stoper firmy" if company_running else
+                ("Zatrzymaj stoper" if logic.is_general_timer_running() else "Start stopera"))
             self.btn_general_timer.setToolTip(
                 "Zatrzymaj stoper firmy i zapisz czas; stoper ogólny nie zostanie uruchomiony"
                 if company_running else "Uruchom lub zatrzymaj stoper zadań ogólnych (bez firmy)")
         self._update_header_timer_labels()
 
     def _update_header_timer_labels(self):
-        """
-        Odczytuje z MonthlyViewPage.logic aktywne stopery (ksiegowosc/kadry)
-        i aktualizuje tekst w nagłówku: "Nazwa firmy — HH:MM:SS — Czynność".
-        """
         try:
             logic = getattr(self.page_monthly, "logic", None)
-            if not logic:
-                if self.lbl_live_timer:
-                    self.lbl_live_timer.setText("Brak aktywnego stoperu")
-                return
-
-            details = logic.get_active_timer_details()
-            if details:
-                first = details[0]
-                self.lbl_live_task.setText(first["task"])
-                self.lbl_live_context.setText(
-                    f"{first['company']} - {first['department']}"
-                )
-                self.lbl_live_timer.setText(first["elapsed"])
-            else:
-                self.lbl_live_task.setText("Brak aktywnego zadania")
-                self.lbl_live_context.setText("")
-                self.lbl_live_timer.setText("00:00:00")
+            details = logic.get_active_timer_details() if logic else []
         except Exception:
-            # nie przerywamy UI; ewentualnie loguj
-            if self.lbl_live_timer:
-                self.lbl_live_task.setText("Brak aktywnego zadania")
-                self.lbl_live_context.setText("")
-                self.lbl_live_timer.setText("00:00:00")
+            logger.debug("Nie można odczytać stopera", exc_info=True)
+            details = []
+        first = details[0] if details else {}
+        context = " · ".join(filter(None, (first.get("company"), first.get("department"))))
+        for label, text in ((self.lbl_live_task, first.get("task") or ""), (self.lbl_live_context, context)):
+            label.setVisible(bool(text))
+            label.setText(label.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, label.width()))
+            label.setToolTip(plain_tooltip(text))
+        self.lbl_live_timer.setText(first.get("elapsed") or "00:00:00")
 
     def _refresh_current_page(self, index: int):
         from app.remote.performance import navigation_timing

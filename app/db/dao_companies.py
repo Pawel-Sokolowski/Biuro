@@ -220,9 +220,21 @@ def get_companies_filtered(
         params.append(employee_id)
 
     if search:
-        where.append(f"(f.nazwa ILIKE %s OR {name} ILIKE %s OR f.nip ILIKE %s)")
+        from app.db.query_index_schema import NORMALIZED_COMPANY_NIP
+        from app.utils.nip import normalize_nip
+
+        match = f"f.nazwa ILIKE %s OR {name} ILIKE %s OR f.nip ILIKE %s"
         q = f"%{search.lower()}%"
         params.extend([q, q, q])
+        # Preserve partial text matches while accepting a complete NIP copied from an invoice.
+        try:
+            nip = normalize_nip(search)
+        except ValueError:
+            pass
+        else:
+            match += f" OR {NORMALIZED_COMPANY_NIP} IN (%s, %s)"
+            params.extend((nip, "PL" + nip))
+        where.append(f"({match})")
 
     if status and status != "Wszystkie":
         where.append("COALESCE(f.status, 'Aktywne') = %s")

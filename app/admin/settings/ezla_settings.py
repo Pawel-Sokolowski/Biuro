@@ -60,8 +60,8 @@ class EzlaSettings(QWidget):
         all_companies.toggled.connect(self.select_all)
         self.table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.table)
-        self.status = QLabel('Włącz także Worker w tle. Zadanie e-ZLA działa niezależnie od importu Enovy; '
-                             'domyślnie sprawdza usługę co godzinę. Import do Enovy nie jest wykonywany.')
+        self.status = QLabel('Aby pobierać raporty z ZUS automatycznie, włącz zadanie e-ZLA w sekcji Worker w tle. '
+                             'Import do Enovy uruchamiasz ręcznie w dodatku Biuro e-ZLA.')
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)

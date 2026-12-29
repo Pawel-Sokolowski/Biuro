@@ -1,6 +1,6 @@
 import calendar
 from datetime import datetime
-from PyQt6.QtCore import QDateTime, Qt
+from PyQt6.QtCore import QDateTime, QSignalBlocker, Qt
 from PyQt6.QtWidgets import (
     QAbstractItemView, QComboBox, QDateTimeEdit, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel,
     QLineEdit, QMessageBox, QPushButton, QSpinBox, QTableWidget, QVBoxLayout, QWidget,
@@ -324,7 +324,7 @@ class TimerRecordsDialog(QDialog):
             filters.addWidget(self.month)
             layout.addLayout(filters)
             self.employee.currentIndexChanged.connect(self._employee_changed)
-            self.month.monthChanged.connect(self.reload)
+            self.month.currentTextChanged.connect(self.reload)
         self.table = QTableWidget(0, 8)
         self.table.setHorizontalHeaderLabels(["Miesiąc", "Początek", "Koniec", "Firma", "Pracownik", "Dział / czynność", "Opis", "Czas"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -390,8 +390,9 @@ class TimerRecordsDialog(QDialog):
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        self.employee.setCurrentIndex(max(0, self.employee.findData(dialog.employee.currentData())))
-        self.month.setCurrentText(dialog.month.monthText())
+        with QSignalBlocker(self.employee), QSignalBlocker(self.month):
+            self.employee.setCurrentIndex(max(0, self.employee.findData(dialog.employee.currentData())))
+            self.month.setCurrentText(dialog.month.monthText())
         self.reload()
 
     def edit_selected(self):
@@ -417,7 +418,8 @@ class TimerRecordsDialog(QDialog):
         self.reload()
 
     def _employee_changed(self):
-        self.month.setCurrentText(default_month_for_employee(self.employee.currentData()))
+        with QSignalBlocker(self.month):
+            self.month.setCurrentText(default_month_for_employee(self.employee.currentData()))
         self.reload()
 
     def delete_selected(self):

@@ -96,3 +96,15 @@ class SignatureImageTests(unittest.TestCase):
         self.assertFalse(result[0])
         self.assertIn('Obraz stopki jest zbyt duży', result[1])
         open_smtp.assert_not_called()
+
+    def test_preparation_errors_do_not_expose_private_attachment_names(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch('app.email.email_actions.get_smtp_config_for_account', return_value={
+                    'user': 'office@example.com', 'display_name': 'Office',
+                }), patch('app.email.email_actions.open_smtp') as open_smtp:
+            missing = Path(folder) / 'private-invoice.pdf'
+            ok, info = send_email_smtp(1, ['client@example.com'], 'Test', '', attachments=[str(missing)])
+        self.assertFalse(ok)
+        self.assertNotIn(missing.name, info)
+        self.assertNotIn('Traceback', info)
+        open_smtp.assert_not_called()

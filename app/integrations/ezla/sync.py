@@ -19,12 +19,16 @@ from app.utils.months import month_bounds
 from app.services.worker_activity import record
 
 
+NOTIFICATION_SOURCE = 'ezla_notifications'
+REPORT_WINDOW = timedelta(days=30)
+
+
 def since_date(previous, today):
     try:
         prior = date.fromisoformat(previous.get('last_success', '')[:10]) - timedelta(days=1)
     except ValueError:
-        prior = today - timedelta(days=30)
-    return max(today - timedelta(days=30), min(today, prior))
+        prior = today - REPORT_WINDOW
+    return max(today - REPORT_WINDOW, min(today, prior))
 
 
 def _metadata(report):
@@ -44,6 +48,31 @@ def _metadata(report):
     if not report.certificates:
         months.add(report.generated_at[:7])
     return sorted(months), review
+
+
+def _notification_month(report, months):
+    generated = report.generated_at[:7]
+    if months:
+        return generated if generated in months else months[-1]
+    # Corrections and other review-only rows are visible in every month.
+    for item in report.certificates:
+        try:
+            return date.fromisoformat(item.end).isoformat()[:7]
+        except ValueError:
+            continue
+    return generated
+
+
+def _save_notifications(conn, company_id, new_days, today):
+    # General accounting and worker views return the entire ezla_sync payload.
+    # Keep one private date -> month entry per company/day in the same transaction.
+    first, last = (today - REPORT_WINDOW).isoformat(), today.isoformat()
+    recent = {day: month for day, month in new_days.items() if first <= day <= last}
+    if recent:
+        previous = read_snapshot(conn, NOTIFICATION_SOURCE, company_id) or {}
+        days = {day: month for day, month in previous.items() if first <= day <= last}
+        days.update(recent)
+        save_snapshot(conn, NOTIFICATION_SOURCE, company_id, '', days)
 
 
 def _write(conn, key, value):
@@ -113,6 +142,7 @@ def _run_sync(*, today=None, stop=None, company_ids=None):
                 identities = payer_nips(company, get_partners(fid))
                 payer_states = dict(previous.get('payers') or {})
                 added, report_count, failures = 0, 0, []
+                new_days = {}
                 for nip in identities:
                     if stop.is_set():
                         break
@@ -123,6 +153,7 @@ def _run_sync(*, today=None, stop=None, company_ids=None):
                             reports = fetch_reports(nip, login, password, zip_password, since_date(prior, today), today=today)
                             progress('Zapisywanie raportów', company_id=fid, position=index + 1, total=len(companies))
                             payer_added = 0
+                            payer_days = {}
                             for report in reports:
                                 parsed = parse_report(report.xml)
                                 if parsed.nip != nip:
@@ -136,6 +167,10 @@ def _run_sync(*, today=None, stop=None, company_ids=None):
                                          'xml_enc': encrypt_password(base64.b64encode(report.xml).decode('ascii'))}
                                 _write(conn, key, value)
                                 payer_added += 1
+                                if parsed.certificates:
+                                    payer_days[parsed.generated_at] = _notification_month(parsed, months)
+                        # A failed payer rolls back its reports and must not publish an alert.
+                        new_days.update(payer_days)
                         added += payer_added
                         report_count += len(reports)
                         payer_states[nip] = {'state': 'ok', 'last_success': stamp, 'checked_at': stamp}
@@ -153,6 +188,7 @@ def _run_sync(*, today=None, stop=None, company_ids=None):
                     value['last_success'] = stamp
                     value.pop('error_code', None)
                     value.pop('http_status', None)
+                _save_notifications(conn, fid, new_days, today)
                 save_snapshot(conn, 'ezla_sync', fid, '', value)
                 results.append({'company_id': fid, 'state': state, 'new_reports': added})
             record('ezla', 'failed' if failures else 'downloaded', company_id=fid, count=report_count)

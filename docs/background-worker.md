@@ -87,7 +87,8 @@ poprawnego działania — potwierdzeniem jest aktualny sygnał i wyniki zadań.
 
 **Zakres:** pobieranie e-ZLA z usługi ZUS do Biuro, poczta, zatwierdzone wysyłki,
 przypomnienia, odczyt Enovy i skonfigurowany KSeF. Import **e-ZLA do Enovy**
-pozostaje niepodłączony. Deklaracje/UPO/zdarzenia kadrowe wymagają zapytań
+uruchamiasz ręcznie w [dodatku Enovy](../addons/enova/README.md).
+Deklaracje/UPO/zdarzenia kadrowe wymagają zapytań
 pasujących do Waszej bazy Enovy. Konektor SQL Płatnika i automatyzacja podpisu
 nie są częścią instalatora. ZUS wymaga dostępu HTTPS do portu 8500; poczta,
 PostgreSQL, Enova SQL i KSeF muszą być dostępne z serwera.

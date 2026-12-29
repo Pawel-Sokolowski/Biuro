@@ -74,6 +74,21 @@ class DashboardDataTests(DbTestCase):
         self.assertNotIn("Alfa", [c["nazwa"] for c in data["brak_dokumentow"]])
         self.assertIn("Beta", [c["nazwa"] for c in data["brak_dokumentow"]])
 
+    def test_unread_mail_excludes_other_employees_and_system_accounts(self):
+        from app.email.email_storage import save_folder
+        employee = self.make_employee()
+        with get_conn() as conn:
+            conn.execute("""INSERT INTO konta_email (id, email, systemowe) VALUES
+                (1, 'mine@example.org', 0), (2, 'other@example.org', 0), (3, 'system@example.org', 1)""")
+            conn.execute("""INSERT INTO pracownik_konto_email (pracownik_id, konto_id)
+                            VALUES (%s, 1), (1, 2), (%s, 3)""", (employee, employee))
+        for account in (1, 2, 3):
+            folder = save_folder(account, "INBOX", "INBOX", ".", "")
+            with get_conn() as conn:
+                conn.execute("""INSERT INTO wiadomosci_email (konto_id, folder_id, uid, przeczytana, usunieta)
+                                VALUES (%s, %s, '1', 0, 0)""", (account, folder))
+        self.assertEqual(get_dashboard_data(employee, today=TODAY)["maile_nieprzeczytane"], 1)
+
     def test_events_in_next_seven_days(self):
         emp = self.make_employee()
         save_event(emp, {"tytul": "Za 2 dni", "start": "2026-03-12T10:00", "koniec": "2026-03-12T11:00"})

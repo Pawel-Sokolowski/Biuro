@@ -14,10 +14,12 @@ from tests.base import DbTestCase
 
 
 class MailMoveSafetyTests(TestCase):
-    def connection(self, capabilities, fail=None):
+    def connection(self, capabilities, fail=None, available=b'1'):
         conn = mock.Mock()
         conn.capabilities = capabilities
-        conn.uid.side_effect = lambda command, *args: ('NO' if command == fail else 'OK', [b''])
+        conn.uid.side_effect = lambda command, *args: (
+            'NO' if command == fail else 'OK', [available if command == 'SEARCH' else b'']
+        )
         session = SimpleNamespace(conn=conn, select=lambda *_: True)
         self.enterContext(mock.patch.object(email_sync, '_shared_session', return_value=nullcontext(session)))
         self.enterContext(mock.patch.object(email_sync, '_assert_selected_rows'))
@@ -26,13 +28,16 @@ class MailMoveSafetyTests(TestCase):
     def test_byte_move_capability_uses_atomic_move(self):
         conn = self.connection((b'IMAP4rev1', b'MOVE', b'UIDPLUS'))
         self.assertTrue(email_sync.move_message(1, '1', 'INBOX', 'Archive'))
-        self.assertEqual([c.args[0] for c in conn.uid.call_args_list], ['MOVE'])
+        self.assertEqual(conn.uid.call_args_list, [
+            mock.call('SEARCH', None, 'UNDELETED', 'UID', '1'),
+            mock.call('MOVE', '1', '"Archive"'),
+        ])
         conn.expunge.assert_not_called()
 
     def test_fallback_expunges_only_selected_uid(self):
         conn = self.connection((b'UIDPLUS',))
         self.assertTrue(email_sync.move_message(1, '1', 'INBOX', 'Archive'))
-        self.assertEqual([c.args[0] for c in conn.uid.call_args_list], ['COPY', 'STORE', 'EXPUNGE'])
+        self.assertEqual([c.args[0] for c in conn.uid.call_args_list], ['SEARCH', 'COPY', 'STORE', 'EXPUNGE'])
         self.assertEqual(conn.uid.call_args.args, ('EXPUNGE', '1'))
         conn.expunge.assert_not_called()
 
@@ -45,14 +50,65 @@ class MailMoveSafetyTests(TestCase):
     def test_failed_move_is_not_retried_as_copy(self):
         conn = self.connection((b'MOVE',), fail='MOVE')
         self.assertFalse(email_sync.move_message(1, '1', 'INBOX', 'Archive'))
-        self.assertEqual(conn.uid.call_count, 1)
+        self.assertEqual([c.args[0] for c in conn.uid.call_args_list], ['SEARCH', 'MOVE'])
 
     def test_failed_store_after_copy_reports_partial_operation(self):
         conn = self.connection((b'UIDPLUS',), fail='STORE')
         with self.assertRaisesRegex(RuntimeError, 'skopiowana'):
             email_sync.move_message(1, '1', 'INBOX', 'Archive')
-        self.assertEqual([c.args[0] for c in conn.uid.call_args_list], ['COPY', 'STORE'])
+        self.assertEqual([c.args[0] for c in conn.uid.call_args_list], ['SEARCH', 'COPY', 'STORE'])
         conn.expunge.assert_not_called()
+
+    def test_move_without_uidplus_never_purges_other_clients_deleted_mail(self):
+        conn = self.connection((), available=b'1 2')
+        self.assertTrue(email_sync.move_message(1, '2,1', 'INBOX', 'Folder A'))
+        self.assertEqual(conn.uid.call_args_list, [
+            mock.call('SEARCH', None, 'UNDELETED', 'UID', '2,1'),
+            mock.call('COPY', '2,1', '"Folder A"'),
+            mock.call('STORE', '2,1', '+FLAGS.SILENT', r'(\Deleted)'),
+        ])
+        conn.expunge.assert_not_called()
+        conn.close.assert_not_called()
+
+    def test_missing_source_uid_stops_whole_batch_before_move_or_local_deletion(self):
+        conn = self.connection(('MOVE',), available=b'2')
+        with (mock.patch.object(email_sync, 'get_folder_id', return_value=7),
+              mock.patch.object(email_sync, 'mark_deleted_many') as deleted,
+              self.assertRaisesRegex(ValueError, 'IMAP')):
+            email_sync.move_emails(1, 'INBOX', ['2', '3'], 'Archive')
+        conn.uid.assert_called_once_with('SEARCH', None, 'UNDELETED', 'UID', '2,3')
+        deleted.assert_not_called()
+
+    def test_rejected_copy_never_marks_source_deleted(self):
+        conn = self.connection(('UIDPLUS',), fail='COPY')
+        self.assertFalse(email_sync.move_message(1, '1', 'INBOX', 'Archive'))
+        self.assertEqual([c.args[0] for c in conn.uid.call_args_list], ['SEARCH', 'COPY'])
+
+    def test_uid_expunge_failure_does_not_retry_or_report_success(self):
+        conn = self.connection(('UIDPLUS',), fail='EXPUNGE')
+        with self.assertRaisesRegex(RuntimeError, 'zatwierdzić'):
+            email_sync.move_message(1, '1', 'INBOX', 'Archive')
+        self.assertEqual([c.args[0] for c in conn.uid.call_args_list], ['SEARCH', 'COPY', 'STORE', 'EXPUNGE'])
+        conn.expunge.assert_not_called()
+
+    def test_uid_selection_requires_individual_numbers_and_matching_row_ids(self):
+        with mock.patch.object(email_sync, '_shared_session') as shared:
+            for value in ('0', '4294967296', '1,2', '1:2', '', None):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    email_sync.move_emails(1, 'INBOX', [value], 'Archive')
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    email_sync.delete_message(1, value, 'INBOX')
+            with self.assertRaises(ValueError):
+                email_sync.move_message(1, '1,2', 'INBOX', 'Archive', expected_rows={'1': 10})
+            shared.assert_not_called()
+
+    def test_no_writes_when_server_omits_mailbox_generation(self):
+        conn = mock.Mock()
+        conn.select.return_value = ('OK', [b'1'])
+        conn.response.return_value = ('UIDVALIDITY', [None])
+        with self.assertRaisesRegex(ValueError, 'identyfikatora folderu'):
+            email_sync._Session(conn).select('INBOX', readonly=False)
+        conn.uid.assert_not_called()
 
 
 class ExactReportTests(TestCase):

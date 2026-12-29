@@ -8,8 +8,9 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtTest import QSignalSpy
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QHBoxLayout, QWidget,
-                             QTableWidget, QTableWidgetItem, QComboBox, QTabWidget)
+                             QTableWidget, QTableWidgetItem, QComboBox, QTabWidget, QTextBrowser)
 from app.email import email_sync, email_ui
 from app.notifications import NotificationCenter, list_user_notifications
 from app.tasks.tasks_ui import TasksPage
@@ -285,6 +286,35 @@ class BadgeAndNotificationTests(unittest.TestCase):
         self.assertTrue(page.show_assignment_notification(8))
         self.assertEqual(page.table.currentRow(),0)
         self.assertEqual(page.assignee_filter.currentData(),7)
+
+    def test_mail_and_assignment_polling_repeat_until_close(self):
+        with patch('app.remote.state.client', return_value=object()), \
+             patch('app.email.mail_shell.get_setting', return_value=None), \
+             patch('app.email.mail_area.MailBrowser', QTextBrowser), \
+             patch.object(email_ui, 'get_email_accounts_for_employee', return_value=[]), \
+             patch.object(email_ui.EmailPage, 'start_background_sync') as sync, \
+             patch.object(email_ui.EmailPage, '_refresh_chips') as assignments:
+            page = email_ui.EmailPage(1)
+            self.addCleanup(page.close)
+            self.addCleanup(page.stop_background_sync)
+            self.assertTrue(page._select_timer.isSingleShot())
+            self.assertTrue(page._headers_refresh_timer.isSingleShot())
+            for timer, interval, callback in (
+                (page._timer, 120_000, sync),
+                (page._assignment_timer, 15_000, assignments),
+            ):
+                self.assertEqual(timer.interval(), interval)
+                self.assertTrue(timer.isActive())
+                callback.reset_mock()
+                ticks = QSignalSpy(timer.timeout)
+                timer.setInterval(5)
+                self.assertTrue(ticks.wait(1000))
+                self.assertTrue(timer.isActive())
+                self.assertTrue(ticks.wait(1000))
+                self.assertGreaterEqual(callback.call_count, 2)
+            page.close()
+            self.assertFalse(page._timer.isActive())
+            self.assertFalse(page._assignment_timer.isActive())
 
     def test_mail_poll_requests_do_not_start_overlapping_workers(self):
         page=email_ui.EmailPage.__new__(email_ui.EmailPage);QWidget.__init__(page);self.addCleanup(page.close)

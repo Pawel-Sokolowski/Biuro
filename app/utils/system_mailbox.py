@@ -46,7 +46,7 @@ def save_system_account(
     ssl_imap: str = "SSL/TLS",
     ssl_smtp: str = "SSL/TLS",
 ) -> int:
-    """Tworzy albo aktualizuje konto systemowe. Puste hasło zachowuje dotychczasowe."""
+    """Puste hasło zachowuje dotychczasowe tylko dla tego samego połączenia."""
     from app.utils.crypto import encrypt_password
 
     email = (email or "").strip()
@@ -55,6 +55,10 @@ def save_system_account(
     current = get_system_account()
     if not password and not current:
         raise ValueError("Podaj hasło konta systemowego.")
+    if not password:
+        from app.email.email_connection import check_saved_login
+        check_saved_login(current, email, imap_server.strip(), imap_port, ssl_imap,
+                          smtp_server.strip(), smtp_port, ssl_smtp)
     encrypted = encrypt_password(password) if password else current["haslo_enc"]
 
     conn = get_conn()

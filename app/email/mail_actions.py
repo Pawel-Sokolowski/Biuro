@@ -14,7 +14,7 @@ from app.email.email_actions import load_message
 from app.email.email_actions import send_email_smtp
 from app.email.email_helpers import attachment_name
 from app.email.email_helpers import decode_mailbox_utf7
-from app.email.email_rules import apply_rules_to_folder
+from app.email.email_rules import FILTER_MOVE_WARNING, apply_rules_to_folder
 from app.email.email_rules import import_thunderbird_filters
 from app.email.email_storage import get_email_accounts_for_employee
 from app.email.email_sync import delete_email_remote
@@ -423,19 +423,28 @@ class MailActionsMixin:
         folder = self._filter_target_folder()
 
         def done(res, err) -> None:
-            if err is not None:
-                QMessageBox.warning(self, "Filtry", f"Nie udało się zastosować filtrów:\n{err}")
-            else:
+            if err is None:
                 QMessageBox.information(self, "Filtry", f"Przeniesiono wiadomości: {res}")
+            elif isinstance(err, PermissionError):
+                QMessageBox.warning(self, "Filtry", "Brak uprawnień do zastosowania filtrów na tym koncie.")
+            else:
+                # The office service preserves ValueError text. Only show our two counters.
+                summary = "Nie udało się potwierdzić wyniku filtrowania."
+                if isinstance(err, ValueError) and re.fullmatch(FILTER_MOVE_WARNING.format("[0-9]+", "[0-9]+"), str(err)):
+                    summary = str(err)
+                QMessageBox.warning(
+                    self, "Filtry", summary + "\n\nPrzed ponowieniem zsynchronizuj pocztę i sprawdź foldery docelowe."
+                )
             self._after_change()
 
         self._run_async(lambda: apply_rules_to_folder(konto_id, folder), done)
     def on_more(self) -> None:
         QMessageBox.information(self, "Więcej", "Dodatkowe opcje w przygotowaniu.")
     def closeEvent(self, event) -> None:
-        timer = getattr(self, "_timer", None)
-        if timer:
-            timer.stop()
+        for name in ("_timer", "_assignment_timer"):
+            timer = getattr(self, name, None)
+            if timer:
+                timer.stop()
         super().closeEvent(event)
     def stop_background_sync(self):
         self._sync_cancel.set()

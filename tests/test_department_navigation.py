@@ -176,6 +176,28 @@ class CheckingReportSelectionTests(TestCase):
         self.assertEqual(selector.currentData(), 'form:PIT8C')
         self.assertEqual(self.page.declaration_tables['payroll'].rowCount(), 0)
 
+    def test_ezla_notification_opens_only_the_named_company_id_until_search_changes(self):
+        page = self.page
+        self.rows[1]['nazwa'] = self.rows[0]['nazwa']
+        page.attention.setChecked(True)
+        page.tax_filter.setCurrentIndex(1)
+        changes = []
+        page.search.textChanged.connect(changes.append)
+        with patch.object(page.reader, 'submit') as read, patch.object(page.ezla_reader, 'submit') as reports:
+            page.focus_ezla('2026-10', self.rows[1])
+            read.assert_called_once()
+            reports.assert_called_once()
+            read.call_args.args[1](self.rows)
+        self.assertEqual(page.month.monthText(), '2026-10')
+        self.assertTrue(page._ezla_selected())
+        self.assertEqual(list(page.ezla_panel.companies), [2])
+        self.assertEqual(changes, ['A'])
+        with patch.object(page, 'refresh_async'):
+            page.focus_ezla('2026-10', self.rows[0])
+        self.assertEqual(list(page.ezla_panel.companies), [1])
+        page.search.clear()
+        self.assertEqual(set(page.ezla_panel.companies), {1, 2, 3})
+
     def test_ezla_combines_companies_and_keeps_unread_firms_visible(self):
         self.select('ezla')
         panel = self.page.ezla_panel

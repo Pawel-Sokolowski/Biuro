@@ -88,11 +88,15 @@ public sealed class ReportReaderTests
     }
 
     [Test]
-    public void UiFormsAreActuallyEmbeddedInTheAddon()
+    public void OnlyTheManualImportIsAvailable()
     {
-        var resources = typeof(Biuro.Ezla.UI.EzlaWorker).Assembly.GetManifestResourceNames();
+        var ui = typeof(Biuro.Ezla.UI.EzlaWorker).Assembly;
+        var resources = ui.GetManifestResourceNames();
         Assert.That(resources.Any(n => n.EndsWith("EzlaParameters.Ogolne.pageform.xml")), Is.True);
-        Assert.That(resources.Any(n => n.EndsWith("ScheduleParameters.Ogolne.pageform.xml")), Is.True);
+        Assert.That(resources.Any(n => n.EndsWith("ScheduleParameters.Ogolne.pageform.xml")), Is.False);
+        Assert.That(ui.GetType("Biuro.Ezla.UI.ScheduleWorker"), Is.Null);
+        Assert.That(ui.GetType("Biuro.Ezla.UI.SchedulerInstaller"), Is.Null);
+        Assert.That(typeof(EzlaJob).GetMethod(nameof(EzlaJob.Run), new[] { typeof(Soneta.Business.Session) }), Is.Null);
     }
 
     [Test]

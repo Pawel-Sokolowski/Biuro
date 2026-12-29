@@ -5,7 +5,6 @@ import email
 import base64
 import re
 import mimetypes
-import traceback
 from copy import deepcopy
 from smtplib import SMTPDataError, SMTPRecipientsRefused, SMTPSenderRefused
 
@@ -30,6 +29,11 @@ from app.email.email_storage import (
 from app.email.email_connection import DEFAULT_PORTS, describe_error, normalize_security, open_smtp
 from app.email.email_sync import fetch_message_from_imap
 from app.utils.crypto import decrypt_password
+
+
+class _SignatureImageTooLarge(ValueError):
+    def __init__(self):
+        super().__init__("Obraz stopki jest zbyt duży (maks. 2 MB).")
 
 
 def get_smtp_config_for_account(
@@ -100,7 +104,7 @@ def prepare_message(
             if source not in related:
                 data = base64.b64decode(match[4], validate=True)
                 if len(data) > 2 * 1024 * 1024:
-                    raise ValueError("Obraz stopki jest zbyt duży (maks. 2 MB).")
+                    raise _SignatureImageTooLarge()
                 related[source] = (make_msgid(), match[3].lower(), data)
             return match[1] + 'cid:' + related[source][0][1:-1] + match[5]
         html_body = re.sub(r"(src\s*=\s*['\"])(data:image/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=]+))(['\"])", inline_image, html_body, flags=re.I)
@@ -218,9 +222,11 @@ def send_email_smtp_outcome(
         )
 
         if require_attachments and len(list(msg.iter_attachments())) != len(attachments or []):
-            raise ValueError("Nie udało się dołączyć wszystkich wymaganych załączników. Wiadomość nie została wysłana.")
-    except Exception as exc:
-        return 'failed_before_send', f"{describe_error(exc)}\n{traceback.format_exc()}"
+            return 'failed_before_send', "Nie udało się dołączyć wszystkich wymaganych załączników. Wiadomość nie została wysłana."
+    except _SignatureImageTooLarge as exc:
+        return 'failed_before_send', str(exc)
+    except Exception:
+        return 'failed_before_send', "Nie udało się przygotować wiadomości. Sprawdź konto nadawcze i załączniki."
 
     recipients = (
         list(to_addrs or [])
@@ -246,7 +252,7 @@ def _send_smtp_message(konto_id, cfg, msg, recipients, subject, *, timeout=30,
         # Wiadomość bez odbiorców nie może zostać uznana za wysłaną: SMTP przyjmie
         # kopię, a do nikogo ona nie dotrze. Ten błąd jest wyłapywany przed wysyłką.
         if not [address for address in recipients if str(address or '').strip()]:
-            raise ValueError('Brak odbiorcy wiadomości. Nie wysłano.')
+            return 'failed_before_send', 'Brak odbiorcy wiadomości. Nie wysłano.'
         if save_copy:
             reservation = stage_copy(konto_id, _archive_message(msg, bcc))
         with open_smtp(
@@ -283,8 +289,9 @@ def _send_smtp_message(konto_id, cfg, msg, recipients, subject, *, timeout=30,
                     log.exception("Nie można wycofać rezerwacji kopii wiadomości")
             elif reservation is not None:
                 log.warning("sent_copy_awaiting_smtp_confirmation copy_id=%s", reservation)
-            status = 'failed_before_send' if failed_before_send else 'uncertain'
-            return status, f"{describe_error(exc)}\n{traceback.format_exc()}"
+            if failed_before_send:
+                return 'failed_before_send', describe_error(exc)
+            return 'uncertain', 'Nie potwierdzono wysyłki SMTP. Przed ponowieniem sprawdź, czy wiadomość dotarła.'
         # SMTP already confirmed DATA. A failed QUIT does not undo that confirmation.
         log.warning("SMTP zakończył połączenie po przyjęciu wiadomości", exc_info=True)
 

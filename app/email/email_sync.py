@@ -175,6 +175,9 @@ class _Session:
         observed = get_mailbox_generation(self.konto_id, folder) if self.konto_id is not None else None
         if _select_folder(self.conn, folder, readonly=readonly):
             generation = _uidvalidity(self.conn)
+            if not readonly and not generation:
+                # Without UIDVALIDITY the selected UIDs could now refer to other mail.
+                raise ValueError("Serwer nie potwierdził identyfikatora folderu IMAP. Nie zmieniono wiadomości.")
             if self.konto_id is not None and self.account_revision is not None:
                 with get_conn() as db:
                     lock_account_revision(db, self.konto_id, self.account_revision)
@@ -690,7 +693,7 @@ def _uidvalidity(conn) -> Optional[str]:
             value = values[-1]
             if isinstance(value, bytes):
                 value = value.decode("ascii")
-            if isinstance(value, str) and value.isdigit():
+            if isinstance(value, str) and value.isascii() and value.isdigit() and 0 < int(value) <= 4294967295:
                 return value
     except (AttributeError, TypeError, ValueError, UnicodeError):
         pass
@@ -744,32 +747,18 @@ def fetch_headers(
             flags_out["generation"] = generation
             if account.get("connection_revision") is not None:
                 flags_out["account_revision"] = account["connection_revision"]
-        if history_days is None:
-
-            typ, data = imap_conn.uid(
-                "SEARCH",
-                None,
-                "ALL",
-            )
-
-            since_str = None
-
-        else:
-
+        # A server without MOVE and UIDPLUS retains the deleted original
+        # until expunge. Never import it again or reapply a filter to it.
+        criteria = ["UNDELETED"]
+        if history_days is not None:
             since = datetime.now() - timedelta(days=history_days)
-
             since_str = (
                 f"{since.day:02d}-"
                 f"{_IMAP_MONTHS[since.month - 1]}-"
                 f"{since.year}"
             )
-
-            typ, data = imap_conn.uid(
-                "SEARCH",
-                None,
-                "SINCE",
-                since_str,
-            )
+            criteria.extend(("SINCE", since_str))
+        typ, data = imap_conn.uid("SEARCH", None, *criteria)
 
         if typ != "OK":
             raise RuntimeError(f"Nie można pobrać listy wiadomości z folderu {folder}.")
@@ -794,29 +783,13 @@ def fetch_headers(
             # window, only the UIDs returned by this search can suppress a fetch.
             folder_id = get_folder_id(konto_id, folder)
             if folder_id:
-                cached_uids = get_known_uids(konto_id, folder_id, candidates=uids if since_str else None)
+                cached_uids = get_known_uids(konto_id, folder_id, candidates=uids if history_days is not None else None)
 
         if flags_out is not None:
 
             flags_out["all"] = set(uids)
 
-            if since_str:
-
-                typ_u, unseen = imap_conn.uid(
-                    "SEARCH",
-                    None,
-                    "UNSEEN",
-                    "SINCE",
-                    since_str,
-                )
-
-            else:
-
-                typ_u, unseen = imap_conn.uid(
-                    "SEARCH",
-                    None,
-                    "UNSEEN",
-                )
+            typ_u, unseen = imap_conn.uid("SEARCH", None, "UNSEEN", *criteria)
 
             if typ_u == "OK":
 
@@ -890,13 +863,20 @@ def fetch_headers(
                 if not m_uid or not raw:
                     continue
 
-                msg = parser.parsebytes(raw)
-
+                uid = m_uid.group(1).decode()
                 flags = imaplib.ParseFlags(meta)
+                if any(flag.lower() == b"\\deleted" for flag in flags):
+                    # The flag may have changed between SEARCH and FETCH.
+                    if flags_out is not None:
+                        flags_out["all"].discard(uid)
+                        if "unseen" in flags_out:
+                            flags_out["unseen"].discard(uid)
+                    continue
+                msg = parser.parsebytes(raw)
 
                 result.append(
                     {
-                        "uid": m_uid.group(1).decode(),
+                        "uid": uid,
                         "message_id": (
                             str(msg["Message-ID"])
                             if msg["Message-ID"]
@@ -1017,6 +997,14 @@ def append_sent_copy(konto_id, folder, raw, message_id):
         return status == "OK"
 
 
+def _message_uid(value) -> str:
+    """An individual selection must identify exactly one positive IMAP UID."""
+    uid = str(value)
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", uid) or int(uid) > 4294967295:
+        raise ValueError("Nieprawidłowy identyfikator wiadomości IMAP.")
+    return uid
+
+
 def _assert_selected_rows(konto_id, folder, expected_rows):
     """A stale UI UID must never move/delete/mark a replacement message."""
     if expected_rows is None:
@@ -1041,12 +1029,23 @@ def move_message(
     timeout: int = 30,
     expected_rows=None,
 ) -> bool:
-    """Przenosi wiadomo??; `uid` mo?e by? list? oddzielonych przecinkami UID-?w."""
+    """Przenosi wskazane wiadomości na serwerze IMAP."""
+    selected = {_message_uid(item) for item in str(uid).split(",")}
+    if expected_rows is not None and set(expected_rows) != selected:
+        raise ValueError("Wybór wiadomości zmienił się. Odśwież listę i spróbuj ponownie.")
+    if not source_folder or not dest_folder or source_folder == dest_folder:
+        raise ValueError("Wybierz inny folder docelowy.")
+    uid = str(uid)
     with _shared_session(konto_id, timeout) as session:
         if session is None or not session.select(source_folder, False):
             return False
         _assert_selected_rows(konto_id, source_folder, expected_rows)
         conn = session.conn
+        # UID MOVE and COPY can return OK even if a different client already
+        # moved some or all of these messages. Check the batch before writing.
+        typ, matches = conn.uid("SEARCH", None, "UNDELETED", "UID", uid)
+        if typ != "OK" or not matches or not matches[0] or set(matches[0].split()) != {item.encode() for item in selected}:
+            raise ValueError("Nie potwierdzono wszystkich wiadomości w folderze źródłowym IMAP. Odśwież listę.")
         if _supports_move(conn):
             typ, _ = conn.uid("MOVE", uid, quote_mailbox(dest_folder))
             return typ == 'OK'
@@ -1068,6 +1067,7 @@ def delete_message(
     timeout: int = 30,
     expected_row_id=None,
 ) -> bool:
+    uid = _message_uid(uid)
     with _shared_session(konto_id, timeout) as session:
         if session is None or not session.select(folder, False):
             return False
@@ -1550,6 +1550,7 @@ def _set_seen_remote(
     timeout: int = 30,
     expected_row_id=None,
 ) -> bool:
+    uid = _message_uid(uid)
     with _shared_session(konto_id, timeout) as session:
         if session is None or not session.select(folder, False):
             return False
@@ -1617,10 +1618,12 @@ def move_email_and_get_sender(
     uid: str,
     dest_folder: str,
 ) -> str:
+    uid = _message_uid(uid)
     folder_id = get_folder_id(konto_id, source_folder)
     cached = (get_message_by_uid(konto_id, str(uid), folder_id) or {}) if folder_id is not None else {}
 
-    if not move_message(konto_id, uid, source_folder, dest_folder):
+    expected = {uid: cached["id"]} if cached else None
+    if not move_message(konto_id, uid, source_folder, dest_folder, expected_rows=expected):
         raise RuntimeError("Serwer odrzucił przeniesienie wiadomości.")
 
     if cached:
@@ -1637,8 +1640,8 @@ def move_emails(
     dest_folder: str,
     *, expected_rows=None,
 ) -> None:
-    """Przenosi wiadomości jednym poleceniem IMAP i zapisuje zmianę zbiorczo."""
-    uids = list(dict.fromkeys(str(uid) for uid in uids))
+    """Przenosi wiadomości na serwerze IMAP i po potwierdzeniu aktualizuje lokalną listę."""
+    uids = list(dict.fromkeys(_message_uid(uid) for uid in uids))
     if not uids or source_folder == dest_folder:
         return
     folder_id = get_folder_id(konto_id, source_folder)

@@ -272,11 +272,26 @@ class HeaderGenerationTests(MailboxFixture):
         rows = self.fetch_headers(self.header_imap(), known_uids=None)
         self.assertEqual([row["uid"] for row in rows], ["1"])
 
+    def test_full_refresh_ignores_messages_marked_deleted_between_search_and_fetch(self):
+        conn = self.header_imap()
+        conn.uid.side_effect = [
+            ('OK', [b'1 2']), ('OK', [b'1 2']),
+            ('OK', [(b'1 (UID 1 FLAGS (\\Deleted) BODY[HEADER] {20}', b'Subject: Moved\r\n\r\n'),
+                    (b'2 (UID 2 FLAGS () BODY[HEADER] {20}', b'Subject: Kept\r\n\r\n')]),
+        ]
+        flags = {}
+        rows = self.fetch_headers(conn, flags_out=flags, history_days=None)
+        conn.uid.assert_any_call('SEARCH', None, 'UNDELETED')
+        conn.uid.assert_any_call('SEARCH', None, 'UNSEEN', 'UNDELETED')
+        self.assertEqual([row['uid'] for row in rows], ['2'])
+        self.assertEqual(flags['all'], {'2'})
+        self.assertEqual(flags['unseen'], {'2'})
+
     def test_incremental_sync_loads_cached_uids_once_after_selecting_the_mailbox(self):
         conn = self.header_imap(generation=b'11')
         def known_uids(account_id, folder_id, **kwargs):
             conn.select.assert_called_once()
-            conn.uid.assert_any_call('SEARCH', None, 'SINCE', mock.ANY)
+            conn.uid.assert_any_call('SEARCH', None, 'UNDELETED', 'SINCE', mock.ANY)
             return storage.get_known_uids(account_id, folder_id, **kwargs)
 
         with mock.patch.object(email_sync, '_get_account_info', return_value={'id': 1}), \

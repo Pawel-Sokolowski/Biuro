@@ -1190,7 +1190,8 @@ class MailArea:
 
         def done(res, err) -> None:
             if err is not None:
-                QMessageBox.warning(self, title, f"Nie udało się przenieść wiadomości:\n{err}")
+                QMessageBox.warning(self, title, f"Nie potwierdzono przeniesienia wszystkich wiadomości.\n{err}\n"
+                                    "Przed ponowieniem sprawdź oba foldery na serwerze pocztowym.")
             self._after_change()
 
         # lista odświeża się od razu, a serwer pracuje w tle

@@ -82,9 +82,43 @@ def apply_appearance(actor_id):
         QMenu::item:selected {{ background: {accent}; color: white; }}
         QToolTip {{ background: {surface}; color: {text}; border: 1px solid {border}; padding: 5px; }}
         QTabBar#workspaceTabs {{ background: {surface}; border-bottom: 1px solid {border}; }}
-        QTabBar#workspaceTabs::tab {{ background: {surface}; padding: 12px 14px; }}
+        QTabBar#workspaceTabs::tab {{ background: {surface}; padding: 10px 12px; }}
         QTabBar#workspaceTabs::tab:hover {{ background: {raised}; color: {text}; }}
         QTabBar#workspaceTabs::tab:selected {{ background: {raised}; color: {text}; }}
+        QWidget#appHeader QPushButton, QPushButton#secondaryButton {{
+            background: {surface}; color: {text}; border: 1px solid {border};
+            font-size: 10pt; padding: 6px 10px; }}
+        QWidget#appHeader QPushButton:hover, QPushButton#secondaryButton:hover {{ background: {raised}; }}
+        QWidget#appHeader QPushButton:focus, QPushButton#secondaryButton:focus {{ border-color: {accent}; }}
+        QWidget#appHeader QPushButton#timerAction {{ background: {accent}; color: white; border-color: transparent; }}
+        QWidget#appHeader QPushButton#timerAction:hover {{ background: {QColor(accent).darker(115).name()}; }}
+        QWidget#appHeader QPushButton#timerAction:focus {{ border-color: {text}; }}
+        QPushButton#deleteAction:enabled {{ background: {surface}; color: {"#fda4af" if dark else "#b42331"}; border-color: {border}; }}
+        QPushButton#deleteAction:enabled:hover, QPushButton#deleteAction:focus {{ background: #b42331; color: white; }}
+        QPushButton#secondaryButton:disabled {{ background: {raised}; color: {muted}; }}
+        QLabel#secondaryText {{ color: {muted}; }}
+        QLabel#sectionTitle {{ font-weight: 600; font-size: 11pt; }}
+        QLabel#shortcutArrow {{ color: {muted}; font-size: 19px; }}
+        QLabel#warningText {{ color: {"#fda4af" if dark else "#b42331"}; font-weight: 600; }}
+        QToolButton#monthPicker {{ padding: 8px 18px 8px 9px; background: {surface};
+            border: 1px solid {border}; border-radius: 5px; }}
+        QToolButton#monthPicker:focus, QToolButton#monthPicker:hover {{ border-color: {accent}; }}
+        QWidget#monthPickerPanel QPushButton {{ padding: 6px; background: {surface}; color: {text}; }}
+        QWidget#monthPickerPanel QPushButton:flat {{ font-size: 15pt; }}
+        QWidget#monthPickerPanel QPushButton:hover {{ background: {raised}; }}
+        QWidget#monthPickerPanel QPushButton:checked {{ background: {accent}; color: white; }}
+        QFrame#dashboardPanel, QPushButton#dashboardShortcut {{
+            background: {surface}; border: 1px solid {border}; border-radius: 10px; padding: 0; }}
+        QPushButton#dashboardShortcut {{ min-height: 80px; }}
+        QPushButton#dashboardShortcut:hover, QPushButton#dashboardShortcut:focus {{ border-color: {accent}; }}
+        QPushButton#dashboardShortcut:pressed {{ background: {raised}; }}
+        QLabel#shortcutIcon {{ background: {accent}; border-radius: 10px; }}
+        QListWidget#dashboardList {{ border: 1px solid transparent; }}
+        QListWidget#dashboardList:focus {{ border-color: {accent}; }}
+        QListWidget#dashboardList::item {{ padding: 10px 6px; border-top: 1px solid {border}; }}
+        QListWidget#dashboardList::item:disabled {{ color: {muted}; }}
+        QProgressBar#deliveryProgress {{ background: {raised}; border-radius: 4px; border: 0; }}
+        QProgressBar#deliveryProgress::chunk {{ background: {accent}; border-radius: 4px; }}
         _DayCell {{ background: {surface}; border: 1px solid {border}; border-radius: 5px; }}
         _DayCell[dimmed="true"] {{ background: {bg}; }}
         _DayCell[today="true"] {{ background: {raised}; border: 2px solid {accent}; }}

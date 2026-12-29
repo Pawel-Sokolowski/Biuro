@@ -12,7 +12,9 @@ MONTH_LABELS = ["STY", "LUT", "MAR", "KWI", "MAJ", "CZE", "LIP", "SIE", "WRZ", "
 class MonthPicker(QToolButton):
     """Przycisk z rozwijanym małym kalendarzem miesięcy i przełączaniem roku (RRRR-MM)."""
 
+    # monthChanged is the user action. currentTextChanged also covers programmatic changes.
     monthChanged = pyqtSignal(str)
+    currentTextChanged = pyqtSignal(str)
 
     def __init__(self, month: str, parent=None, allow_year: bool = False):
         super().__init__(parent)
@@ -23,19 +25,23 @@ class MonthPicker(QToolButton):
         self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
+        self.setObjectName("monthPicker")
         self._menu = QMenu(self)
         panel = QWidget(self._menu)
+        panel.setObjectName("monthPickerPanel")
         layout = QVBoxLayout(panel)
 
         nav = QHBoxLayout()
-        self._prev = QPushButton("◀")
-        self._next = QPushButton("▶")
+        self._prev = QPushButton("‹")
+        self._next = QPushButton("›")
         self._year_label = QLabel()
         self._year_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._year_label.setStyleSheet("font-weight: bold; font-size: 14px;")
-        for btn in (self._prev, self._next):
+        for btn, title in ((self._prev, "Poprzedni rok"), (self._next, "Następny rok")):
             btn.setProperty('compact', True)
             btn.setMinimumWidth(36)
+            btn.setAccessibleName(title)
+            btn.setToolTip(title)
             btn.setFlat(True)
         nav.addWidget(self._prev)
         nav.addWidget(self._year_label, 1)
@@ -88,7 +94,10 @@ class MonthPicker(QToolButton):
         self._refresh()
 
     def _update_text(self) -> None:
-        self.setText(self.currentText())
+        text = self.currentText()
+        if text != self.text():
+            self.setText(text)
+            self.currentTextChanged.emit(text)
 
     def _on_show(self) -> None:
         self._view_year = self._year

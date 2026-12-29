@@ -38,10 +38,11 @@ Zrzuty pochodzą z Biuro uruchomionego na fikcyjnych danych. Kliknij obraz, żeb
 
 ### Import e-ZLA do Enovy
 
-Worker Biuro pobiera raporty e-ZLA z ZUS i przechowuje je w bazie Biuro. Dodatek dla enova365 2512.11.13 pobiera raporty danej firmy przez HTTPS z serwera Biuro i zapisuje nieobecności w Enovie. Wynik wraca do kolumny **Import w enova** w **Kadry → Sprawdzanie → e-ZLA**.
+Worker Biuro może automatycznie pobierać raporty e-ZLA z ZUS do bazy Biuro. **Import do Enovy uruchamiasz wyłącznie ręcznie** w dodatku dla enova365 2512.11.13.
 
 1. W Biuro skonfiguruj **Ustawienia → ZUS — e-ZLA** i włącz zadanie pobierania raportów. [Konfiguracja pobierania raportów](docs/ezla-service.md#konfiguracja-w-biuro)
-2. Na VM Enovy wgraj `Biuro.Ezla.dll` i `Biuro.Ezla.UI.dll` do katalogu dodatków. Na liście pracowników wybierz **Czynności → Biuro → e-ZLA — pobierz i sprawdź**. Import można uruchamiać także przez Harmonogram Zadań Enovy. [Paczka dodatku](https://github.com/Pawel-Sokolowski/Biuro/actions/workflows/enova-addon.yml) · [Instrukcja instalacji i harmonogramu](addons/enova/README.md)
+2. Zainstaluj [dodatek](https://github.com/Pawel-Sokolowski/Biuro/actions/workflows/enova-addon.yml) zgodnie z [instrukcją](addons/enova/README.md). Jeżeli poprzednia wersja używała Harmonogramu Zadań Enovy, [wyłącz stare zadanie przed aktualizacją](addons/enova/README.md#aktualizacja-wersji-z-harmonogramem).
+3. Na liście pracowników w Enovie wybierz **Czynności → Biuro → e-ZLA — pobierz i sprawdź**. Sprawdź podgląd. Aby zapisać nieobecności, ponownie uruchom tę czynność z wyłączoną opcją **Tylko podgląd**. Wyniki sprawdzisz w Biuro w kolumnie **Import w enova** w **Kadry → Sprawdzanie → e-ZLA**.
 
 ### Rozliczanie faktur z wyciągiem MT940
 

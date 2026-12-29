@@ -690,8 +690,8 @@ class MonthlyViewPage(QWidget):
         self.tabs.currentChanged.connect(self._on_month_tab_changed)
         self.employee_combo.currentIndexChanged.connect(self._on_filters_changed)
         self.status_combo.currentIndexChanged.connect(self._on_filters_changed)
-        self.stage_combo.currentIndexChanged.connect(lambda *_: self._render_tables())
-        self.delivery_combo.currentIndexChanged.connect(lambda *_: self._render_tables())
+        self.stage_combo.currentIndexChanged.connect(self._on_progress_changed)
+        self.delivery_combo.currentIndexChanged.connect(self._on_progress_changed)
         self.btn_refresh.clicked.connect(self._reload_rows)
 
     def eventFilter(self, obj, event):
@@ -826,16 +826,19 @@ class MonthlyViewPage(QWidget):
         finally:
             self.employee_combo.blockSignals(blocked)
 
-    def focus_company(self, month, company_id):
-        self._company_focus = (month, company_id)
+    def focus_company(self, month, company_id, *, missing_only=False):
         with (QSignalBlocker(self.month_combo), QSignalBlocker(self.employee_combo),
               QSignalBlocker(self.delivery_combo), QSignalBlocker(self.stage_combo), QSignalBlocker(self.status_combo)):
             self.employee_combo.setCurrentIndex(self.employee_combo.findData(0))
-            self.delivery_combo.setCurrentIndex(0)
+            if missing_only:
+                self.delivery_combo.setCurrentText("Niedostarczone")
+            else:
+                self.delivery_combo.setCurrentIndex(0)
             self.stage_combo.setCurrentIndex(0)
             self.status_combo.setCurrentText("Aktywne")
             self.month_combo.setCurrentText(month)
-        self._on_filters_changed()
+        self._requested_context = None
+        self._on_filters_changed(focus=(month, company_id, missing_only))
 
     def _current_month(self) -> str:
         return self.month_combo.monthText()
@@ -877,6 +880,7 @@ class MonthlyViewPage(QWidget):
         return self.status_combo.currentText() or "Wszystkie"
 
     def _on_month_tab_changed(self, index: int):
+        self._company_focus = None
         fixed = getattr(self, '_fixed_department', None)
         if fixed and index != (1 if fixed == 'payroll' else 0):
             self.tabs.setCurrentIndex(1 if fixed == 'payroll' else 0)
@@ -890,7 +894,12 @@ class MonthlyViewPage(QWidget):
         self.logic.set_month(month)
         self._reload_rows()
 
-    def _on_filters_changed(self):
+    def _on_progress_changed(self):
+        self._company_focus = None
+        self._render_tables()
+
+    def _on_filters_changed(self, *, focus=None):
+        self._company_focus = focus
         if self._apply_year_mode():
             return
         month = self._current_month()
@@ -955,10 +964,15 @@ class MonthlyViewPage(QWidget):
                     if (cell.data(Qt.ItemDataRole.UserRole) or {}).get('id') == focus[1]:
                         table.selectRow(index)
                         table.scrollTo(cell)
+                        table.setFocus()
                         break
+                else:
+                    if focus[2]:
+                        self.activity_label.setText("Firmy nie ma już na liście oczekujących na dokumenty.")
 
         def failed(exc):
             if current():
+                self._company_focus = None
                 self.activity_label.setText('Nie udało się odświeżyć widoku miesięcznego.')
                 self.activity_label.setToolTip(str(exc))
 

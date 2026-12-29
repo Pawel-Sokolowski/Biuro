@@ -143,6 +143,7 @@ class AccountingPage(QWidget):
         self.platnik_gui_supported = remote is None or 'platnik_gui_checks' in remote.server_features
         self.platnik_daily_supported = remote is None or 'platnik_gui_daily' in remote.server_features
         self._remote_ezla_month = None
+        self._ezla_target = None
         self.rows = []
         from app.utils.months import default_month_for_department
         self.period = default_month_for_department(department or 'accounting')
@@ -159,7 +160,8 @@ class AccountingPage(QWidget):
         bar.addWidget(self.tax_filter)
         self.search = QLineEdit()
         self.search.setPlaceholderText('Szukaj firmy, NIP lub opiekuna (księgowość / kadry)')
-        self.search.textChanged.connect(self.filter_rows)
+        self.search.textChanged.connect(self._search_changed)
+        self.search.setClearButtonEnabled(True)
         bar.addWidget(self.search)
         self.attention = QCheckBox('Tylko wymagające uwagi')
         self.attention.toggled.connect(self.filter_rows)
@@ -321,6 +323,29 @@ class AccountingPage(QWidget):
         self.declaration_filters[department].setCurrentIndex(0)
         self.set_month(month)
         self.refresh_async()
+
+    def focus_ezla(self, month, company):
+        """A notice targets a specific company, even when short names repeat."""
+        selector = self.report_selectors['payroll']
+        with QSignalBlocker(selector), QSignalBlocker(self.attention), QSignalBlocker(self.tax_filter):
+            selector.setCurrentIndex(selector.findData('ezla'))
+            self.attention.setChecked(False)
+            self.tax_filter.setCurrentIndex(0)
+            self.set_month(month)
+        self.platnik_gui_timer.stop()
+        name = company_display_name(company)
+        self._ezla_target = (company['id'], name)
+        # QLineEdit needs textChanged to show its clear button.
+        if self.search.text() == name:
+            self.filter_rows()
+        else:
+            self.search.setText(name)
+        self.refresh_async()
+
+    def _search_changed(self, text):
+        if self._ezla_target and text != self._ezla_target[1]:
+            self._ezla_target = None
+        self.filter_rows()
 
     def _add_report(self, department, label, key, widget):
         stack = self.report_stacks[department]
@@ -503,6 +528,7 @@ class AccountingPage(QWidget):
         return self.tabs.currentIndex() == 1 and self.report_selectors['payroll'].currentData() == 'ezla'
 
     def _report_changed(self, *_):
+        self._ezla_target = None
         self.filter_rows()
         if self.contributions_selected():
             self._read_platnik_gui_checks()
@@ -591,7 +617,10 @@ class AccountingPage(QWidget):
         for row in self.rows:
             if selected and (company_accounting_type(row) or 'OTHER') != selected:
                 continue
-            if words and report != 'contributions' and not payer_search:
+            if report == 'ezla' and self._ezla_target:
+                if row['id'] != self._ezla_target[0]:
+                    continue
+            elif words and report != 'contributions' and not payer_search:
                 haystack = _search_haystack(row)
                 if not all(word in haystack for word in words):
                     continue
